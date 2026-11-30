@@ -4,6 +4,8 @@
 #include "gl_loader.h"
 #include "common.h"
 #include "patch.h"
+#include "diagnostics.h"
+#include "radio_chatter.h"
 #include <windows.h>
 #include <SDL3/SDL_opengl.h>
 #include <unordered_map>
@@ -136,6 +138,11 @@ struct TexSlot {
     int    height = 0;
     float  maxS = 256.0f;
     float  maxT = 256.0f;
+    GLint  cachedMinF = 0;
+    GLint  cachedMagF = 0;
+    GLint  cachedWrapS = 0;
+    GLint  cachedWrapT = 0;
+    float  cachedAniso = 0.0f;
     std::vector<uint8_t> rawIdx;
 };
 std::unordered_map<uint32_t, TexSlot> g_texCache;
@@ -162,6 +169,9 @@ struct GLVert {
     float w;
 };
 std::vector<GLVert> g_batchVerts;
+constexpr size_t    kMaxBatchVerts = 12288;
+
+static void FlushTriBatch();
 
 static const char* kGlideVS = R"GLSL(
 #version 330 core
@@ -407,9 +417,9 @@ static void EnsureGlideGLInit() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    g_batchVerts.reserve(256);
+    g_batchVerts.reserve(4096);
     g_fboDirty = true;
-    LogPrintf("[GLIDE-GL] OpenGL 3.3 HD Glide renderer initialized (exact combiner + RGBA8 mipmaps + AF + MSAA)\n");
+    LogPrintf("[GLIDE-GL] OpenGL 3.3 HD Glide renderer initialized (batched draw + exact combiner + RGBA8 mipmaps + AF + MSAA)\n");
 }
 
 static uint16_t PickUnusedLfbSentinel() {
@@ -638,7 +648,8 @@ static void BindGlideTargetAndState() {
     gl::ActiveTexture(GL_TEXTURE0);
     auto it = g_texCache.find(g_curTexAddr);
     if (it != g_texCache.end() && it->second.glTex) {
-        glBindTexture(GL_TEXTURE_2D, it->second.glTex);
+        TexSlot& slot = it->second;
+        glBindTexture(GL_TEXTURE_2D, slot.glTex);
         GLint minF = GL_LINEAR_MIPMAP_LINEAR;
         GLint magF = GL_LINEAR;
         switch (g_cfg.texFilter3D) {
@@ -660,13 +671,30 @@ static void BindGlideTargetAndState() {
                 magF = g_gameTexLinear ? GL_LINEAR : GL_NEAREST;
                 break;
         }
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magF);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, g_texClampS ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, g_texClampT ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+        GLint wrapS = g_texClampS ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+        GLint wrapT = g_texClampT ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+        if (slot.cachedMinF != minF) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
+            slot.cachedMinF = minF;
+        }
+        if (slot.cachedMagF != magF) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magF);
+            slot.cachedMagF = magF;
+        }
+        if (slot.cachedWrapS != wrapS) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+            slot.cachedWrapS = wrapS;
+        }
+        if (slot.cachedWrapT != wrapT) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+            slot.cachedWrapT = wrapT;
+        }
         if (g_stats.maxAniso > 1) {
             float af = static_cast<float>(std::clamp(g_cfg.anisotropy, 1, g_stats.maxAniso));
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, af);
+            if (slot.cachedAniso != af) {
+                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, af);
+                slot.cachedAniso = af;
+            }
         }
     } else {
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -701,11 +729,18 @@ static void DrawVerts(GLenum prim, const GLVert* verts, int count) {
     BindGlideTargetAndState();
     gl::BindVertexArray(g_glideVao);
     gl::BindBuffer(GL_ARRAY_BUFFER, g_glideVbo);
-    gl::BufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVert), verts);
+    // Orphan VBO with glBufferData(GL_STREAM_DRAW) to eliminate GPU pipeline stalls
+    gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(GLVert)), verts, GL_STREAM_DRAW);
     glDrawArrays(prim, 0, count);
     gl::BindVertexArray(0);
     g_frameDrawCalls++;
     if (prim == GL_TRIANGLES) g_frameTris += count / 3;
+}
+
+static void FlushTriBatch() {
+    if (g_batchVerts.empty()) return;
+    DrawVerts(GL_TRIANGLES, g_batchVerts.data(), static_cast<int>(g_batchVerts.size()));
+    g_batchVerts.clear();
 }
 
 static void CompositeLfbOverlay() {
@@ -773,12 +808,17 @@ FxBool __stdcall gl_grSstWinOpen(uint32_t, int32_t res, int32_t, int32_t, int32_
     g_fboDirty = true;
     EnsureMsaaFbo();
     ClearLfbOverlay();
+    DiagnosticsOnMissionStart();
+    RadioOnMissionStart();
     LogPrintf("[GLIDE-GL] grSstWinOpen(res=%d) -> HD %dx%d @ %dx MSAA, %dx AF active!\n",
               res, g_stats.renderW, g_stats.renderH, g_stats.activeMsaa, g_cfg.anisotropy);
     return 1;
 }
 
 void __stdcall gl_grSstWinClose() {
+    FlushTriBatch();
+    DiagnosticsOnMissionEnd();
+    RadioOnMissionEnd();
     LogPrintf("[GLIDE-GL] grSstWinClose()\n");
     g_glideOpen = false;
     g_stats.inGlide3D = false;
@@ -786,6 +826,7 @@ void __stdcall gl_grSstWinClose() {
 }
 
 void __stdcall gl_grBufferClear(GrColor color, FxU8, FxU16) {
+    g_batchVerts.clear();
     EnsureMsaaFbo();
     float r, g, b, a;
     UnpackARGB(color, r, g, b, a);
@@ -825,6 +866,9 @@ void __stdcall gl_grBufferClear(GrColor color, FxU8, FxU16) {
 }
 
 void __stdcall gl_grBufferSwap(int) {
+    FlushTriBatch();
+    DiagnosticsSampleFrame();
+    RadioOnFrame();
     int vx, vy, vw, vh;
     VideoGetViewport(true, vx, vy, vw, vh);
     g_stats.renderW       = vw;
@@ -890,6 +934,9 @@ void __stdcall gl_grBufferSwap(int) {
 
 void __stdcall gl_grColorCombine(int32_t func, int32_t factor, int32_t local,
                                  int32_t other, FxBool invert) {
+    if (g_ccFunc == func && g_ccFactor == factor && g_ccLocal == local &&
+        g_ccOther == other && g_ccInvert == invert) return;
+    FlushTriBatch();
     g_ccFunc   = func;
     g_ccFactor = factor;
     g_ccLocal  = local;
@@ -900,40 +947,74 @@ void __stdcall gl_grColorCombine(int32_t func, int32_t factor, int32_t local,
 void __stdcall gl_grAlphaCombine(int32_t, int32_t, int32_t, int32_t, FxBool) {}
 
 void __stdcall gl_grAlphaBlendFunction(int32_t rgbSf, int32_t rgbDf, int32_t, int32_t) {
-    g_blendEn = (rgbSf == 1 && rgbDf == 5);
+    bool en = (rgbSf == 1 && rgbDf == 5);
+    if (g_blendEn == en) return;
+    FlushTriBatch();
+    g_blendEn = en;
 }
 
-void __stdcall gl_grChromakeyMode(int32_t mode) { g_chromakeyEn = (mode != 0); }
+void __stdcall gl_grChromakeyMode(int32_t mode) {
+    bool en = (mode != 0);
+    if (g_chromakeyEn == en) return;
+    FlushTriBatch();
+    g_chromakeyEn = en;
+}
 void __stdcall gl_grChromakeyValue(GrColor value) { g_chromakeyARGB = value; }
-void __stdcall gl_grConstantColorValue(GrColor value) { g_constColorARGB = value; }
-void __stdcall gl_grFogColorValue(GrColor value) { g_fogColorARGB = value; }
-void __stdcall gl_grFogMode(int32_t mode) { g_fogEn = (mode != GR_FOG_DISABLE); }
+void __stdcall gl_grConstantColorValue(GrColor value) {
+    if (g_constColorARGB == value) return;
+    FlushTriBatch();
+    g_constColorARGB = value;
+}
+void __stdcall gl_grFogColorValue(GrColor value) {
+    if (g_fogColorARGB == value) return;
+    FlushTriBatch();
+    g_fogColorARGB = value;
+}
+void __stdcall gl_grFogMode(int32_t mode) {
+    bool en = (mode != GR_FOG_DISABLE);
+    if (g_fogEn == en) return;
+    FlushTriBatch();
+    g_fogEn = en;
+}
 void __stdcall gl_grFogTable(const FxU8*) {}
 
 void __stdcall gl_guFogGenerateLinear(FxU8* fogtable, float nearZ, float farZ) {
-    g_fogNear = nearZ;
-    g_fogFar  = farZ;
+    if (g_fogNear != nearZ || g_fogFar != farZ) {
+        FlushTriBatch();
+        g_fogNear = nearZ;
+        g_fogFar  = farZ;
+    }
     if (fogtable) {
         for (int i = 0; i < 64; ++i) fogtable[i] = static_cast<FxU8>((i * 255) / 63);
     }
 }
 
 void __stdcall gl_grGammaCorrectionValue(float value) {
-    g_gameGamma = (value > 0.1f) ? value : 1.0f;
+    float g = (value > 0.1f) ? value : 1.0f;
+    if (g_gameGamma != g) {
+        FlushTriBatch();
+        g_gameGamma = g;
+    }
 }
 
 FxU32 __stdcall gl_grTexMinAddress(int32_t) { return 0; }
 FxU32 __stdcall gl_grTexMaxAddress(int32_t) { return 0x007FFFF8u; }
 
 void __stdcall gl_grTexClampMode(int32_t, int32_t sClamp, int32_t tClamp) {
-    g_texClampS = (sClamp != 0);
-    g_texClampT = (tClamp != 0);
+    bool cs = (sClamp != 0), ct = (tClamp != 0);
+    if (g_texClampS == cs && g_texClampT == ct) return;
+    FlushTriBatch();
+    g_texClampS = cs;
+    g_texClampT = ct;
 }
 
 void __stdcall gl_grTexCombine(int32_t, int32_t, int32_t, int32_t, int32_t, FxBool, FxBool) {}
 
 void __stdcall gl_grTexFilterMode(int32_t, int32_t minFilt, int32_t magFilt) {
-    g_gameTexLinear = (minFilt != 0 || magFilt != 0);
+    bool lin = (minFilt != 0 || magFilt != 0);
+    if (g_gameTexLinear == lin) return;
+    FlushTriBatch();
+    g_gameTexLinear = lin;
 }
 
 void __stdcall gl_grTexDownloadTable(int32_t, int32_t, void* data) {
@@ -952,6 +1033,7 @@ void __stdcall gl_grTexDownloadTable(int32_t, int32_t, void* data) {
         }
     }
     if (changed) {
+        FlushTriBatch();
         for (auto& kv : g_texCache) {
             UploadExpandedTexture(kv.second);
         }
@@ -962,6 +1044,7 @@ static uint32_t g_texClampWarnCount = 0;
 
 void __stdcall gl_grTexDownloadMipMap(int32_t, FxU32 startAddress, FxU32, GrTexInfo* info) {
     if (!info || !info->data) return;
+    if (g_curTexAddr == startAddress) FlushTriBatch();
     int dim = 256 >> std::clamp(info->largeLod, 0, 8);
     if (dim < 1) dim = 1;
 
@@ -1015,6 +1098,8 @@ void __stdcall gl_grTexDownloadMipMap(int32_t, FxU32 startAddress, FxU32, GrTexI
 }
 
 void __stdcall gl_grTexSource(int32_t, FxU32 startAddress, FxU32, GrTexInfo*) {
+    if (g_curTexAddr == startAddress) return;
+    FlushTriBatch();
     g_curTexAddr = startAddress;
     auto it = g_texCache.find(startAddress);
     if (it != g_texCache.end()) {
@@ -1054,8 +1139,10 @@ void __stdcall gl_grDrawPoint(const GrVertex* pt) {
         }
         return;
     }
+    FlushTriBatch();
     GLVert v = ConvertVertex(*pt);
-    glPointSize(std::max(2.0f, g_stats.renderH / 240.0f));
+    // Only the night-sky star field (0x439550) draws points. Original Glide drew 1 pixel at 480 lines.
+    glPointSize(std::max(1.0f, g_stats.renderH / 480.0f * std::clamp(g_cfg.starSize, 0.1f, 4.0f)));
     DrawVerts(GL_POINTS, &v, 1);
 }
 
@@ -1072,6 +1159,7 @@ void __stdcall gl_grDrawLine(const GrVertex* v1, const GrVertex* v2) {
         gl_grDrawPoint(v1);
         return;
     }
+    FlushTriBatch();
     GLVert vs[2] = { ConvertVertex(*v1), ConvertVertex(*v2) };
     glLineWidth(std::max(1.5f, g_stats.renderH / 480.0f));
     DrawVerts(GL_LINES, vs, 2);
@@ -1079,14 +1167,16 @@ void __stdcall gl_grDrawLine(const GrVertex* v1, const GrVertex* v2) {
 
 void __stdcall gl_guDrawPolygonVertexListWithClip(int nverts, const GrVertex* vlist) {
     if (nverts < 3 || !vlist) return;
-    g_batchVerts.clear();
+    size_t need = static_cast<size_t>(nverts - 2) * 3u;
+    if (g_batchVerts.size() + need > kMaxBatchVerts) {
+        FlushTriBatch();
+    }
     GLVert v0 = ConvertVertex(vlist[0]);
     for (int i = 1; i + 1 < nverts; ++i) {
         g_batchVerts.push_back(v0);
         g_batchVerts.push_back(ConvertVertex(vlist[i]));
         g_batchVerts.push_back(ConvertVertex(vlist[i + 1]));
     }
-    DrawVerts(GL_TRIANGLES, g_batchVerts.data(), static_cast<int>(g_batchVerts.size()));
 }
 
 int __stdcall gl_UnusedStub() { return 0; }
@@ -1225,7 +1315,7 @@ extern "C" int32_t __cdecl Impl_Cull3dzSphere() {
     double radX = static_cast<double>(radius) * std::sqrt(1.0 + slopeX * slopeX) * 1.15;
     double radY = static_cast<double>(radius) * std::sqrt(1.0 + slopeY * slopeY) * 1.15;
 
-    double zD = static_cast<double>(camZ);
+    double zD = std::max(0.0, static_cast<double>(camZ));
     if (std::fabs(static_cast<double>(camX)) > zD * slopeX + radX) return 1;
     if (std::fabs(static_cast<double>(camY)) > zD * slopeY + radY) return 1;
     return 0;
@@ -1249,29 +1339,29 @@ extern "C" void __cdecl Impl_ClassifyFrustumVertex(M1Vertex3D* v) {
     int32_t clipR = mem<int32_t>(addr::g_ClipRight);
     int32_t nearZ = mem<int32_t>(addr::g_NearZ);
 
-    int32_t width = clipR - clipL + 1;
-    int64_t prod  = static_cast<int64_t>(v->z) * (static_cast<int64_t>(width) << 8);
-    int32_t limY  = static_cast<int32_t>(prod >> 15);
+    int64_t width = static_cast<int64_t>(clipR - clipL + 1);
+    int64_t prod  = static_cast<int64_t>(v->z) * (width << 8);
+    int64_t limY  = prod >> 15;
 
     int32_t focalX = ComputeHorPlusFocalX();
-    int32_t limX = limY;
+    int64_t limX = limY;
     if (focalX < 512) {
-        limX = static_cast<int32_t>((static_cast<int64_t>(limY) * 512) / focalX);
+        limX = (limY * 512) / static_cast<int64_t>(focalX);
         if (limX > 0) {
             limX += (limX >> 4); // +6.25% safety margin prevents edge-tile pop-in on wide screens
         }
     }
 
+    // 64-bit shifts prevent 32-bit signed overflow when close-by 3DZ vertices have |x| >= 0x10000000
+    // (which otherwise flips left/right outcodes and drops close-range tank polygons!).
     uint16_t flags = 0;
-    int32_t x8    = static_cast<int32_t>(static_cast<uint32_t>(v->x) << 3);
-    int32_t negX8 = static_cast<int32_t>(0u - static_cast<uint32_t>(x8));
-    if (x8 > limX)    flags |= 0x02u;
-    if (negX8 > limX) flags |= 0x01u;
+    int64_t x8 = static_cast<int64_t>(v->x) << 3;
+    if (x8 >  limX) flags |= 0x02u;
+    if (-x8 > limX) flags |= 0x01u;
 
-    int32_t y8    = static_cast<int32_t>(static_cast<uint32_t>(v->y) << 3);
-    int32_t negY8 = static_cast<int32_t>(0u - static_cast<uint32_t>(y8));
-    if (y8 > limY)    flags |= 0x08u;
-    if (negY8 > limY) flags |= 0x04u;
+    int64_t y8 = static_cast<int64_t>(v->y) << 3;
+    if (y8 >  limY) flags |= 0x08u;
+    if (-y8 > limY) flags |= 0x04u;
 
     if (v->z < nearZ) flags |= 0x10u;
     flags |= 0x40u;
@@ -1287,14 +1377,16 @@ extern "C" void __cdecl Impl_Project3DVertex(M1Vertex3D* v) {
     if (z >= nearZ && z != 0) {
         int32_t focalX = ComputeHorPlusFocalX();
 
-        int32_t sx = static_cast<int32_t>((static_cast<int64_t>(v->x) * focalX) / z)
-                     + mem<int32_t>(addr::g_CenterX);
+        int64_t sx64 = (static_cast<int64_t>(v->x) * focalX) / z
+                       + static_cast<int64_t>(mem<int32_t>(addr::g_CenterX));
+        int32_t sx = static_cast<int32_t>(std::clamp<int64_t>(sx64, -100000000LL, 100000000LL));
         if (sx < mem<int32_t>(addr::g_ClipLeft))  flags |= 0x100u;
         if (sx > mem<int32_t>(addr::g_ClipRight)) flags |= 0x200u;
         v->screenX = sx - mem<int32_t>(addr::g_ViewX);
 
-        int32_t sy = static_cast<int32_t>((static_cast<int64_t>(v->y) * 512) / z)
-                     + mem<int32_t>(addr::g_CenterY);
+        int64_t sy64 = (static_cast<int64_t>(v->y) * 512) / z
+                       + static_cast<int64_t>(mem<int32_t>(addr::g_CenterY));
+        int32_t sy = static_cast<int32_t>(std::clamp<int64_t>(sy64, -100000000LL, 100000000LL));
         if (sy < mem<int32_t>(addr::g_ClipTop))    flags |= 0x400u;
         if (sy > mem<int32_t>(addr::g_ClipBottom)) flags |= 0x800u;
         v->screenY = sy - mem<int32_t>(addr::g_ViewY);
@@ -1379,8 +1471,16 @@ void GlideGLInstallHooks() {
     InstallJump(addr::ClassifyFrustumVertex, reinterpret_cast<void*>(&Thunk_ClassifyFrustumVertex));
     InstallJump(addr::Project3DVertex,       reinterpret_cast<void*>(&Thunk_Project3DVertex));
     InstallJump(addr::Patch3dzCullTail,      reinterpret_cast<void*>(&Thunk_Cull3dzTail));
+    // In 0x432FF0 (Glide polygon submit), after the near-Z clip pass at 0x433143, skip the 4
+    // hardcoded +-45 deg (|x|<=z, |y|<=z) 3D clip loops that slice/drop close-by tanks in the
+    // outer ~11% of 21:9 Hor+ views. OpenGL hardware clips projected float vertices cleanly.
+    // 0x433143: mov ebp, ebx (89 DD); jmp 0x43361C (E9 D2 04 00 00); nop (90)
+    static const uint8_t kSkipSideClipPatch[8] = {
+        0x89, 0xDD, 0xE9, 0xD2, 0x04, 0x00, 0x00, 0x90
+    };
+    WriteBytes(addr::PatchGlidePolySideClip, kSkipSideClipPatch, sizeof(kSkipSideClipPatch));
     ApplyDrawDistanceAndLod();
-    LogPrintf("[GLIDE-GL] LoadGlide2x, True Hor+ 3D, 64-bit 3DZ cull fix & Extended Draw Distance/LOD hooks installed\n");
+    LogPrintf("[GLIDE-GL] LoadGlide2x, True Hor+ 3D, 64-bit frustum/3DZ cull, ultrawide poly clip & Extended Draw Distance/LOD hooks installed\n");
 }
 
 void GlideGLShutdown() {

@@ -37,7 +37,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "0.3.2";
+constexpr const char* kLauncherVersion = "0.4.0";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -57,6 +57,7 @@ struct LauncherCfg {
     int   drawDistMode          = 1;    // 3.0 km
     int   fogMode               = 0;    // Auto
     float gamma                 = 1.0f;
+    float starSize              = 1.0f;
     bool  forceGlideOnD3D       = true;
     bool  skipIntro             = true;
     bool  showLauncherOnStartup = true;
@@ -67,6 +68,10 @@ struct LauncherCfg {
     int   gunnerMouseMode       = 0;    // Precision Stick
     float gunnerMouseSens       = 1.0f;
     int   ballisticLeadMode     = 0;    // Smooth FCS
+    bool  keepAmmoAfterAiFire   = true; // Keep a round selected after the AI gunner fires
+    bool  reservePoolForShells  = true; // Keep 48 object slots free of smoke/dust effects
+    bool  radioChatter          = true; // Friendly units make platoon-net radio calls
+    bool  radioSubtitles        = true; // Last 5 radio calls as text, top-left
     bool  disableJoystick       = true;
     std::string joyDeviceName   = "Auto";
     int   joyAxisX              = 0;
@@ -172,6 +177,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "DrawDistance") == 0)          c.drawDistMode          = std::atoi(v);
             if (_stricmp(k, "FogMode") == 0)               c.fogMode               = std::atoi(v);
             if (_stricmp(k, "Gamma") == 0)                 c.gamma                 = static_cast<float>(std::atof(v));
+            if (_stricmp(k, "StarSize") == 0)              c.starSize              = static_cast<float>(std::atof(v));
             if (_stricmp(k, "ForceGlideOnD3D") == 0)       c.forceGlideOnD3D       = (std::atoi(v) != 0);
             if (_stricmp(k, "SkipIntro") == 0)             c.skipIntro             = (std::atoi(v) != 0);
             if (_stricmp(k, "ShowLauncherOnStartup") == 0) c.showLauncherOnStartup = (std::atoi(v) != 0);
@@ -182,6 +188,10 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "GunnerMouseMode") == 0)       c.gunnerMouseMode       = std::atoi(v);
             if (_stricmp(k, "GunnerMouseSens") == 0)       c.gunnerMouseSens       = static_cast<float>(std::atof(v));
             if (_stricmp(k, "BallisticLeadMode") == 0)     c.ballisticLeadMode     = std::atoi(v);
+            if (_stricmp(k, "KeepAmmoAfterAiGunner") == 0) c.keepAmmoAfterAiFire   = (std::atoi(v) != 0);
+            if (_stricmp(k, "ReservePoolForShells") == 0)  c.reservePoolForShells  = (std::atoi(v) != 0);
+            if (_stricmp(k, "RadioChatter") == 0)          c.radioChatter          = (std::atoi(v) != 0);
+            if (_stricmp(k, "RadioSubtitles") == 0)        c.radioSubtitles        = (std::atoi(v) != 0);
             if (_stricmp(k, "DisableJoystick") == 0)       c.disableJoystick       = (std::atoi(v) != 0);
             if (_stricmp(k, "JoyDeviceName") == 0)         c.joyDeviceName         = v;
             if (_stricmp(k, "JoyAxisX") == 0)              c.joyAxisX              = std::atoi(v);
@@ -237,6 +247,8 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
     std::fprintf(f, "FogMode = %d\n", c.fogMode);
     std::fprintf(f, "Gamma = %.2f\n", c.gamma);
+    std::fprintf(f, "# StarSize: night-sky star size, 1.00 = original proportion (0.33 - 2.00)\n");
+    std::fprintf(f, "StarSize = %.2f\n", c.starSize);
     std::fprintf(f, "ForceGlideOnD3D = %d\n", c.forceGlideOnD3D ? 1 : 0);
     std::fprintf(f, "SkipIntro = %d\n", c.skipIntro ? 1 : 0);
     std::fprintf(f, "ShowLauncherOnStartup = %d\n", c.showLauncherOnStartup ? 1 : 0);
@@ -249,6 +261,14 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "GunnerMouseSens = %.2f\n", c.gunnerMouseSens);
     std::fprintf(f, "# BallisticLeadMode: 0=SmoothFCS (Default), 1=ManualNoAutoLead, 2=Stock1998\n");
     std::fprintf(f, "BallisticLeadMode = %d\n", c.ballisticLeadMode);
+    std::fprintf(f, "# KeepAmmoAfterAiGunner: 1 = after the AI gunner fires your gun, keep a round selected (no grayed-out ammo)\n");
+    std::fprintf(f, "KeepAmmoAfterAiGunner = %d\n", c.keepAmmoAfterAiFire ? 1 : 0);
+    std::fprintf(f, "# ReservePoolForShells: 1 = keep 48 of the 512 world-object slots free of smoke/dust so shells always spawn\n");
+    std::fprintf(f, "ReservePoolForShells = %d\n", c.reservePoolForShells ? 1 : 0);
+    std::fprintf(f, "# RadioChatter: 1 = friendly units call contacts, artillery, losses and friendly fire on the radio\n");
+    std::fprintf(f, "RadioChatter = %d\n", c.radioChatter ? 1 : 0);
+    std::fprintf(f, "# RadioSubtitles: 1 = show the last 5 radio calls as text in the top-left corner\n");
+    std::fprintf(f, "RadioSubtitles = %d\n", c.radioSubtitles ? 1 : 0);
     std::fprintf(f, "DisableJoystick = %d\n", c.disableJoystick ? 1 : 0);
     std::fprintf(f, "JoyDeviceName = %s\n", c.joyDeviceName.empty() ? "Auto" : c.joyDeviceName.c_str());
     std::fprintf(f, "JoyAxisX = %d\n", c.joyAxisX);
@@ -1357,6 +1377,20 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                         ImGui::SetNextItemWidth(col1W);
                         ImGui::SliderFloat("3D Gamma", &cfg.gamma, 0.70f, 1.60f, "%.2f");
+
+                        ImGui::Spacing();
+                        ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Platoon Radio");
+                        ImGui::Checkbox("Friendly Radio Chatter", &cfg.radioChatter);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Other friendly platoons report on the radio using lines the game shipped\n"
+                                              "but never used: CONTACT / SPOTREP, SHELLREP, CASREP, \"taking heavy fire\",\n"
+                                              "\"cease fire, you just shot a friendly\" and \"FRAGO received, wilco\".\n"
+                                              "Off = the original 1998 radio traffic only.");
+                        }
+                        ImGui::Checkbox("Radio Subtitles", &cfg.radioSubtitles);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Show the last 5 radio calls as text in the top-left corner.");
+                        }
                         ImGui::EndGroup();
 
                         // Column 2: Audio Mixer & Gunnery FCS

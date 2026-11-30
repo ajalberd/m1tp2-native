@@ -7,6 +7,8 @@
 #include "audio_mixer.h"
 #include "joystick_sdl.h"
 #include "gl_loader.h"
+#include "diagnostics.h"
+#include "radio_chatter.h"
 #include "common.h"
 
 #include <windows.h>
@@ -256,6 +258,8 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
     ImGui::PopStyleColor(2);
 }
 
+static float g_pillBottom = 0.0f;
+
 static void DrawStatsPill() {
     float topY = g_open ? 32.0f : 10.0f;
     ImGui::SetNextWindowPos(ImVec2(10.0f, topY), ImGuiCond_Always);
@@ -272,6 +276,15 @@ static void DrawStatsPill() {
                 GlideGetViewName(g_stats.currentView),
                 g_stats.horPlusActive ? "HOR+" : "4:3",
                 g_stats.fps, g_stats.activeMsaa, g_cfg.anisotropy, g_stats.triangles);
+            DiagSnapshot d;
+            DiagnosticsGetSnapshot(d);
+            bool nearFull = d.poolUsed >= kDiagObjectPoolSlots - 16;
+            ImVec4 poolCol = (d.failedTotal > 0 || nearFull) ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f)
+                                                             : ImVec4(0.70f, 0.86f, 0.74f, 1.0f);
+            ImGui::TextColored(poolCol,
+                "OBJECTS %d/%d (peak %d) | LOST: %u shells, %u missiles, %u effects",
+                d.poolUsed, kDiagObjectPoolSlots, d.poolPeak,
+                d.failedSpawns[5], d.failedSpawns[6], d.failedSpawns[2]);
         } else {
             int winW = 0, winH = 0;
             VideoGetWindowSize(winW, winH);
@@ -279,6 +292,33 @@ static void DrawStatsPill() {
                 "2D/SW MODE %dx%d | %.0f FPS | Press F12 for Native Menu",
                 winW, winH, g_stats.fps);
         }
+        g_pillBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+}
+
+// Last few platoon-net radio calls as text, top-left (below the stats pill when it is shown).
+static void DrawRadioSubtitles(int winW, float topY) {
+    RadioSubtitle subs[5];
+    int n = RadioGetSubtitles(subs, 5);
+    if (n == 0) return;
+    ImGui::SetNextWindowPos(ImVec2(10.0f, topY), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(std::max(320.0f, winW * 0.42f), 10000.0f));
+    ImGuiWindowFlags pf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.05f, 0.04f, 0.62f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.28f, 0.82f, 0.44f, 0.35f));
+    if (ImGui::Begin("##M1RadioSubtitles", nullptr, pf)) {
+        ImGui::PushTextWrapPos(std::max(320.0f, winW * 0.42f) - 16.0f);
+        for (int i = n - 1; i >= 0; --i) {  // oldest at the top, newest at the bottom
+            bool newest = (i == 0) && subs[i].ageSeconds < 12.0f;
+            float a = newest ? 1.0f : std::max(0.45f, 0.85f - 0.1f * static_cast<float>(i));
+            ImVec4 col = newest ? ImVec4(0.98f, 0.86f, 0.45f, 1.0f) : ImVec4(0.72f, 0.88f, 0.76f, a);
+            ImGui::TextColored(col, "%s", subs[i].text);
+        }
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -380,6 +420,14 @@ static void DrawDisplayWindow() {
         g_cfg.anisotropy = std::min(afVals[afIdx], g_stats.maxAniso);
         GlideApplySettings();
         changed = true;
+    }
+
+    if (ImGui::SliderFloat("Night Sky Star Size", &g_cfg.starSize, 0.33f, 2.0f, "%.2fx")) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("1.00x = the original game's proportion (about %.0f px at %d lines).",
+                          std::max(1.0f, g_stats.renderH / 480.0f), g_stats.renderH);
     }
 
     const char* texFiltNames[] = { "Trilinear (Mipmaps)", "Bilinear", "Nearest (Retro)", "Game Default" };
@@ -527,6 +575,17 @@ static void DrawGunneryWindow() {
     ImGui::Separator();
     GunneryTelemetry gt;
     GunneryGetTelemetry(gt);
+    if (ImGui::Checkbox("Keep Round Loaded After AI Gunner Fires", &g_cfg.keepAmmoAfterAiFire)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("While you are out of the gunner/TC sights (F2/F3/F7/F8...), the AI gunner fires your main gun.\n"
+                          "Stock 1998 code then leaves the ammo grayed out, forcing a fresh 4-6 s load when you return.\n"
+                          "With this on, the gun stays loaded (AI's ammo choice) and is ready after the normal reload.");
+    }
+    ImGui::Text("Rounds kept after AI shots this session: %u", gt.ammoKeptCount);
+
+    ImGui::Separator();
     ImGui::TextColored(ImVec4(0.50f, 0.92f, 0.65f, 1.0f), "Live FCS Telemetry");
     ImGui::Text("Sight Control: %s  |  Zoom: %s",
                 gt.sightActive ? "ACTIVE (Captured)" : "Idle",
@@ -652,7 +711,7 @@ static void DrawQuickKeysWindow(int winW, int winH) {
 
 static void DrawDebugWindow() {
     ImGui::SetNextWindowPos(ImVec2(24.0f, 515.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 195.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(520.0f, 420.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Stats & Diagnostics", &g_showDebug)) {
         ImGui::End();
         return;
@@ -675,6 +734,61 @@ static void DrawDebugWindow() {
                 mem<uint32_t>(addr::g_GameCfgRenderMode) == 1 ? "GLIDE" :
                 (mem<uint32_t>(addr::g_GameCfgRenderMode) == 2 ? "D3D->GLIDE" : "SOFTWARE"),
                 g_stats.vfsHits);
+
+    ImGui::Separator();
+    DiagSnapshot d;
+    DiagnosticsGetSnapshot(d);
+    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "World Object Pool (this mission)");
+    if (ImGui::Checkbox("Reserve 48 Slots for Shells/Missiles/Vehicles", &g_cfg.reservePoolForShells)) {
+        SaveConfig();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("M1TP2 has only 512 world-object slots. In heavy fights smoke/dust puffs fill them and\n"
+                          "new shells silently fail to spawn (no tracer, no hit). With this on, cosmetic effects\n"
+                          "stop at 464 so gameplay objects always get a slot.");
+    }
+    ImGui::Text("Effects skipped to keep the reserve free: %u", d.effectsSkippedForReserve);
+    ImGui::Text("In use: %d / %d  |  Peak: %d  |  Frames at 100%%: %u",
+                d.poolUsed, kDiagObjectPoolSlots, d.poolPeak, d.framesPoolFull);
+    ImGui::Text("Failed spawns: %u  (shells %u, missiles %u, effects %u, vehicles %u)",
+                d.failedTotal, d.failedSpawns[5], d.failedSpawns[6], d.failedSpawns[2], d.failedSpawns[1]);
+    if (d.failedTotal > 0) {
+        ImGui::Text("Last failure: type %d %s from 0x%08X",
+                    d.lastFailType, DiagObjectTypeName(d.lastFailType), d.lastFailSite);
+    }
+    ImGui::Text("Bad CreateSurface requests: %u", d.badSurfaceCount);
+    if (d.badSurfaceCount > 0) {
+        ImGui::Text("Last: %u bytes (w=%d h=%d) from 0x%08X",
+                    d.badSurfaceLastSize, d.badSurfaceLastW, d.badSurfaceLastH, d.badSurfaceLastSite);
+    }
+    ImGui::TextDisabled("Details are written to m1tp2_recomp.log ([DIAG] lines).");
+
+    ImGui::Separator();
+    RadioStats rs;
+    RadioGetStats(rs);
+    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Platoon Radio Calls");
+    if (ImGui::Checkbox("Friendly Units Use the Radio", &g_cfg.radioChatter)) {
+        SaveConfig();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Other friendly tanks report on the platoon net using radio lines the game shipped but\n"
+                          "never used: CONTACT / SPOTREP, SHELLREP, CASREP, \"taking heavy fire\",\n"
+                          "\"cease fire, you just shot a friendly\" and \"FRAGO received, wilco\" after your orders.\n"
+                          "Calls wait until the crew and radio are quiet.");
+    }
+    if (ImGui::Checkbox("Show Radio Subtitles (last 5 calls, top-left)", &g_cfg.radioSubtitles)) {
+        SaveConfig();
+    }
+    ImGui::Text("Calls this mission: %u  |  Dropped (radio busy): %u  |  Waiting: %u",
+                rs.callsSent, rs.callsDropped, rs.queued);
+    ImGui::Text("Last: %s", rs.lastCall[0] ? rs.lastCall : "-");
+    if (ImGui::Button("Test Radio Call")) RadioRequestTestCall();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("A platoon mate sends a SPOTREP: \"<you> six, <callsign> <number>, SPOTREP, enemy armor ...\"");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("List Platoons in Log")) RadioRequestUnitDump();
+    ImGui::TextDisabled("Every call is logged to m1tp2_recomp.log ([RADIO] lines).");
     ImGui::End();
 }
 
@@ -764,7 +878,10 @@ void OverlayRender(int winW, int winH) {
         showCampHud = (cs.valid && cs.inCampaignUi);
     }
 
-    if (!g_open && !g_cfg.showStatsHud && !showCampHud) {
+    RadioSubtitle anySub[1];
+    bool showRadioSubs = g_cfg.radioSubtitles && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
+
+    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showRadioSubs) {
         return;
     }
 
@@ -781,6 +898,10 @@ void OverlayRender(int winW, int winH) {
     }
     if (g_cfg.showStatsHud) {
         DrawStatsPill();
+    }
+    if (showRadioSubs) {
+        float topY = g_cfg.showStatsHud ? g_pillBottom + 6.0f : (g_open ? 32.0f : 10.0f);
+        DrawRadioSubtitles(winW, topY);
     }
 
     if (g_open) {

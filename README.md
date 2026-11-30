@@ -40,6 +40,10 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
 - **Dynamic Campaign AI-Front Bugfix & Live Campaign Intel HUD**:
   - Fixes a genuine 1998 MicroProse bug in `SimulateOtherFronts` (`0x42A395`) that forgot to divide your permille win score (`0..1000`) by `10` when simulating the other 3 AI fronts — restoring a genuine strategic tug-of-war across the theater (toggleable live in `F12`).
   - Displays a sleek **Campaign Intel Sidebar** in the unused 16:9 right margin on Campaign Map & Briefing screens showing your exact **Winning / Contested / Losing** status, **Win-Rate Gauge** vs. the hidden checkpoint thresholds, **Battles & Hours Clock**, and live progress bars for all 4 theater fronts (`RED`, `GRN`, `YEL`, `BLU`).
+- **Platoon Radio Chatter & Radio Subtitles** (both on by default, toggleable in the Launcher and `F12`):
+  - Friendly platoons now speak the platoon-net radio lines that shipped with the game but were never used: **CONTACT / SPOTREP**, **SHELLREP**, **CASREP**, **"taking heavy fire"**, **"cease fire, you just shot a friendly"** and **"FRAGO received, wilco"** after your orders. Calls are queued so they never talk over your crew, and a contact is only reported while it's visible on your map.
+  - Optional **radio subtitles** keep the last 5 radio calls as text in the top-left corner, including the game's own artillery, air support and HQ traffic.
+  - The map's platoon boxes are titled with the radio callsign the platoons use on the air, e.g. `TROLL (MBT 3)`.
 - **Native Modding VFS (`mods/`), JSON Unit Overrides & Asset Toolkit (`tools/m1tp2_modtool.py`)**:
   - Hooks `CatalogLookup` (`0x427120`) and `crt_fopen` (`0x45C560`) so loose files in `mods/<mod_name>/` override **any asset** in `Game\m1.cat`, `Game\3dz.cat`, or loose `BATTLES\`, `World\`, `Cockpits\`, `Campaign\`, and `SOUND\` folders — with **no 255-entry `over.txt` limit** and no edits to stock archives.
   - Supports live **JSON Unit & Ballistics Balance Overrides** (`mods/<mod>/units.json`) across all 94 embedded vehicle/unit definitions (`0x479A80`).
@@ -56,16 +60,16 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
 ## Quick Install (End Users)
 
 1. Install your owned copy of **M1 Tank Platoon II** (GOG.com or retail v1.2).
-2. Download **`M1TP2-Native-Setup-v0.3.2.exe`** from the [Releases](https://github.com/ajalberd/m1tp2-native/releases) page.
+2. Download **`M1TP2-Native-Setup-v0.4.0.exe`** from the [Releases](https://github.com/ajalberd/m1tp2-native/releases) page.
 3. Run the installer — it automatically detects your M1TP2 folder, backs up any old `ddraw.dll` / DDrawCompat files to `_m1tp2_backup\`, installs the native runtime & Quickstart Keyboard Layout, configures Glide HD mode, and creates a Desktop shortcut.
 4. Launch via **`m1tp2_native.exe`** (or the Desktop shortcut) to open the **Native Launcher** (which checks GitHub Releases for future 1-click updates). Press **`F12`** in-game anytime to tune display, audio mixer, gunnery/FCS, campaign, mods, or view Quick Keys!
 
-> **Portable / Manual Install:** Download `M1TP2-Native-v0.3.2-portable.zip`, back up any existing `ddraw.dll` (e.g. GOG's DDrawCompat), extract the ZIP into your M1TP2 root folder (next to `M1TP2.exe`), and run `m1tp2_native.exe`.
+> **Portable / Manual Install:** Download `M1TP2-Native-v0.4.0-portable.zip`, back up any existing `ddraw.dll` (e.g. GOG's DDrawCompat), extract the ZIP into your M1TP2 root folder (next to `M1TP2.exe`), and run `m1tp2_native.exe`.
 
 > **Silent CLI Install / Uninstall:**
 > ```powershell
-> .\M1TP2-Native-Setup-v0.3.2.exe /S /D="C:\GOG Games\M1 Tank Platoon II"
-> .\M1TP2-Native-Setup-v0.3.2.exe /U /D="C:\GOG Games\M1 Tank Platoon II"
+> .\M1TP2-Native-Setup-v0.4.0.exe /S /D="C:\GOG Games\M1 Tank Platoon II"
+> .\M1TP2-Native-Setup-v0.4.0.exe /U /D="C:\GOG Games\M1 Tank Platoon II"
 > ```
 
 ---
@@ -106,7 +110,7 @@ python tools\m1tp2_modtool.py new-mod my_first_mod
 .\build.ps1 -GameDir "C:\GOG Games\M1 Tank Platoon II"
 
 # Build the standalone 1-shot GUI installer + portable ZIP into .\dist\
-.\package_release.ps1 -Version "0.3.2"
+.\package_release.ps1 -Version "0.4.0"
 ```
 
 ---
@@ -127,6 +131,7 @@ python tools\m1tp2_modtool.py new-mod my_first_mod
 | `src/video_sdl.cpp` | SDL3 + OpenGL 3.3 2D layer, windowing, keyboard/mouse input, WinMM joystick disable, SkipIntro & 100 FPS QPC timer (`0x438CB0` / `0x41E386`) |
 | `src/glide_gl.cpp` | Native OpenGL 3.3 Glide 2.43 renderer (aspect-accurate textures, post-LFB HUD lines) + True Hor+ 3D projection (`0x459A5D`), frustum (`0x4599ED`), draw distance & 64-bit 3DZ cull (`0x44DF1D`) |
 | `src/overlay_ui.cpp` | Dear ImGui `F12` settings overlay, Campaign Intel Sidebar, Quick Keys image viewer & FPS/render stats HUD |
+| `src/radio_chatter.cpp` | Friendly platoon radio calls (`PlayPhrase` `0x456D30`), radio subtitles, and callsign titles on the map's platoon boxes |
 | `src/installer_gui.c` | Self-extracting native Win32 GUI + CLI 1-shot installer & uninstaller |
 | `tools/m1tp2_modtool.py` | `.cat` unpacker/repacker, `.3dz` → `.obj`/`.mtl` exporter, unit/ordnance table dumper |
 | `tools/gen_quickstart_keys.py` | Generates the 1920×1080 Quickstart Keyboard Layout image (`docs/M1TP2_Quickstart_Keys.png`) |

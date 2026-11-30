@@ -7,6 +7,8 @@
 #include "joystick_sdl.h"
 #include "video_sdl.h"
 #include "glide_gl.h"
+#include "diagnostics.h"
+#include "radio_chatter.h"
 #include <windows.h>
 #include <cstdarg>
 #include <cstdio>
@@ -197,6 +199,7 @@ void LoadConfig() {
             if (_stricmp(key, "DrawDistance") == 0)    g_cfg.drawDistMode    = std::atoi(val);
             if (_stricmp(key, "FogMode") == 0)         g_cfg.fogMode         = std::atoi(val);
             if (_stricmp(key, "Gamma") == 0)           g_cfg.gamma           = static_cast<float>(std::atof(val));
+            if (_stricmp(key, "StarSize") == 0)        g_cfg.starSize        = static_cast<float>(std::atof(val));
             if (_stricmp(key, "ForceGlideOnD3D") == 0) g_cfg.forceGlideOnD3D = (std::atoi(val) != 0);
             if (_stricmp(key, "SkipIntro") == 0)             g_cfg.skipIntro             = (std::atoi(val) != 0);
             if (_stricmp(key, "ShowLauncherOnStartup") == 0) g_cfg.showLauncherOnStartup = (std::atoi(val) != 0);
@@ -207,6 +210,10 @@ void LoadConfig() {
             if (_stricmp(key, "GunnerMouseMode") == 0)       g_cfg.gunnerMouseMode       = std::atoi(val);
             if (_stricmp(key, "GunnerMouseSens") == 0)       g_cfg.gunnerMouseSens       = static_cast<float>(std::atof(val));
             if (_stricmp(key, "BallisticLeadMode") == 0)     g_cfg.ballisticLeadMode     = std::atoi(val);
+            if (_stricmp(key, "KeepAmmoAfterAiGunner") == 0) g_cfg.keepAmmoAfterAiFire   = (std::atoi(val) != 0);
+            if (_stricmp(key, "ReservePoolForShells") == 0)  g_cfg.reservePoolForShells  = (std::atoi(val) != 0);
+            if (_stricmp(key, "RadioChatter") == 0)          g_cfg.radioChatter          = (std::atoi(val) != 0);
+            if (_stricmp(key, "RadioSubtitles") == 0)        g_cfg.radioSubtitles        = (std::atoi(val) != 0);
             if (_stricmp(key, "DisableJoystick") == 0)       g_cfg.disableJoystick       = (std::atoi(val) != 0);
             if (_stricmp(key, "JoyDeviceName") == 0) {
                 std::strncpy(g_cfg.joyDeviceName, val, sizeof(g_cfg.joyDeviceName) - 1);
@@ -268,6 +275,8 @@ void SaveConfig() {
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
     std::fprintf(f, "FogMode = %d\n", g_cfg.fogMode);
     std::fprintf(f, "Gamma = %.2f\n", g_cfg.gamma);
+    std::fprintf(f, "# StarSize: night-sky star size, 1.00 = original proportion (0.33 - 2.00)\n");
+    std::fprintf(f, "StarSize = %.2f\n", g_cfg.starSize);
     std::fprintf(f, "ForceGlideOnD3D = %d\n", g_cfg.forceGlideOnD3D ? 1 : 0);
     std::fprintf(f, "SkipIntro = %d\n", g_cfg.skipIntro ? 1 : 0);
     std::fprintf(f, "ShowLauncherOnStartup = %d\n", g_cfg.showLauncherOnStartup ? 1 : 0);
@@ -280,6 +289,14 @@ void SaveConfig() {
     std::fprintf(f, "GunnerMouseSens = %.2f\n", g_cfg.gunnerMouseSens);
     std::fprintf(f, "# BallisticLeadMode: 0=SmoothFCS (Default), 1=ManualNoAutoLead, 2=Stock1998\n");
     std::fprintf(f, "BallisticLeadMode = %d\n", g_cfg.ballisticLeadMode);
+    std::fprintf(f, "# KeepAmmoAfterAiGunner: 1 = after the AI gunner fires your gun, keep a round selected (no grayed-out ammo)\n");
+    std::fprintf(f, "KeepAmmoAfterAiGunner = %d\n", g_cfg.keepAmmoAfterAiFire ? 1 : 0);
+    std::fprintf(f, "# ReservePoolForShells: 1 = keep 48 of the 512 world-object slots free of smoke/dust so shells always spawn\n");
+    std::fprintf(f, "ReservePoolForShells = %d\n", g_cfg.reservePoolForShells ? 1 : 0);
+    std::fprintf(f, "# RadioChatter: 1 = friendly units call contacts, artillery, losses and friendly fire on the radio\n");
+    std::fprintf(f, "RadioChatter = %d\n", g_cfg.radioChatter ? 1 : 0);
+    std::fprintf(f, "# RadioSubtitles: 1 = show the last 5 radio calls as text in the top-left corner\n");
+    std::fprintf(f, "RadioSubtitles = %d\n", g_cfg.radioSubtitles ? 1 : 0);
     std::fprintf(f, "DisableJoystick = %d\n", g_cfg.disableJoystick ? 1 : 0);
     std::fprintf(f, "JoyDeviceName = %s\n", g_cfg.joyDeviceName[0] ? g_cfg.joyDeviceName : "Auto");
     std::fprintf(f, "JoyAxisX = %d\n", g_cfg.joyAxisX);
@@ -319,6 +336,8 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::JoystickSDLInstallHooks();
     m1::VideoSDLInstallHooks();
     m1::GlideGLInstallHooks();
+    m1::DiagnosticsInstallHooks();
+    m1::RadioInstallHooks();
     m1::LogPrintf("[CORE] All native replacement hooks installed successfully.\n");
 }
 

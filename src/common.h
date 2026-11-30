@@ -117,6 +117,7 @@ namespace addr {
     // 3D Projection & Frustum Culling
     constexpr uint32_t ClassifyFrustumVertex = 0x4599ED;
     constexpr uint32_t Project3DVertex       = 0x459A5D;
+    constexpr uint32_t PatchGlidePolySideClip= 0x433143; // after near-Z clip in 0x432FF0; skip hardcoded +-45 deg |x|<=z/|y|<=z clip -> jmp 0x43361C
 
     // Gunnery Mouse Aim & Ballistic Dynamic Lead Hooks
     constexpr uint32_t MouseToStick          = 0x434980;
@@ -129,6 +130,42 @@ namespace addr {
     constexpr uint32_t SinMulFn              = 0x458C51; // int __cdecl SinMul(int val, int angle32)
     constexpr uint32_t MulDivFn              = 0x45B58B; // int __cdecl MulDiv(int a, int b, int c)
     constexpr uint32_t g_FrameDelta          = 0x4810CC; // frame dt in 1/100th sec ticks
+
+    // Weapon fire & AI gunner (vehicle+0x288 = TankData*; TankData+0x80 = selected ammo type, -1 = none)
+    constexpr uint32_t FireWeapon            = 0x416290; // int __cdecl FireWeapon(Vehicle*) -> 1 if a round was fired
+    constexpr uint32_t g_PlayerVehicleId     = 0x4B0198; // object id of the player's own vehicle (Vehicle+0x00)
+    constexpr uint32_t g_GameTicks           = 0x4810C8; // game clock in 1/100th sec ticks
+    constexpr uint32_t CallAiFireVehicleA    = 0x416FFD; // AI gunner burst-continue fire (0x416B50, tanks/IFVs)
+    constexpr uint32_t CallAiFireVehicleB    = 0x41701C; // AI gunner target-tracked fire (0x416B50, tanks/IFVs)
+    constexpr uint32_t CallAiFireOtherA      = 0x405C83; // AI fire in 0x4058E0
+    constexpr uint32_t CallAiFireOtherB      = 0x405CEF;
+    constexpr uint32_t CallAiFireOtherC      = 0x420F68; // AI fire in 0x420C00
+    constexpr uint32_t CallAiFireOtherD      = 0x420F87;
+
+    // World object pool (512 slots: vehicles, shells, missiles, smoke/dust/fire effects ...)
+    constexpr uint32_t SpawnObject           = 0x42E490; // Object* __cdecl SpawnObject(type, x, y, z, a, b, c); NULL when pool full
+    constexpr uint32_t g_ObjectSlots         = 0x486E60; // Object* [512]
+    constexpr uint32_t CreateSurfaceAllocCall= 0x44FC34; // call TrackedAlloc(w*h*bpp+16) inside CreateSurface 0x44FBB0
+    constexpr uint32_t g_ObjectCount         = 0x486E58; // high-water mark of used g_ObjectSlots entries
+
+    // Ground decal polygons (craters, scorch marks, terrain features): per-tile singly linked lists of
+    // 0x8C-byte nodes (+0 next, +4 type 0=tri/1=quad, +8 colour, +0xC vertices) from a fixed 4000-node pool.
+    constexpr uint32_t DrawDecalList         = 0x4439E0; // void __cdecl DrawDecalList(ctx, Node* first)
+    constexpr uint32_t DrawDecalPoly         = 0x442FE0; // void __cdecl DrawDecalPoly(ctx, Node*)
+    constexpr uint32_t g_DecalPool           = 0x6B3140;
+    constexpr uint32_t g_DecalPoolUsed       = 0x4B0DE8;
+    constexpr uint32_t kDecalNodeSize        = 0x8C;
+    constexpr uint32_t kDecalPoolNodes       = 4000;
+    constexpr uint32_t FindObjectById        = 0x42B660; // Object* __cdecl FindObjectById(id); NULL if gone
+
+    // Speech / radio (phrases from Game\speech\PHRASE.txt)
+    constexpr uint32_t PlayPhrase            = 0x456D30; // void __cdecl PlayPhrase(sender, phraseId, args...)
+    constexpr uint32_t g_PlayerSide          = 0x486E50; // side bits (& 0xC000) of the player's force; radio sender
+    constexpr uint32_t g_LocalMachineId      = 0x486E48; // object ids with this high byte are simulated locally
+    constexpr uint32_t g_SpeechSlots         = 0x565300; // 8 x 200-byte queued-phrase slots, dword 0 = active flag
+    constexpr uint32_t CallNewTargetVoice    = 0x416F12; // PlayPhrase(veh, 15 "<type> <direction>") when an AI vehicle picks a new target
+    constexpr uint32_t ImpactExplosion       = 0x409760; // void __cdecl ImpactExplosion(Object* round, int hitVehicleId)
+    constexpr uint32_t CallArtilleryImpact   = 0x42DDE4; // ImpactExplosion(artilleryRound, -1)
     constexpr uint32_t g_GunnerMouseActive   = 0x493558; // 1 when left-clicked into sight for turret control
 
     // Globals
@@ -261,6 +298,7 @@ struct Config {
     int  mapAspectMode    = MAP_ASPECT_AUTO_NATIVE; // Aspect-native Tactical Map / Battleplanner (auto 4:3, zero stretch)
     int  msaaSamples      = 4;     // 0, 2, 4, 8
     int  anisotropy       = 16;    // 1, 2, 4, 8, 16
+    float starSize        = 1.0f;  // night-sky star size; 1.0 = original proportion (1 px per 480 lines)
     int  texFilter3D      = TEXFILT_TRILINEAR;
     bool linearFilter2D   = true;
     bool linearFilterLfb  = false; // Crisp cockpit/HUD text by default
@@ -277,6 +315,10 @@ struct Config {
     int  gunnerMouseMode       = GUNNER_PRECISION_STICK;
     float gunnerMouseSens      = 1.0f;  // 0.25x .. 3.00x
     int  ballisticLeadMode     = LEAD_SMOOTH_FCS;
+    bool keepAmmoAfterAiFire   = true;  // Keep a round selected after the AI gunner fires your tank's gun
+    bool reservePoolForShells  = true;  // Keep the last 48 of 512 object slots free of smoke/dust effects
+    bool radioChatter          = true;  // Friendly units make platoon-net radio calls (unused V5 phrases)
+    bool radioSubtitles        = true;  // Show the last 5 radio calls as text, top-left
     bool disableJoystick       = true;  // Ignore joysticks/HOTAS/gamepads unless enabled
     char  joyDeviceName[128]   = "Auto"; // "Auto" or exact SDL3 joystick hardware name
     int   joyAxisX             = 0;     // -1 = None, 0..15 = physical axis index

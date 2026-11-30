@@ -15,6 +15,8 @@ struct GunneryTelemetry {
     float tankSpeedMps     = 0.0f;
     float stickNormX       = 0.0f;
     float stickNormY       = 0.0f;
+    uint32_t ammoKeptCount = 0;     // times a round was kept selected after the AI gunner fired
+    int32_t  lastKeptAmmo  = -1;    // ammo type id kept selected last time
 };
 
 void GunneryInstallHooks();

@@ -256,6 +256,103 @@ extern "C" int32_t __cdecl Impl_ShellLeadSinMul(
     return outLead;
 }
 
+// ==================== Keep Ammo Selected After the AI Gunner Fires ====================
+//
+// Outside views 0/3/4/5 (TC pit, GPS, GAS, vision blocks) the 1998 AI gunner (0x416B50) fires the
+// player's main gun. FireWeapon (0x416290) clears TankData+0x80 (selected ammo) to -1 after every
+// completed shot; the player's sight handler (0x435900) restores it, but the AI path never does.
+// Returning to the sight then shows grayed-out ammo, and re-selecting starts a fresh 4-6 s load.
+// Here the AI fire path gets the same restore as the player's: the gun keeps a round selected and
+// is ready once the normal post-shot reload timer (set by FireWeapon itself) has run out.
+
+namespace {
+
+using FireWeaponFn = int32_t(__cdecl*)(void* vehicle);
+
+constexpr uint32_t kTdAmmoType   = 0x34; // int32 ammoType[6] (-1 terminated); slot 0 = coax, 1..4 = main gun
+constexpr uint32_t kTdAmmoCount  = 0x4C; // int32 rounds[6], parallel to ammoType
+constexpr uint32_t kTdSelAmmo    = 0x80; // currently selected ammo type, -1 = none (grayed out)
+constexpr uint32_t kTdMainSlot   = 0xF4; // last main-gun slot (1..4)
+constexpr uint32_t kTdCoaxMode   = 0xFC; // 1 = coax selected
+
+inline int32_t& TdI32(uint8_t* td, uint32_t off) { return *reinterpret_cast<int32_t*>(td + off); }
+
+// Returns slot index of an ammo type in the tank's rack, or -1.
+int FindAmmoSlot(uint8_t* td, int32_t ammoType) {
+    for (int i = 0; i < 6; ++i) {
+        int32_t t = TdI32(td, kTdAmmoType + i * 4);
+        if (t == -1) break;
+        if (t == ammoType) return i;
+    }
+    return -1;
+}
+
+bool SlotHasRounds(uint8_t* td, int slot) {
+    if (slot < 0 || slot >= 6) return false;
+    if (TdI32(td, kTdAmmoType + slot * 4) == -1) return false;
+    return TdI32(td, kTdAmmoCount + slot * 4) > 0;
+}
+
+// Picks the round to keep selected: the one just fired if any remain, else the last main-gun
+// choice, else the first main-gun slot that still has rounds. Coax mode keeps coax.
+int32_t PickAmmoToKeep(uint8_t* td, int32_t firedType) {
+    if (TdI32(td, kTdCoaxMode) != 0) {
+        return SlotHasRounds(td, 0) ? TdI32(td, kTdAmmoType) : -1;
+    }
+    int firedSlot = FindAmmoSlot(td, firedType);
+    if (firedSlot >= 1 && firedSlot <= 4 && SlotHasRounds(td, firedSlot)) {
+        return firedType;
+    }
+    int lastSlot = TdI32(td, kTdMainSlot);
+    if (lastSlot >= 1 && lastSlot <= 4 && SlotHasRounds(td, lastSlot)) {
+        return TdI32(td, kTdAmmoType + lastSlot * 4);
+    }
+    for (int s = 1; s <= 4; ++s) {
+        if (SlotHasRounds(td, s)) return TdI32(td, kTdAmmoType + s * 4);
+    }
+    return -1;
+}
+
+} // namespace
+
+extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
+    auto fire = reinterpret_cast<FireWeaponFn>(addr::FireWeapon);
+    if (!g_cfg.keepAmmoAfterAiFire || !vehicle) {
+        return fire(vehicle);
+    }
+    uint8_t* veh = static_cast<uint8_t*>(vehicle);
+    if (*reinterpret_cast<int32_t*>(veh) != mem<int32_t>(addr::g_PlayerVehicleId)) {
+        return fire(vehicle); // other vehicles keep stock AI behavior
+    }
+    uint8_t* td = *reinterpret_cast<uint8_t**>(veh + 0x288);
+    if (!td) {
+        return fire(vehicle);
+    }
+
+    int32_t ammoBefore = TdI32(td, kTdSelAmmo);
+    int32_t fired = fire(vehicle);
+
+    if (ammoBefore < 0 || TdI32(td, kTdSelAmmo) != -1) {
+        return fired; // nothing was selected, or the selection survived (burst still in progress)
+    }
+    int32_t keep = PickAmmoToKeep(td, ammoBefore);
+    if (keep < 0) {
+        return fired; // genuinely out of main-gun ammo
+    }
+    TdI32(td, kTdSelAmmo) = keep;
+    int keepSlot = FindAmmoSlot(td, keep);
+    if (keepSlot >= 1 && keepSlot <= 4) {
+        TdI32(td, kTdMainSlot) = keepSlot;
+    }
+    g_tel.ammoKeptCount++;
+    g_tel.lastKeptAmmo = keep;
+    if (g_tel.ammoKeptCount <= 8) {
+        LogPrintf("[GUNNERY] AI gunner fired ammo %d; kept ammo %d selected (no reload penalty on return)\n",
+                  ammoBefore, keep);
+    }
+    return fired;
+}
+
 // ==================== Register-Preserving Naked x86 Thunks ====================
 
 // 0x43594F: call 0x434980(vpRect, scaleX, scaleY) with ebx=tankObj, edi=tankData
@@ -336,8 +433,15 @@ void GunneryInstallHooks() {
     InstallCall(addr::CallDirectPitchMulDiv, reinterpret_cast<void*>(&Thunk_GunPitchMulDiv));
     InstallCall(addr::CallShellLeadSinMul,   reinterpret_cast<void*>(&Thunk_ShellLeadSinMul));
 
-    LogPrintf("[GUNNERY] Installed precision mouse & ballistic FCS hooks (mouseMode=%d sens=%.2f leadMode=%d)\n",
-              g_cfg.gunnerMouseMode, g_cfg.gunnerMouseSens, g_cfg.ballisticLeadMode);
+    // AI gunner fire paths (cdecl FireWeapon(Vehicle*), caller cleans stack -> direct C hook is safe)
+    for (uint32_t site : { addr::CallAiFireVehicleA, addr::CallAiFireVehicleB,
+                           addr::CallAiFireOtherA,   addr::CallAiFireOtherB,
+                           addr::CallAiFireOtherC,   addr::CallAiFireOtherD }) {
+        InstallCallVerified(site, addr::FireWeapon, reinterpret_cast<void*>(&Hook_AiFireWeapon));
+    }
+
+    LogPrintf("[GUNNERY] Installed precision mouse, ballistic FCS & AI-gunner ammo hooks (mouseMode=%d sens=%.2f leadMode=%d keepAmmo=%d)\n",
+              g_cfg.gunnerMouseMode, g_cfg.gunnerMouseSens, g_cfg.ballisticLeadMode, g_cfg.keepAmmoAfterAiFire ? 1 : 0);
 }
 
 void GunneryOnMouseMotion(float gameFloatX, float gameFloatY, float relDx, float relDy) {
