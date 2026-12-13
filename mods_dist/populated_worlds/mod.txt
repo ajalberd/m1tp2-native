@@ -1,0 +1,4 @@
+name = Populated Campaign Worlds v2
+author = M1TP2 Native
+version = 2.0
+description = Populates campaign corridors across all 8 theaters with villages, desert oases, airfields, SAM sites, FOBs, industrial depots, and T-junction feeder roads.

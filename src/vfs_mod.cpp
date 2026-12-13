@@ -1,4 +1,5 @@
 #include "vfs_mod.h"
+#include "campaign_director.h"
 #include "common.h"
 #include "patch.h"
 #include <windows.h>
@@ -469,6 +470,22 @@ void* __cdecl Hook_CatalogLookup(int catHandle, const char* filename, int* outSi
 // Hook for crt_fopen(const char* path, const char* mode) at 0x45C560
 void* __cdecl Hook_CrtFopen(const char* path, const char* mode) {
     auto fsopen = reinterpret_cast<CrtFsopenFn>(addr::CrtFsopen);
+    if (path && path[0] && mode && g_vfsLockInited) {
+        std::string normKey = NormalizeRelKey(path);
+        bool isBattleTxt = (normKey == "game\\battle.txt" ||
+                            (normKey.size() > 16 && normKey.compare(normKey.size() - 16, 16, "\\game\\battle.txt") == 0));
+        if (isBattleTxt) {
+            if (std::strpbrk(mode, "wWaA+") != nullptr) {
+                CampaignDirectorOnBattleWrite();
+            } else if (mode[0] == 'r') {
+                std::string dirPath = CampaignDirectorMaybeRedirectRead(path, g_gameRoot);
+                if (!dirPath.empty()) {
+                    void* f = fsopen(dirPath.c_str(), mode, 0x40);
+                    if (f) return f;
+                }
+            }
+        }
+    }
     if (g_cfg.enableMods && path && path[0] && mode && mode[0] == 'r' &&
         std::strpbrk(mode, "+waWA") == nullptr && g_vfsLockInited) {
         std::string redirectPath;

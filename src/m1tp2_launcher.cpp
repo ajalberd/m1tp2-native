@@ -34,10 +34,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "launcher_desk.h"
 
 namespace {
 
-constexpr const char* kLauncherVersion = "0.4.0";
+constexpr const char* kLauncherVersion = "0.5.0";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -65,6 +66,7 @@ struct LauncherCfg {
     bool  enableMods            = true;
     bool  fixCampaignFrontBug   = true;
     bool  campaignIntelHud      = true;
+    bool  enhancedCampaignMissions = true;
     int   gunnerMouseMode       = 0;    // Precision Stick
     float gunnerMouseSens       = 1.0f;
     int   ballisticLeadMode     = 0;    // Smooth FCS
@@ -185,6 +187,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "EnableMods") == 0)            c.enableMods            = (std::atoi(v) != 0);
             if (_stricmp(k, "FixCampaignFrontBug") == 0)   c.fixCampaignFrontBug   = (std::atoi(v) != 0);
             if (_stricmp(k, "CampaignIntelHud") == 0)      c.campaignIntelHud      = (std::atoi(v) != 0);
+            if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
             if (_stricmp(k, "GunnerMouseMode") == 0)       c.gunnerMouseMode       = std::atoi(v);
             if (_stricmp(k, "GunnerMouseSens") == 0)       c.gunnerMouseSens       = static_cast<float>(std::atof(v));
             if (_stricmp(k, "BallisticLeadMode") == 0)     c.ballisticLeadMode     = std::atoi(v);
@@ -256,6 +259,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "EnableMods = %d\n", c.enableMods ? 1 : 0);
     std::fprintf(f, "FixCampaignFrontBug = %d\n", c.fixCampaignFrontBug ? 1 : 0);
     std::fprintf(f, "CampaignIntelHud = %d\n", c.campaignIntelHud ? 1 : 0);
+    std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
     std::fprintf(f, "GunnerMouseMode = %d\n", c.gunnerMouseMode);
     std::fprintf(f, "GunnerMouseSens = %.2f\n", c.gunnerMouseSens);
@@ -377,15 +381,7 @@ static bool LaunchWarCollege(const std::string& dir) {
     return false;
 }
 
-static GLuint LoadPngTexture(const std::string& path, int& outW, int& outH) {
-    outW = outH = 0;
-    if (!FileExists(path)) return 0;
-    int w = 0, h = 0, ch = 0;
-    unsigned char* px = stbi_load(path.c_str(), &w, &h, &ch, 4);
-    if (!px || w <= 0 || h <= 0) {
-        if (px) stbi_image_free(px);
-        return 0;
-    }
+static GLuint UploadTexture(const unsigned char* px, int w, int h) {
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -403,6 +399,19 @@ static GLuint LoadPngTexture(const std::string& path, int& outW, int& outH) {
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, 0);
+    return tex;
+}
+
+static GLuint LoadPngTexture(const std::string& path, int& outW, int& outH) {
+    outW = outH = 0;
+    if (!FileExists(path)) return 0;
+    int w = 0, h = 0, ch = 0;
+    unsigned char* px = stbi_load(path.c_str(), &w, &h, &ch, 4);
+    if (!px || w <= 0 || h <= 0) {
+        if (px) stbi_image_free(px);
+        return 0;
+    }
+    GLuint tex = UploadTexture(px, w, h);
     stbi_image_free(px);
     outW = w;
     outH = h;
@@ -413,25 +422,27 @@ static void ApplyLauncherTheme() {
     ImGui::StyleColorsDark();
     ImGuiStyle& st = ImGui::GetStyle();
     st.WindowRounding   = 0.0f;
-    st.ChildRounding    = 8.0f;
-    st.FrameRounding    = 5.0f;
+    st.ChildRounding    = 2.0f;
+    st.FrameRounding    = 2.0f;
     st.GrabRounding     = 4.0f;
     st.FramePadding     = ImVec2(8.0f, 5.0f);
     st.ItemSpacing      = ImVec2(10.0f, 7.0f);
 
     ImVec4* c = st.Colors;
-    c[ImGuiCol_WindowBg]         = ImVec4(0.052f, 0.075f, 0.105f, 1.00f);
-    c[ImGuiCol_ChildBg]          = ImVec4(0.075f, 0.105f, 0.145f, 1.00f);
-    c[ImGuiCol_Border]           = ImVec4(0.22f, 0.30f, 0.38f, 0.90f);
-    c[ImGuiCol_FrameBg]          = ImVec4(0.11f, 0.16f, 0.22f, 1.00f);
-    c[ImGuiCol_FrameBgHovered]   = ImVec4(0.15f, 0.24f, 0.32f, 1.00f);
-    c[ImGuiCol_FrameBgActive]    = ImVec4(0.18f, 0.32f, 0.26f, 1.00f);
-    c[ImGuiCol_CheckMark]        = ImVec4(0.30f, 0.95f, 0.48f, 1.00f);
-    c[ImGuiCol_SliderGrab]       = ImVec4(0.26f, 0.78f, 0.44f, 1.00f);
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.34f, 0.96f, 0.54f, 1.00f);
-    c[ImGuiCol_Button]           = ImVec4(0.14f, 0.24f, 0.34f, 1.00f);
-    c[ImGuiCol_ButtonHovered]    = ImVec4(0.20f, 0.34f, 0.46f, 1.00f);
-    c[ImGuiCol_ButtonActive]     = ImVec4(0.16f, 0.42f, 0.30f, 1.00f);
+    c[ImGuiCol_WindowBg] = {0.052f,0.072f,0.065f,1};
+    c[ImGuiCol_ChildBg] = {0.088f,0.116f,0.10f,1};
+    c[ImGuiCol_Border] = {0.27f,0.32f,0.26f,1};
+    c[ImGuiCol_FrameBg] = {0.13f,0.17f,0.14f,1};
+    c[ImGuiCol_FrameBgHovered] = {0.20f,0.26f,0.21f,1};
+    c[ImGuiCol_FrameBgActive] = {0.25f,0.32f,0.23f,1};
+    c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrab] = c[ImGuiCol_TabSelectedOverline] = launcher::sand;
+    c[ImGuiCol_SliderGrabActive] = {1,.91f,.69f,1};
+    c[ImGuiCol_TextDisabled] = {0.62f,0.68f,0.61f,1};
+    c[ImGuiCol_Button] = c[ImGuiCol_Tab] = c[ImGuiCol_Header] = {0.18f,0.24f,0.19f,1};
+    c[ImGuiCol_ButtonHovered] = c[ImGuiCol_TabHovered] = c[ImGuiCol_HeaderHovered] = {0.3f,0.39f,0.29f,1};
+    c[ImGuiCol_ButtonActive] = c[ImGuiCol_TabSelected] = c[ImGuiCol_HeaderActive] = {0.28f,0.33f,0.21f,1};
+    c[ImGuiCol_PlotLines] = launcher::sand;
+    c[ImGuiCol_PlotHistogram] = {0.27f,0.46f,0.33f,1};
 }
 
 // ==================== Native WinHTTP + BCrypt SHA-256 GitHub Auto-Updater ====================
@@ -460,6 +471,7 @@ struct UpdaterState {
     std::string setupName;
     std::string sumsUrl;
     std::string downloadedExe;
+    std::string verifiedHash;
     std::string errorMsg;
 };
 
@@ -591,6 +603,8 @@ static bool WinHttpFetch(const std::string& url,
         DWORD got = 0;
         if (!WinHttpReadData(hReq, buf.data(), toRead, &got)) { success = false; errOut = "Download interrupted"; break; }
         if (got == 0) break;
+        if (outStr && outStr->size()+got>2*1024*1024) { success=false; errOut="Metadata too large"; break; }
+        if (fp && st->dlBytes.load()+got>128*1024*1024) { success=false; errOut="Installer too large"; break; }
         if (outStr) outStr->append(buf.data(), got);
         if (fp) {
             if (std::fwrite(buf.data(), 1, got, fp) != got) { success = false; errOut = "Disk write failed"; break; }
@@ -598,7 +612,7 @@ static bool WinHttpFetch(const std::string& url,
         }
     }
 
-    if (fp) std::fclose(fp);
+    if (fp && std::fclose(fp)) { success=false; errOut="Disk write failed"; }
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConn);
     WinHttpCloseHandle(hSess);
@@ -646,7 +660,7 @@ static bool ComputeFileSha256Hex(const std::string& path, std::string& outHex) {
                 }
             }
             uint8_t digest[32] = {};
-            if (ioOk && BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
+            if (ioOk && !std::ferror(f) && BCryptFinishHash(hHash, digest, sizeof(digest), 0) == 0) {
                 char hex[65];
                 for (int i = 0; i < 32; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
                 outHex = hex;
@@ -685,31 +699,30 @@ static void StartUpdateCheck(const std::shared_ptr<UpdaterState>& st) {
             st->phase.store(static_cast<int>(UpdatePhase::Error));
             return;
         }
-        ExtractJsonStringField(body, "html_url", 0, htmlUrl);
-
-        std::string setupUrl, setupName, sumsUrl;
-        size_t scanPos = body.find("\"assets\"");
-        if (scanPos == std::string::npos) scanPos = 0;
-        std::string dlUrl;
-        while (ExtractJsonStringField(body, "browser_download_url", scanPos, dlUrl, &scanPos)) {
-            size_t sl = dlUrl.find_last_of('/');
-            std::string fname = (sl != std::string::npos) ? dlUrl.substr(sl + 1) : dlUrl;
-            if (fname.find("Setup") != std::string::npos && fname.size() > 4 &&
-                _stricmp(fname.c_str() + fname.size() - 4, ".exe") == 0) {
-                setupUrl  = dlUrl;
-                setupName = fname;
-            } else if (_stricmp(fname.c_str(), "SHA256SUMS.txt") == 0) {
-                sumsUrl = dlUrl;
-            }
+        const std::string releases="https://github.com/ajalberd/m1tp2-native/releases/";
+        const auto prefix=releases+"download/"+tag+"/";
+        const auto file="M1TP2-Native-Setup-"+tag+".exe";
+        htmlUrl=releases+"tag/"+tag;
+        std::string setupUrl, setupName, sumsUrl, dlUrl;
+        size_t scanPos=body.find("\"assets\"");
+        while (scanPos!=std::string::npos &&
+               ExtractJsonStringField(body,"browser_download_url",scanPos,dlUrl,&scanPos)) {
+            if (dlUrl==prefix+file) { setupUrl=dlUrl; setupName=file; }
+            if (dlUrl==prefix+"SHA256SUMS.txt") sumsUrl=dlUrl;
         }
-
         std::lock_guard<std::mutex> lk(st->mtx);
         st->latestTag  = tag;
         st->releaseUrl = htmlUrl;
         st->setupUrl   = setupUrl;
         st->setupName  = setupName;
         st->sumsUrl    = sumsUrl;
-        if (IsNewerSemVer(tag, kLauncherVersion) && !setupUrl.empty()) {
+        if (tag.size()>32 || !tag.starts_with('v') || tag.find_first_not_of("0123456789.",1)!=std::string::npos) {
+            st->errorMsg="Unexpected release tag";
+            st->phase.store(static_cast<int>(UpdatePhase::Error));
+        } else if (IsNewerSemVer(tag,kLauncherVersion) && (setupUrl.empty() || sumsUrl.empty())) {
+            st->errorMsg="Missing installer or checksums";
+            st->phase.store(static_cast<int>(UpdatePhase::Error));
+        } else if (IsNewerSemVer(tag, kLauncherVersion)) {
             st->phase.store(static_cast<int>(UpdatePhase::Available));
         } else {
             st->phase.store(static_cast<int>(UpdatePhase::UpToDate));
@@ -729,61 +742,40 @@ static void StartUpdateDownload(const std::shared_ptr<UpdaterState>& st) {
 
     st->phase.store(static_cast<int>(UpdatePhase::Downloading));
     std::thread([st, setupUrl, setupName, sumsUrl]() {
-        char tmpBuf[MAX_PATH] = {};
-        if (GetTempPathA(MAX_PATH, tmpBuf) == 0) {
+        auto fail=[&](std::string error) {
             std::lock_guard<std::mutex> lk(st->mtx);
-            st->errorMsg = "Temp path unavailable";
+            st->errorMsg=error;
             st->phase.store(static_cast<int>(UpdatePhase::Error));
-            return;
+        };
+        std::string sums, err;
+        if (sumsUrl.empty() || !WinHttpFetch(sumsUrl,&sums,nullptr,st,err))
+            return fail("No checksums. Update stopped.");
+        std::string expected=launcher::Checksum(sums,setupName);
+        if (expected.empty()) return fail("No unique installer checksum.");
+        char temp[MAX_PATH]{}, unique[MAX_PATH]{};
+        DWORD len=GetTempPathA(MAX_PATH,temp);
+        if (!len || len>MAX_PATH-16 || !GetTempFileNameA(temp,"M1T",0,unique))
+            return fail("Temp path unavailable");
+        std::string folder=std::string(unique)+".update";
+        DeleteFileA(unique);
+        std::string dest=folder+"\\"+setupName;
+        if (dest.size()>=MAX_PATH || !CreateDirectoryA(folder.c_str(),nullptr))
+            return fail("Cannot create update directory");
+        if (!WinHttpFetch(setupUrl,nullptr,&dest,st,err)) {
+            RemoveDirectoryA(folder.c_str());
+            return fail("Download failed: "+err);
         }
-        std::string updDir = std::string(tmpBuf) + "m1tp2_update";
-        CreateDirectoryA(updDir.c_str(), nullptr);
-        std::string destPath = updDir + "\\" + setupName;
-
-        std::string err;
-        if (!WinHttpFetch(setupUrl, nullptr, &destPath, st, err)) {
-            if (!st->cancel.load()) {
-                std::lock_guard<std::mutex> lk(st->mtx);
-                st->errorMsg = "Download failed: " + err;
-                st->phase.store(static_cast<int>(UpdatePhase::Error));
-            }
-            return;
-        }
-
         st->phase.store(static_cast<int>(UpdatePhase::Verifying));
-        if (!sumsUrl.empty()) {
-            std::string sumsBody, sumsErr;
-            if (WinHttpFetch(sumsUrl, &sumsBody, nullptr, st, sumsErr)) {
-                std::string expectedHash;
-                size_t p = 0;
-                while (p < sumsBody.size()) {
-                    size_t nl = sumsBody.find('\n', p);
-                    std::string line = (nl == std::string::npos) ? sumsBody.substr(p) : sumsBody.substr(p, nl - p);
-                    p = (nl == std::string::npos) ? sumsBody.size() : (nl + 1);
-                    if (line.find(setupName) != std::string::npos && line.size() >= 64) {
-                        expectedHash = line.substr(0, 64);
-                        break;
-                    }
-                }
-                if (!expectedHash.empty()) {
-                    std::string actualHash;
-                    if (!ComputeFileSha256Hex(destPath, actualHash) ||
-                        _stricmp(actualHash.c_str(), expectedHash.c_str()) != 0) {
-                        DeleteFileA(destPath.c_str());
-                        std::lock_guard<std::mutex> lk(st->mtx);
-                        st->errorMsg = "SHA-256 verification failed!";
-                        st->phase.store(static_cast<int>(UpdatePhase::Error));
-                        return;
-                    }
-                }
-            }
+        std::string actual;
+        if (!ComputeFileSha256Hex(dest,actual) || _stricmp(actual.c_str(),expected.c_str()) || st->cancel.load()) {
+            DeleteFileA(dest.c_str());
+            RemoveDirectoryA(folder.c_str());
+            return fail("SHA-256 verification failed");
         }
-
-        if (!st->cancel.load()) {
-            std::lock_guard<std::mutex> lk(st->mtx);
-            st->downloadedExe = destPath;
-            st->phase.store(static_cast<int>(UpdatePhase::ReadyToInstall));
-        }
+        std::lock_guard<std::mutex> lk(st->mtx);
+        st->downloadedExe=dest;
+        st->verifiedHash=actual;
+        st->phase.store(static_cast<int>(UpdatePhase::ReadyToInstall));
     }).detach();
 }
 
@@ -802,9 +794,20 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     bool skipLauncher  = false;
     bool warCollegeCli = false;
     if (lpCmd) {
-        if (std::strstr(lpCmd, "--war-college") || std::strstr(lpCmd, "-w")) warCollegeCli = true;
-        if (std::strstr(lpCmd, "--launcher"))                                 forceLauncher = true;
-        if (std::strstr(lpCmd, "--no-launcher") || std::strstr(lpCmd, "--play")) skipLauncher = true;
+        auto hasFlag = [&](const char* flag) {
+            const char* p = lpCmd;
+            size_t flen = std::strlen(flag);
+            while ((p = std::strstr(p, flag)) != nullptr) {
+                bool leftOk  = (p == lpCmd || std::isspace(static_cast<unsigned char>(p[-1])));
+                bool rightOk = (p[flen] == '\0' || std::isspace(static_cast<unsigned char>(p[flen])));
+                if (leftOk && rightOk) return true;
+                p += flen;
+            }
+            return false;
+        };
+        if (hasFlag("--war-college") || hasFlag("-w")) warCollegeCli = true;
+        if (hasFlag("--launcher"))                     forceLauncher = true;
+        if (hasFlag("--no-launcher") || hasFlag("--play")) skipLauncher = true;
     }
 
     if (warCollegeCli) {
@@ -830,6 +833,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     if (!FileExists(keysPngPath)) keysPngPath = dir + "\\M1TP2_Quickstart_Keys.png";
     bool hasKeysPng = FileExists(keysPngPath);
 
+    if (lpCmd && (std::strstr(lpCmd,"--reference") || std::strstr(lpCmd,"--campaign-report")))
+        forceLauncher=true;
     if (!forceLauncher && hasGame && (skipLauncher || !cfg.showLauncherOnStartup)) {
         return LaunchMainGame(dir) ? 0 : 1;
     }
@@ -852,6 +857,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
         SDL_Quit();
         return hasGame ? (LaunchMainGame(dir) ? 0 : 1) : 1;
     }
+    SDL_SetWindowMinimumSize(win,880,640);
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_GLContext glCtx = SDL_GL_CreateContext(win);
     SDL_GL_MakeCurrent(win, glCtx);
@@ -886,12 +892,25 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     int keysW = 0, keysH = 0;
     GLuint keysTex = hasKeysPng ? LoadPngTexture(keysPngPath, keysW, keysH) : 0;
 
+    launcher::Desk desk;
+    desk.load(dir);
+    bool reportCli = lpCmd && std::strstr(lpCmd, "--campaign-report");
+    desk.open = reportCli || (lpCmd && std::strstr(lpCmd, "--reference"));
+    desk.campaign = reportCli;
+    GLuint art[2]{};
+    for (int i=0; i<2; ++i) {
+        auto pcx=launcher::Read(dir+(i ? "\\Art\\PICS\\CAMPGN.PCX" : "\\Art\\PICS\\MAIN.PCX"),1024*1024);
+        auto pixels=launcher::MenuArt(pcx);
+        if (!pixels.empty()) art[i]=UploadTexture(pixels.data(),640,480);
+    }
+
     int   selCard       = 0; // 0 = M1TP2, 1 = War College
     bool  showKeysModal = false;
     float keysZoom      = 0.0f; // 0.0 = Fit to Window, >0 = manual scale factor (1.0 = native 1920x1080)
     int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit
     std::string statusNote;
 
+    bool runningInstaller=false;
     auto updater = std::make_shared<UpdaterState>();
     if (cfg.checkForUpdates) {
         StartUpdateCheck(updater);
@@ -958,7 +977,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
             }
             if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
                 if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
-                    if (bindingBtnSlot >= 0) {
+                    if (desk.open) {
+                        desk.open=false;
+                    } else if (bindingBtnSlot >= 0) {
                         bindingBtnSlot = -1;
                     } else if (showKeysModal) {
                         showKeysModal = false;
@@ -966,11 +987,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         launchChoice = 2;
                         running = false;
                     }
-                } else if (!showKeysModal && ev.key.scancode == SDL_SCANCODE_LEFT) {
+                } else if (!desk.open && !showKeysModal && ev.key.scancode == SDL_SCANCODE_LEFT) {
                     selCard = 0;
-                } else if (!showKeysModal && ev.key.scancode == SDL_SCANCODE_RIGHT) {
+                } else if (!desk.open && !showKeysModal && ev.key.scancode == SDL_SCANCODE_RIGHT) {
                     selCard = 1;
-                } else if (!showKeysModal &&
+                } else if (!desk.open && !showKeysModal &&
                            (ev.key.scancode == SDL_SCANCODE_RETURN || ev.key.scancode == SDL_SCANCODE_KP_ENTER)) {
                     if ((selCard == 0 && hasGame) || (selCard == 1 && hasWarCollege)) {
                         launchChoice = selCard;
@@ -1020,7 +1041,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
             // Header Banner
             ImGui::SetWindowFontScale(1.50f);
-            ImGui::TextColored(ImVec4(0.30f, 0.95f, 0.50f, 1.0f), "M1 TANK PLATOON II");
+            ImGui::TextColored(launcher::sand, "M1 TANK PLATOON II");
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(0.90f, 0.94f, 0.98f, 1.0f), "NATIVE LAUNCHER");
             ImGui::SetWindowFontScale(1.0f);
@@ -1031,28 +1052,40 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
             {
                 auto uPhase = static_cast<UpdatePhase>(updater->phase.load());
                 if (uPhase == UpdatePhase::ReadyToInstall) {
-                    std::string exePath;
-                    {
-                        std::lock_guard<std::mutex> lk(updater->mtx);
-                        exePath = updater->downloadedExe;
-                    }
-                    SaveIni(iniPath, cfg);
-                    SaveStockGameCfg(stockCfgPath, stockCfg);
-                    char cmdBuf[MAX_PATH * 4];
-                    std::snprintf(cmdBuf, sizeof(cmdBuf), "\"%s\" /S /W=%lu /R /D=\"%s\"",
-                                  exePath.c_str(), static_cast<unsigned long>(GetCurrentProcessId()), dir.c_str());
-                    STARTUPINFOA si{};
-                    PROCESS_INFORMATION pi{};
-                    si.cb = sizeof(si);
-                    if (CreateProcessA(nullptr, cmdBuf, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-                        CloseHandle(pi.hThread);
-                        CloseHandle(pi.hProcess);
-                        launchChoice = 2;
-                        running = false;
-                    } else {
-                        std::lock_guard<std::mutex> lk(updater->mtx);
-                        updater->errorMsg = "Failed to launch updater executable";
-                        updater->phase.store(static_cast<int>(UpdatePhase::Error));
+                    ImGui::SameLine();
+                    ImGui::SetCursorPosX(contentRightX-S(245));
+                    if (ImGui::Button("Verified  /  Install and restart",{S(245),S(28)})) {
+                        std::string exePath;
+                        {
+                            std::lock_guard<std::mutex> lk(updater->mtx);
+                            exePath = updater->downloadedExe;
+                        }
+                        SaveIni(iniPath, cfg);
+                        SaveStockGameCfg(stockCfgPath, stockCfg);
+                        char cmdBuf[MAX_PATH * 4];
+                        std::snprintf(cmdBuf, sizeof(cmdBuf), "\"%s\" /S /W=%lu /R /D=\"%s\"",
+                                      exePath.c_str(), static_cast<unsigned long>(GetCurrentProcessId()), dir.c_str());
+                        STARTUPINFOA si{};
+                        PROCESS_INFORMATION pi{};
+                        si.cb = sizeof(si);
+                        // Hold a read-only shared handle through process creation.
+                        HANDLE lock=CreateFileA(exePath.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+                                                OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+                        std::string actual;
+                        if (lock!=INVALID_HANDLE_VALUE && ComputeFileSha256Hex(exePath,actual) &&
+                            actual==updater->verifiedHash &&
+                            CreateProcessA(exePath.c_str(), cmdBuf, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                            CloseHandle(pi.hThread);
+                            CloseHandle(pi.hProcess);
+                            runningInstaller=true;
+                            launchChoice = 2;
+                            running = false;
+                        } else {
+                            std::lock_guard<std::mutex> lk(updater->mtx);
+                            updater->errorMsg = "Failed to launch updater executable";
+                            updater->phase.store(static_cast<int>(UpdatePhase::Error));
+                        }
+                        if (lock!=INVALID_HANDLE_VALUE) CloseHandle(lock);
                     }
                 } else if (uPhase == UpdatePhase::Available) {
                     std::string tag, relUrl;
@@ -1069,7 +1102,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.56f, 0.28f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.68f, 0.35f, 1.0f));
                     char lbl[64];
-                    std::snprintf(lbl, sizeof(lbl), "Update to %s", tag.c_str());
+                    std::snprintf(lbl, sizeof(lbl), "Download %s", tag.c_str());
                     if (ImGui::Button(lbl, ImVec2(updBtnW, S(28.0f)))) {
                         StartUpdateDownload(updater);
                     }
@@ -1099,14 +1132,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 }
             }
 
-            ImGui::TextColored(ImVec4(0.64f, 0.72f, 0.82f, 1.0f),
-                "SDL3 + OpenGL 3.3 HD Glide  |  True Hor+ Widescreen  |  Precision Gunnery & FCS  |  F12 In-Game Overlay");
+            ImGui::TextColored(launcher::ink, desk.open ?
+                "FIELD LIBRARY     /     Esc returns to the launcher." :
+                "COMMAND POST     /     Select a program and press Enter to launch.     /     F12 opens settings in game.");
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
 
             // Show Quickstart Keyboard Layout Full Viewer OR Main Launcher Body
-            if (showKeysModal) {
+            if (desk.open) {
+                desk.draw(contentW,s,art[1]);
+            } else if (showKeysModal) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "QUICKSTART KEYBOARD & GUNNERY LAYOUT");
 
@@ -1173,39 +1209,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
             } else {
                 // 2 Side-by-Side Launch Cards (matching Falcon 3.0 Trilogy Launcher)
                 struct CardDef {
-                    const char* badge;
-                    const char* title;
-                    const char* sub;
-                    const char* desc;
-                    const char* bullets;
-                    bool        ready;
-                    ImVec4      accent;
+                    const char *badge, *title, *desc;
+                    bool ready;
                 };
-                CardDef cards[2] = {
-                    {
-                        "US ARMY  |  M1A2 ABRAMS",
-                        "M1 TANK PLATOON II",
-                        "M1TP2_bin.exe  (Native SDL3 + OpenGL 3.3 Runtime)",
-                        "Full Platoon Combat, Dynamic Campaigns & Battleplanner",
-                        "- HD OpenGL 3.3 Glide (MSAA, 16x AF, up to 6km LOD)\n"
-                        "- Smart True Hor+ Widescreen (4:3 Sights & Cockpits)\n"
-                        "- Precision Gunner Mouse & Smooth FCS Broadside Lead Fix\n"
-                        "- 1998 Campaign AI-Front Fix, Live Intel HUD & mods/ VFS",
-                        hasGame,
-                        ImVec4(0.28f, 0.92f, 0.48f, 1.0f)
-                    },
-                    {
-                        "ARMOR SCHOOL  |  ENCYCLOPEDIA",
-                        "WAR COLLEGE (DSG)",
-                        "Dsg\\OMOPLAY.EXE  (Auto otvdm / GOG BoxedWine)",
-                        "Official U.S. Army, USMC & OPFOR Combat Doctrine & VRG",
-                        "- Full Vehicle Recognition Guides (NATO & OPFOR)\n"
-                        "- Armor Platoon Tactics, Formations & Fire Support\n"
-                        "- Theater Intelligence Briefings for Every Campaign\n"
-                        "- Launches cleanly on 64-bit Windows with zero console flash",
-                        hasWarCollege,
-                        ImVec4(0.36f, 0.72f, 1.00f, 1.0f)
-                    }
+                CardDef cards[] = {
+                    {"01    /    SIMULATION","M1 TANK PLATOON II","Single battles, training and campaigns",hasGame},
+                    {"02    /    LIBRARY","WAR COLLEGE","Original interactive multimedia archive",hasWarCollege}
                 };
 
                 const float cardGap = S(16.0f);
@@ -1217,43 +1226,32 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     const auto& cd = cards[i];
                     bool isSel = (selCard == i);
 
-                    ImVec4 bg     = isSel ? ImVec4(0.10f, 0.16f, 0.22f, 1.0f) : ImVec4(0.072f, 0.102f, 0.145f, 1.0f);
-                    ImVec4 border = isSel ? cd.accent : ImVec4(0.22f, 0.28f, 0.36f, 0.85f);
+                    ImVec4 bg=ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
+                    ImVec4 border=isSel ? launcher::sand : ImGui::GetStyleColorVec4(ImGuiCol_Border);
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
                     ImGui::PushStyleColor(ImGuiCol_Border,  border);
                     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, isSel ? S(2.5f) : S(1.0f));
 
                     char cid[32];
                     std::snprintf(cid, sizeof(cid), "##LaunchCard_%d", i);
-                    ImGui::BeginChild(cid, ImVec2(cardW, cardH), ImGuiChildFlags_Borders);
+                    ImGui::BeginChild(cid, ImVec2(cardW, cardH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-                    ImGui::SetCursorPos(ImVec2(S(14.0f), S(12.0f)));
-                    ImGui::TextColored(cd.accent, "[%s]", cd.badge);
-                    const char* stTxt = cd.ready ? "READY" : "NOT FOUND";
-                    float stW = ImGui::CalcTextSize(stTxt).x;
-                    ImGui::SameLine(cardW - stW - S(14.0f));
-                    ImGui::TextColored(cd.ready ? ImVec4(0.30f, 0.95f, 0.48f, 1.0f) : ImVec4(0.90f, 0.35f, 0.32f, 1.0f),
-                                       "%s", stTxt);
-
-                    ImGui::SetCursorPosX(S(14.0f));
-                    ImGui::SetWindowFontScale(1.24f);
-                    ImGui::TextColored(cd.ready ? ImVec4(0.96f, 0.98f, 1.0f, 1.0f) : ImVec4(0.55f, 0.58f, 0.62f, 1.0f),
-                                       "%s", cd.title);
-                    ImGui::SetWindowFontScale(1.0f);
-
-                    ImGui::SetCursorPosX(S(14.0f));
-                    ImGui::TextColored(ImVec4(0.90f, 0.80f, 0.42f, 1.0f), "%s", cd.sub);
-                    ImGui::Spacing();
-                    ImGui::SetCursorPosX(S(14.0f));
-                    ImGui::TextColored(ImVec4(0.78f, 0.85f, 0.92f, 1.0f), "%s", cd.desc);
-                    ImGui::Spacing();
-                    ImGui::SetCursorPosX(S(14.0f));
-                    ImGui::TextColored(ImVec4(0.62f, 0.70f, 0.80f, 1.0f), "%s", cd.bullets);
-
+                    launcher::Banner(art[i],{cardW,cardH});
+                    ImGui::SetCursorPos({S(17),S(15)});
+                    ImGui::TextColored(launcher::sand,"%s",cd.badge);
+                    ImGui::SetCursorPos({S(17),S(87)});
+                    ImGui::SetWindowFontScale(1.55f);
+                    ImGui::TextUnformatted(cd.title);
+                    ImGui::SetWindowFontScale(1);
+                    ImGui::SetCursorPos({S(17),S(121)});
+                    ImGui::TextUnformatted(cd.desc);
+                    ImGui::SetCursorPos({S(17),S(155)});
+                    ImGui::TextColored(isSel ? launcher::sand : launcher::ink,
+                        !cd.ready ? "UNAVAILABLE" : isSel ? "SELECTED     /     ENTER TO LAUNCH" : "READY");
                     ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
                     char bid[32];
                     std::snprintf(bid, sizeof(bid), "##CardHit_%d", i);
-                    if (ImGui::InvisibleButton(bid, ImVec2(cardW, cardH))) selCard = i;
+                    if (ImGui::InvisibleButton(bid, ImVec2(cardW-1, cardH-1))) selCard = i;
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && cd.ready) {
                         selCard = i;
                         launchChoice = i;
@@ -1268,23 +1266,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::Spacing();
 
                 // Manuals & Quickstart Reference Panel
-                ImGui::BeginChild("##DocsPanel", ImVec2(contentW, S(74.0f)), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("##DocsPanel", ImVec2(contentW, S(74.0f)), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
                 ImGui::SetCursorPos(ImVec2(S(14.0f), S(7.0f)));
-                ImGui::TextColored(ImVec4(0.55f, 0.84f, 1.0f, 1.0f), "MANUALS & QUICKSTART REFERENCE");
+                ImGui::TextColored(launcher::sand, "FIELD LIBRARY");
 
                 ImGui::SetCursorPos(ImVec2(S(14.0f), S(32.0f)));
                 const float btnH = S(30.0f);
-                const float docInnerW = contentW - S(28.0f) - S(40.0f); // 4 gaps of S(10)
+                const float docInnerW = contentW - S(28.0f) - S(60.0f);
                 ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.36f, 0.28f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.50f, 0.38f, 1.0f));
-                if (ImGui::Button("Quickstart Keyboard Layout", ImVec2(docInnerW * 0.245f, btnH))) {
+                if (ImGui::Button("Tactical Reference", {docInnerW*.18f,btnH})) {
+                    desk.open=true; desk.campaign=false;
+                }
+                ImGui::SameLine(0,S(10));
+                if (ImGui::Button("Campaign Report", {docInnerW*.17f,btnH})) {
+                    desk.open=true; desk.campaign=true;
+                }
+                ImGui::SameLine(0,S(10));
+                if (ImGui::Button("Quick Keys", ImVec2(docInnerW * 0.13f, btnH))) {
                     showKeysModal = true;
                 }
                 ImGui::PopStyleColor(2);
 
                 ImGui::SameLine(0.0f, S(10.0f));
                 if (!hasManualPdf) ImGui::BeginDisabled();
-                if (ImGui::Button("Official Game Manual (PDF)", ImVec2(docInnerW * 0.235f, btnH))) {
+                if (ImGui::Button("Manual (PDF)", ImVec2(docInnerW * 0.14f, btnH))) {
                     std::string p = dir + "\\M1_Tank_Platoon_II_Manual.pdf";
                     ShellExecuteA(nullptr, "open", p.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
                     statusNote = "Opened M1_Tank_Platoon_II_Manual.pdf";
@@ -1293,7 +1299,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                 ImGui::SameLine(0.0f, S(10.0f));
                 if (!hasPatchTxt) ImGui::BeginDisabled();
-                if (ImGui::Button("v1.2 Patch Notes", ImVec2(docInnerW * 0.165f, btnH))) {
+                if (ImGui::Button("Patch Notes", ImVec2(docInnerW * 0.14f, btnH))) {
                     std::string p = dir + "\\M1TP2Readme.txt";
                     ShellExecuteA(nullptr, "open", p.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
                     statusNote = "Opened M1TP2Readme.txt";
@@ -1302,7 +1308,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                 ImGui::SameLine(0.0f, S(10.0f));
                 if (!hasReadmeTxt) ImGui::BeginDisabled();
-                if (ImGui::Button("Original ReadMe", ImVec2(docInnerW * 0.165f, btnH))) {
+                if (ImGui::Button("ReadMe", ImVec2(docInnerW * 0.12f, btnH))) {
                     std::string p = dir + "\\ReadMe.txt";
                     ShellExecuteA(nullptr, "open", p.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
                     statusNote = "Opened ReadMe.txt";
@@ -1310,7 +1316,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 if (!hasReadmeTxt) ImGui::EndDisabled();
 
                 ImGui::SameLine(0.0f, S(10.0f));
-                if (ImGui::Button("Open Mods Folder", ImVec2(docInnerW * 0.190f, btnH))) {
+                if (ImGui::Button("Mods", ImVec2(docInnerW * 0.12f, btnH))) {
                     std::string mp = dir + "\\mods";
                     CreateDirectoryA(mp.c_str(), nullptr);
                     ShellExecuteA(nullptr, "open", mp.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
@@ -1321,7 +1327,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::Spacing();
 
                 // Comprehensive Pre-Launch Settings Panel (synced 2-way with m1tp2_recomp.ini & game.cfg)
-                ImGui::BeginChild("##QuickSettingsPanel", ImVec2(contentW, S(366.0f)), ImGuiChildFlags_Borders);
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(S(10),S(4)));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(S(12),S(10)));
+                ImGui::BeginChild("##QuickSettingsPanel", ImVec2(contentW, S(374.0f)), ImGuiChildFlags_Borders);
+                ImGui::PopStyleVar();
 
                 auto pctSlider = [](const char* label, float& v, float w) {
                     int pct = std::clamp(static_cast<int>(std::lround(v * 100.0f)), 0, 100);
@@ -1427,10 +1436,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("VSync", &cfg.vsync);
                         ImGui::SameLine();
                         ImGui::Checkbox("100 FPS Mode", &cfg.unlock100Fps);
-                        ImGui::Checkbox("Fast-Boot (Skip Intros)", &cfg.skipIntro);
-                        ImGui::Checkbox("Show Launcher on Startup", &cfg.showLauncherOnStartup);
+                        ImGui::Checkbox("Fast-Boot", &cfg.skipIntro);
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Show Launcher", &cfg.showLauncherOnStartup);
                         ImGui::Checkbox("Fix 1998 Campaign AI Bug", &cfg.fixCampaignFrontBug);
                         ImGui::Checkbox("Campaign Intel Sidebar", &cfg.campaignIntelHud);
+                        ImGui::Checkbox("Enhanced Campaign Ops", &cfg.enhancedCampaignMissions);
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Injects SA-3 SAM strikes, SRBM/MLRS raids, airfield/town assaults,\nand coalition armor into dynamic campaign battles.");
                         ImGui::Checkbox("Enable mods/ VFS Loader", &cfg.enableMods);
                         ImGui::Checkbox("Disable Joystick / Gamepad", &cfg.disableJoystick);
                         ImGui::Checkbox("Show FPS / Stats HUD", &cfg.showStatsHud);
@@ -1521,7 +1534,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Check for Updates on Startup", &cfg.checkForUpdates);
                         {
                             auto up = static_cast<UpdatePhase>(updater->phase.load());
-                            bool busy = (up == UpdatePhase::Checking || up == UpdatePhase::Downloading || up == UpdatePhase::Verifying);
+                            bool busy = (up == UpdatePhase::ReadyToInstall || up == UpdatePhase::Checking || up == UpdatePhase::Downloading || up == UpdatePhase::Verifying);
                             if (busy) ImGui::BeginDisabled();
                             if (ImGui::Button("Check for Updates Now", ImVec2(mBtnW, mBtnH))) {
                                 StartUpdateCheck(updater);
@@ -1566,6 +1579,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             statusNote = "Opened m1tp2_crash.log";
                         }
                         if (!hasCrash) ImGui::EndDisabled();
+                        const auto backups=dir+"\\_m1tp2_updates";
+                        if (GetFileAttributesA(backups.c_str())!=INVALID_FILE_ATTRIBUTES &&
+                            ImGui::Button("Open Update Backups",{mBtnW,mBtnH}))
+                            ShellExecuteA(nullptr,"open",backups.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
                         ImGui::EndGroup();
 
                         ImGui::EndTabItem();
@@ -1799,6 +1816,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 }
 
                 ImGui::EndChild();
+                ImGui::PopStyleVar();
 
                 ImGui::Spacing();
                 ImGui::Spacing();
@@ -1848,12 +1866,20 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     }
 
     updater->cancel.store(true);
+    if (!runningInstaller) {
+        std::lock_guard<std::mutex> lk(updater->mtx);
+        const auto& tmp=updater->downloadedExe;
+        if (!tmp.empty() && DeleteFileA(tmp.c_str()))
+            RemoveDirectoryA(tmp.substr(0,tmp.rfind('\\')).c_str());
+    }
 
     // Always save updated INI & stock game.cfg settings on exit or launch
     SaveIni(iniPath, cfg);
     SaveStockGameCfg(stockCfgPath, stockCfg);
 
     if (activeJoy) SDL_CloseJoystick(activeJoy);
+    desk.shutdown();
+    glDeleteTextures(2,art);
     if (keysTex) glDeleteTextures(1, &keysTex);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();

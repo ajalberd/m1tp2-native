@@ -3,6 +3,7 @@
 #include "glide_gl.h"
 #include "vfs_mod.h"
 #include "campaign_hud.h"
+#include "campaign_director.h"
 #include "gunnery.h"
 #include "audio_mixer.h"
 #include "joystick_sdl.h"
@@ -195,6 +196,9 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         ImGui::TextColored(vcol, "%s", verdict);
         ImGui::Text("Record: %dW - %dL  (%d%%)", cs.wins, cs.losses, cs.winPct);
 
+        if (cs.previousBattles>=0)
+            ImGui::Text("Since last report: +%dW / +%dL", cs.wins-cs.previousWins,
+                        cs.losses-(cs.previousBattles-cs.previousWins));
         // Win-Rate Gauge vs Hidden Checkpoints
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -220,6 +224,7 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Final Campaign Cap");
         }
         ImGui::Text("Battles: %d / %d", cs.totalBattles, cs.nextCpBattles);
+        ImGui::Text("Win line %d%%  |  Loss line %d%%", cs.winThreshold, cs.loseThreshold);
         ImGui::Text("Clock:   %d / %d hr (Day %d)", cs.elapsedHours, cs.nextCpHours, cs.elapsedDays + 1);
 
         ImGui::Separator();
@@ -231,14 +236,16 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             const char* trend = (fr.lastDelta < 0) ? "ADV" : (fr.lastDelta > 0 ? "RET" : "HLD");
             ImVec4 tcol = isYou ? ImVec4(1.0f, 0.95f, 0.45f, 1.0f)
                                 : (fr.active ? ImVec4(0.84f, 0.88f, 0.86f, 1.0f) : ImVec4(0.45f, 0.50f, 0.48f, 1.0f));
-            ImGui::TextColored(tcol, "%s%s  %3d%%  %s",
+            if (fr.maxNodes<=1 || !fr.active)
+                ImGui::TextColored(tcol, "%s%s    --   %s", isYou ? "> " : "  ", kFrontNames[i], fr.active ? "N/A" : "OFF");
+            else ImGui::TextColored(tcol, "%s%s  %3d%%  %s",
                                isYou ? "> " : "  ", kFrontNames[i],
                                fr.progressPct, fr.active ? trend : "OFF");
 
             ImVec2 fp = ImGui::GetCursorScreenPos();
             float fw = ImGui::GetContentRegionAvail().x;
             float fh = 8.0f;
-            if (fr.active) {
+            if (fr.active && fr.maxNodes>1) {
                 dl->AddRectFilled(fp, ImVec2(fp.x + fw, fp.y + fh), IM_COL32(148, 42, 42, 230), 2.0f);
                 dl->AddRectFilled(fp, ImVec2(fp.x + fw * (fr.progressPct / 100.0f), fp.y + fh),
                                   isYou ? IM_COL32(82, 226, 250, 245) : IM_COL32(58, 162, 220, 240), 2.0f);
@@ -249,9 +256,25 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         }
 
         ImGui::Separator();
+        DirectorOpInfo op{};
+        CampaignDirectorGetOp(op);
+        if (op.active && op.opKind > 0) {
+            ImVec4 postCol = (op.opKind == 6) ? ImVec4(0.42f, 0.82f, 1.0f, 1.0f)
+                           : (op.opKind == 1 || op.opKind == 2) ? ImVec4(1.0f, 0.56f, 0.44f, 1.0f)
+                           : ImVec4(0.98f, 0.82f, 0.42f, 1.0f);
+            ImGui::TextColored(postCol, "[%s] %s", op.posture, op.title);
+            if (op.landmark[0]) ImGui::TextColored(ImVec4(0.76f, 0.88f, 0.78f, 1.0f), "Site: %s", op.landmark);
+            if (op.hvts[0])     ImGui::TextWrapped("HVTs: %s", op.hvts);
+            if (op.allies[0])   ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
+            ImGui::TextWrapped("%s", op.summary);
+            ImGui::Separator();
+        }
         ImGui::TextColored(g_cfg.fixCampaignFrontBug ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
                                                      : ImVec4(0.98f, 0.72f, 0.26f, 1.0f),
                            g_cfg.fixCampaignFrontBug ? "AI Fronts: Fixed (/10)" : "AI Fronts: 1998 Stock Bug");
+        ImGui::TextColored(g_cfg.enhancedCampaignMissions ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
+                                                          : ImVec4(0.62f, 0.68f, 0.64f, 1.0f),
+                           g_cfg.enhancedCampaignMissions ? "Campaign Director: Active" : "Campaign Director: Stock");
         ImGui::TextDisabled("Press F12 for Native Settings");
     }
     ImGui::End();
@@ -618,6 +641,21 @@ static void DrawCampaignModsWindow() {
     }
     if (ImGui::Checkbox("Show Campaign Intel HUD (Map & Briefing Sidebar)", &g_cfg.campaignIntelHud)) {
         changed = true;
+    }
+    if (ImGui::Checkbox("Enhanced Campaign Ops (SA-3 SAM / SRBM / Airfields / Towns)", &g_cfg.enhancedCampaignMissions)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Dynamically injects SAM site strikes, SRBM/MLRS raids, airfield/town assaults,\nand NATO coalition armor into campaign battles.");
+    }
+    DirectorOpInfo curOp{};
+    CampaignDirectorGetOp(curOp);
+    if (curOp.active) {
+        ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.42f, 1.0f), "Op [%s]: %s", curOp.posture, curOp.title);
+        if (curOp.landmark[0]) ImGui::Text("Landmark: %s  |  Grid: %d %d", curOp.landmark, curOp.objGridX, curOp.objGridZ);
+        if (curOp.hvts[0])     ImGui::TextWrapped("HVTs: %s", curOp.hvts);
+        if (curOp.allies[0])   ImGui::Text("Allies: %s", curOp.allies);
+        ImGui::TextWrapped("%s", curOp.summary);
     }
 
     ImGui::Separator();

@@ -298,8 +298,15 @@ def export_3dz_to_obj(model: dict, out_obj: Path, scale: float = 0.01) -> None:
         inserts = model["inserts"]
         for x, y, z, ins_idx in model["vertices"]:
             ox, oy, oz = x, y, z
-            if 1 <= ins_idx <= len(inserts):
-                dx, dy, dz = inserts[ins_idx - 1]["offset"]
+            raw_ins = ins_idx & 0xFFFF
+            if 1 <= raw_ins <= len(inserts):
+                idx = raw_ins
+            elif raw_ins > 255 and 1 <= ((raw_ins >> 8) & 0xFF) <= len(inserts):
+                idx = (raw_ins >> 8) & 0xFF
+            else:
+                idx = 0
+            if idx >= 1:
+                dx, dy, dz = inserts[idx - 1]["offset"]
                 ox += dx
                 oy += dy
                 oz += dz
@@ -464,21 +471,23 @@ def cmd_dump_units(args: argparse.Namespace) -> None:
 
     units = []
     for idx in range(94):
-        off = va_to_off(0x479A80 + idx * 0x80)
+        off = va_to_off(0x479A08 + idx * 0x80)
         if off < 0:
             break
-        name_va, = struct.unpack_from("<I", exe, off)
+        f = list(struct.unpack_from("<32i", exe, off))
+        name_va = f[30] & 0xFFFFFFFF
         noff = va_to_off(name_va)
         name = exe[noff : noff + 32].split(b"\x00")[0].decode("latin1", errors="replace") if noff >= 0 else f"UNIT_{idx}"
-        f = list(struct.unpack_from("<31i", exe, off + 4))
         units.append({
             "index": idx,
             "name": name,
-            "class_id": f[0],
-            "top_speed": f[19],
-            "weapons": f[4:10],
-            "ammo": f[10:16],
-            "fields": {f"f{k}": f[k] for k in range(31)},
+            "class_id": f[1],
+            "armor_class": f[2],
+            "top_speed": f[18],
+            "weapons": f[3:9],
+            "ammo": f[9:15],
+            "aux_weapon": f[15],
+            "fields": {f"f{k}": f[k] for k in range(32)},
         })
 
     result = {

@@ -1,4 +1,5 @@
-#include "campaign_hud.h"
+#include "campaign_history.h"
+#include "campaign_director.h"
 #include "common.h"
 #include "patch.h"
 #include <windows.h>
@@ -9,6 +10,7 @@ namespace m1 {
 
 namespace {
 
+History g_history;
 uint8_t* g_activeCampaign = nullptr;
 int      g_mapScreenDepth = 0;
 int      g_menuScreenDepth = 0;
@@ -47,9 +49,12 @@ int __cdecl Hook_CampaignPreBattle(void* camp) {
 }
 
 int __cdecl Hook_CampaignMainLoop(void* camp) {
+    g_history = {};
+    CampaignDirectorReset();
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     int res = reinterpret_cast<CampMainLoopFn>(addr::CampaignMainLoop)(camp);
     g_activeCampaign = nullptr;
+    CampaignDirectorReset();
     return res;
 }
 
@@ -98,6 +103,7 @@ void CampaignGetSnapshot(CampaignSnapshot& out) {
     out.theaterId    = *reinterpret_cast<const int32_t*>(sub + 0x00);
     out.wins         = std::max(0, *reinterpret_cast<const int32_t*>(sub + 0x04));
     out.losses       = std::max(0, *reinterpret_cast<const int32_t*>(sub + 0x08));
+    if (out.wins>10000 || out.losses>10000) { out.valid=false; return; }
     out.totalBattles = out.wins + out.losses;
     out.winPct       = (out.totalBattles > 0) ? ((out.wins * 100) / out.totalBattles) : 0;
     out.difficulty   = std::clamp(*reinterpret_cast<const int32_t*>(sub + 0x0C), 0, 2);
@@ -149,6 +155,23 @@ void CampaignGetSnapshot(CampaignSnapshot& out) {
             out.fronts[i].progressPct = 50;
         }
     }
+    if (g_history.observe(out)) {
+        const char* tmp = "m1tp2_campaign.bin.tmp";
+        if (FILE* f=std::fopen(tmp,"wb")) {
+            bool written=std::fwrite(&g_history,sizeof g_history,1,f)==1;
+            if (std::fclose(f) || !written || !MoveFileExA(tmp,reportName,MOVEFILE_REPLACE_EXISTING))
+                DeleteFileA(tmp);
+        }
+    }
+    if (g_history.count>1) {
+        auto& prev=g_history.rows[g_history.count-2];
+        out.previousBattles=prev.battles();
+        out.previousWins=prev.wins;
+    }
+}
+
+bool CampaignIsActive() {
+    return g_activeCampaign != nullptr;
 }
 
 } // namespace m1

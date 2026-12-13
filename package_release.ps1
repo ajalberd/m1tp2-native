@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.4.0",
+    [string]$Version = "0.5.0",
     [string]$ZigExe  = ""
 )
 
@@ -81,15 +81,24 @@ IN-GAME:
 # 4. Pack 1-shot single-file GUI installer
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $setupExe = Join-Path $dist "M1TP2-Native-Setup-v$Version.exe"
-python (Join-Path $tools "pack_installer.py") $stubExe $setupExe `
-    "ddraw.dll=$build\ddraw.dll" `
-    "m1tp2_recomp.dll=$build\m1tp2_recomp.dll" `
-    "m1tp2_native.exe=$build\m1tp2_native.exe" `
-    "SDL3.dll=$build\SDL3.dll" `
-    "THIRD_PARTY_LICENSES.txt=$repoRoot\THIRD_PARTY_LICENSES.txt" `
-    "docs\M1TP2_Quickstart_Keys.png=$repoRoot\docs\M1TP2_Quickstart_Keys.png" `
-    "mods\README_MODS.txt=$modsReadme" `
+$packArgs = @(
+    "ddraw.dll=$build\ddraw.dll",
+    "m1tp2_recomp.dll=$build\m1tp2_recomp.dll",
+    "m1tp2_native.exe=$build\m1tp2_native.exe",
+    "SDL3.dll=$build\SDL3.dll",
+    "THIRD_PARTY_LICENSES.txt=$repoRoot\THIRD_PARTY_LICENSES.txt",
+    "docs\M1TP2_Quickstart_Keys.png=$repoRoot\docs\M1TP2_Quickstart_Keys.png",
+    "mods\README_MODS.txt=$modsReadme",
     "tools\m1tp2_modtool.py=$tools\m1tp2_modtool.py"
+)
+$popMod = Join-Path $repoRoot "mods_dist\populated_worlds"
+if (Test-Path $popMod) {
+    Get-ChildItem $popMod -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($popMod.Length + 1)
+        $packArgs += "mods\populated_worlds\$rel=$($_.FullName)"
+    }
+}
+python (Join-Path $tools "pack_installer.py") $stubExe $setupExe @packArgs
 if ($LASTEXITCODE -ne 0) { throw "Failed to pack installer!" }
 
 # 5. Build Portable ZIP
@@ -105,6 +114,9 @@ Copy-Item "$repoRoot\README.md"             "$portDir\README_NATIVE.md"
 Copy-Item "$repoRoot\docs\M1TP2_Quickstart_Keys.png" "$portDir\docs\M1TP2_Quickstart_Keys.png"
 Copy-Item "$modsReadme"                     "$portDir\mods\README_MODS.txt"
 Copy-Item "$tools\m1tp2_modtool.py"         "$portDir\tools\m1tp2_modtool.py"
+if (Test-Path $popMod) {
+    Copy-Item -Recurse -Force $popMod "$portDir\mods\populated_worlds"
+}
 
 $portZip = Join-Path $dist "M1TP2-Native-v$Version-portable.zip"
 if (Test-Path $portZip) { Remove-Item -Force $portZip }

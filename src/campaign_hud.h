@@ -28,11 +28,14 @@ struct CampaignSnapshot {
     int  nextCpHours   = 100;
     int  winThreshold  = 70;
     int  loseThreshold = 30;
+    int  previousBattles = -1;
+    int  previousWins = 0;
     int  playerFront   = 0;
     CampaignFrontInfo fronts[4];
 };
 
 void CampaignInstallHooks();
 void CampaignGetSnapshot(CampaignSnapshot& out);
+bool CampaignIsActive();
 
 } // namespace m1

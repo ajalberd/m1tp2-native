@@ -2,6 +2,7 @@
 #include "heap_guard.h"
 #include "vfs_mod.h"
 #include "campaign_hud.h"
+#include "campaign_director.h"
 #include "gunnery.h"
 #include "audio_mixer.h"
 #include "joystick_sdl.h"
@@ -207,6 +208,7 @@ void LoadConfig() {
             if (_stricmp(key, "EnableMods") == 0)            g_cfg.enableMods            = (std::atoi(val) != 0);
             if (_stricmp(key, "FixCampaignFrontBug") == 0)   g_cfg.fixCampaignFrontBug   = (std::atoi(val) != 0);
             if (_stricmp(key, "CampaignIntelHud") == 0)      g_cfg.campaignIntelHud      = (std::atoi(val) != 0);
+            if (_stricmp(key, "EnhancedCampaignMissions") == 0) g_cfg.enhancedCampaignMissions = (std::atoi(val) != 0);
             if (_stricmp(key, "GunnerMouseMode") == 0)       g_cfg.gunnerMouseMode       = std::atoi(val);
             if (_stricmp(key, "GunnerMouseSens") == 0)       g_cfg.gunnerMouseSens       = static_cast<float>(std::atof(val));
             if (_stricmp(key, "BallisticLeadMode") == 0)     g_cfg.ballisticLeadMode     = std::atoi(val);
@@ -284,6 +286,7 @@ void SaveConfig() {
     std::fprintf(f, "EnableMods = %d\n", g_cfg.enableMods ? 1 : 0);
     std::fprintf(f, "FixCampaignFrontBug = %d\n", g_cfg.fixCampaignFrontBug ? 1 : 0);
     std::fprintf(f, "CampaignIntelHud = %d\n", g_cfg.campaignIntelHud ? 1 : 0);
+    std::fprintf(f, "EnhancedCampaignMissions = %d\n", g_cfg.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
     std::fprintf(f, "GunnerMouseMode = %d\n", g_cfg.gunnerMouseMode);
     std::fprintf(f, "GunnerMouseSens = %.2f\n", g_cfg.gunnerMouseSens);
@@ -331,6 +334,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::HeapGuardInit();
     m1::VfsModInit();
     m1::CampaignInstallHooks();
+    m1::CampaignDirectorInstallHooks();
     m1::GunneryInstallHooks();
     m1::AudioMixerInstallHooks();
     m1::JoystickSDLInstallHooks();

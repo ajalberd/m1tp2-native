@@ -312,6 +312,7 @@ struct Config {
     bool enableMods            = true;  // Enable native mods/ VFS override loader
     bool fixCampaignFrontBug   = true;  // Fix 1998 AI-front /10 bug at 0x42A395
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
+    bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
     int  gunnerMouseMode       = GUNNER_PRECISION_STICK;
     float gunnerMouseSens      = 1.0f;  // 0.25x .. 3.00x
     int  ballisticLeadMode     = LEAD_SMOOTH_FCS;

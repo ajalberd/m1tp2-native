@@ -11,7 +11,7 @@
 #include <stdlib.h>
 
 #define APP_TITLE       "M1 Tank Platoon II - Native Setup"
-#define APP_VERSION     "v0.4.0"
+#define APP_VERSION     "v0.5.0"
 #define PAYLOAD_MAGIC   "M1NATV01"
 
 #define IDC_PATH_EDIT   101
@@ -378,91 +378,123 @@ static int DoInstall(const char* gameDir, int doBackup, int doShortcut, int doGl
         return 0;
     }
 
-    // 1. Backup pre-existing non-native ddraw / DDrawCompat files
-    if (doBackup) {
-        const char* backupFiles[] = { "ddraw.dll", "DDrawCompat.ini", "ddraw_readme.txt" };
-        char bakDir[MAX_PATH];
-        snprintf(bakDir, sizeof(bakDir), "%s\\_m1tp2_backup", gameDir);
-
-        for (int i = 0; i < 3; ++i) {
-            char src[MAX_PATH], dst[MAX_PATH];
-            snprintf(src, sizeof(src), "%s\\%s", gameDir, backupFiles[i]);
-            snprintf(dst, sizeof(dst), "%s\\%s", bakDir, backupFiles[i]);
-            if (FileExistsA(src)) {
-                if (i == 0 && IsOurNativeDdraw(src)) continue; // Already our native shim
-                if (!DirExistsA(bakDir)) CreateDirectoryA(bakDir, NULL);
-                if (!FileExistsA(dst)) {
-                    CopyFileA(src, dst, TRUE);
-                }
-                if (i > 0) DeleteFileA(src); // Remove old DDrawCompat config after backup
+// Stage the entire package before changing any live file. Keep replaced
+    // files in one recovery folder, separate from the original wrapper backup.
+    typedef struct {
+        char live[MAX_PATH], staged[MAX_PATH], previous[MAX_PATH];
+        int existed, created;
+    } Change;
+    Change changes[64]={0};
+    unsigned applied=0;
+    char history[MAX_PATH];
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    if (snprintf(history,sizeof history,"%s\\_m1tp2_updates\\%04u%02u%02u-%02u%02u%02u-%lu",
+            gameDir,now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond,
+            (unsigned long)GetCurrentProcessId()) >= MAX_PATH) {
+        snprintf(errMsg,errCap,"Game folder path is too long.");
+        goto failed;
+    }
+    EnsureParentDirs(history);
+    if (!CreateDirectoryA(history,NULL)) {
+        snprintf(errMsg,errCap,"Could not create the recovery folder in %s.",gameDir);
+        goto failed;
+    }
+    for (unsigned i=0;i<tr.entryCount;++i) {
+        PayloadEntry* e=&entries[i];
+        Change* c=&changes[i];
+        if (!memchr(e->relPath,0,sizeof e->relPath) || !e->relPath[0] ||
+            strstr(e->relPath,"..") || strpbrk(e->relPath,"/:") || e->relPath[0]=='\\' ||
+            (uint64_t)tr.payloadStartOffset+e->offsetFromPayload+e->size>tr.entryTableOffset ||
+            snprintf(c->live,MAX_PATH,"%s\\%s",gameDir,e->relPath)>=MAX_PATH ||
+            snprintf(c->previous,MAX_PATH,"%s\\%s",history,e->relPath)>=MAX_PATH ||
+            snprintf(c->staged,MAX_PATH,"%s\\%u.pending",history,i)>=MAX_PATH) {
+            snprintf(errMsg,errCap,"Invalid package entry or path too long.");
+            goto failed;
+        }
+        uint8_t* data=(uint8_t*)malloc(e->size ? e->size : 1);
+        SetFilePointer(hSelf,(LONG)(tr.payloadStartOffset+e->offsetFromPayload),NULL,FILE_BEGIN);
+        if (!data || !ReadFile(hSelf,data,e->size,&rd,NULL) || rd!=e->size ||
+            CalcCrc32(data,e->size)!=e->crc32) {
+            free(data);
+            snprintf(errMsg,errCap,"Could not verify %s. Download setup again.",e->relPath);
+            goto failed;
+        }
+        HANDLE stage=CreateFileA(c->staged,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+        DWORD wr=0;
+        c->created=stage!=INVALID_HANDLE_VALUE;
+        BOOL ok=c->created && WriteFile(stage,data,e->size,&wr,NULL) &&
+                wr==e->size && FlushFileBuffers(stage);
+        free(data);
+        if (stage!=INVALID_HANDLE_VALUE) CloseHandle(stage);
+        if (!ok) {
+            snprintf(errMsg,errCap,"Could not stage %s. Check free space.",e->relPath);
+            goto failed;
+        }
+        c->existed=FileExistsA(c->live);
+        if (c->existed) {
+            EnsureParentDirs(c->previous);
+            if (!CopyFileA(c->live,c->previous,TRUE)) {
+                snprintf(errMsg,errCap,"Could not back up %s.",e->relPath);
+                goto failed;
             }
         }
     }
-
-    // 2. Extract all bundled payload files with CRC32 verification
-    for (uint32_t i = 0; i < tr.entryCount; ++i) {
-        uint8_t* buf = (uint8_t*)malloc(entries[i].size > 0 ? entries[i].size : 1);
-        if (!buf) {
-            free(entries);
-            CloseHandle(hSelf);
-            snprintf(errMsg, errCap, "Out of memory extracting %s.", entries[i].relPath);
-            return 0;
-        }
-        SetFilePointer(hSelf, (LONG)(tr.payloadStartOffset + entries[i].offsetFromPayload), NULL, FILE_BEGIN);
-        if (entries[i].size > 0 && (!ReadFile(hSelf, buf, entries[i].size, &rd, NULL) || rd != entries[i].size)) {
-            free(buf);
-            free(entries);
-            CloseHandle(hSelf);
-            snprintf(errMsg, errCap, "Read error extracting %s.", entries[i].relPath);
-            return 0;
-        }
-        if (CalcCrc32(buf, entries[i].size) != entries[i].crc32) {
-            free(buf);
-            free(entries);
-            CloseHandle(hSelf);
-            snprintf(errMsg, errCap, "CRC checksum mismatch on %s. Download may be corrupted.", entries[i].relPath);
-            return 0;
-        }
-
-        char dest[MAX_PATH];
-        snprintf(dest, sizeof(dest), "%s\\%s", gameDir, entries[i].relPath);
-        EnsureParentDirs(dest);
-
-        HANDLE hOut = CreateFileA(dest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (hOut == INVALID_HANDLE_VALUE) {
-            DWORD gle = GetLastError();
-            free(buf);
-            free(entries);
-            CloseHandle(hSelf);
-            snprintf(errMsg, errCap,
-                     "Failed to write:\n%s\n\nError code: %lu\n(Close M1TP2 if it is running, or run installer as Administrator if installed in Program Files.)",
-                     dest, (unsigned long)gle);
-            return 0;
-        }
-        DWORD wr = 0;
-        BOOL ok = (entries[i].size == 0) || (WriteFile(hOut, buf, entries[i].size, &wr, NULL) && wr == entries[i].size);
-        CloseHandle(hOut);
-        free(buf);
-        if (!ok) {
-            free(entries);
-            CloseHandle(hSelf);
-            snprintf(errMsg, errCap, "Disk write failed on %s.", dest);
-            return 0;
+    int removeCompat[3]={0};
+    // Never remove a compatibility file unless its original was preserved.
+    if (doBackup) {
+        const char* names[]={"ddraw.dll","DDrawCompat.ini","ddraw_readme.txt"};
+        for (unsigned i=0;i<3;++i) {
+            char src[MAX_PATH],dst[MAX_PATH];
+            if (snprintf(src,MAX_PATH,"%s\\%s",gameDir,names[i])>=MAX_PATH ||
+                snprintf(dst,MAX_PATH,"%s\\_m1tp2_backup\\%s",gameDir,names[i])>=MAX_PATH) {
+                snprintf(errMsg,errCap,"Backup path too long.");
+                goto failed;
+            }
+            if (!FileExistsA(src) || (i==0 && IsOurNativeDdraw(src))) continue;
+            EnsureParentDirs(dst);
+            if (FileExistsA(dst)) continue;
+            if (!CopyFileA(src,dst,TRUE)) {
+                snprintf(errMsg,errCap,"Could not preserve %s.",names[i]);
+                goto failed;
+            }
+            removeCompat[i]=1;
         }
     }
-
+    for (;applied<tr.entryCount;++applied) {
+        Change* c=&changes[applied];
+        EnsureParentDirs(c->live);
+        if (!MoveFileExA(c->staged,c->live,MOVEFILE_WRITE_THROUGH |
+                         (c->existed ? MOVEFILE_REPLACE_EXISTING : 0))) {
+            snprintf(errMsg,errCap,"Could not replace %s. Close the game and launcher, then retry.",entries[applied].relPath);
+            goto failed;
+        }
+    }
+    if (doBackup) {
+        char path[MAX_PATH];
+        snprintf(path,MAX_PATH,"%s\\DDrawCompat.ini",gameDir);
+        if (removeCompat[1]) DeleteFileA(path);
+        snprintf(path,MAX_PATH,"%s\\ddraw_readme.txt",gameDir);
+        if (removeCompat[2]) DeleteFileA(path);
+    }
+    RemoveDirectoryA(history); // only succeeds for a fresh install with no previous files
     free(entries);
     CloseHandle(hSelf);
-
-    // 3. Configure Glide HD & INI defaults
     UpgradeGameCfgAndIni(gameDir, doGlideOpt);
-
-    // 4. Optional Desktop shortcut
-    if (doShortcut) {
-        CreateDesktopShortcut(gameDir);
-    }
-
+    if (doShortcut) CreateDesktopShortcut(gameDir);
     return 1;
+
+failed:
+    while (applied) {
+        Change* c=&changes[--applied];
+        BOOL restored=c->existed ? CopyFileA(c->previous,c->live,FALSE) : DeleteFileA(c->live);
+        if (!restored) snprintf(errMsg,errCap,"Recovery incomplete. Restore files from %s.",history);
+    }
+    for (unsigned i=0;i<tr.entryCount;++i)
+        if (changes[i].created) DeleteFileA(changes[i].staged);
+    free(entries);
+    CloseHandle(hSelf);
+    return 0;
 }
 
 static int DesktopShortcutMatchesDir(const char* lnkPath, const char* gameDir) {
@@ -772,8 +804,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         if (waitPid != 0) {
             HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, waitPid);
             if (hProc) {
-                WaitForSingleObject(hProc, 15000);
+                DWORD waited=WaitForSingleObject(hProc, 15000);
                 CloseHandle(hProc);
+                if (waited!=WAIT_OBJECT_0) return 1;
             }
             Sleep(150);
         }
