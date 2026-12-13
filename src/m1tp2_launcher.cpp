@@ -833,7 +833,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     if (!FileExists(keysPngPath)) keysPngPath = dir + "\\M1TP2_Quickstart_Keys.png";
     bool hasKeysPng = FileExists(keysPngPath);
 
-    if (lpCmd && (std::strstr(lpCmd,"--reference") || std::strstr(lpCmd,"--campaign-report")))
+    if (lpCmd && (std::strstr(lpCmd,"--reference") || std::strstr(lpCmd,"--campaign-report") || std::strstr(lpCmd,"--mods")))
         forceLauncher=true;
     if (!forceLauncher && hasGame && (skipLauncher || !cfg.showLauncherOnStartup)) {
         return LaunchMainGame(dir) ? 0 : 1;
@@ -895,8 +895,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     launcher::Desk desk;
     desk.load(dir);
     bool reportCli = lpCmd && std::strstr(lpCmd, "--campaign-report");
-    desk.open = reportCli || (lpCmd && std::strstr(lpCmd, "--reference"));
-    desk.campaign = reportCli;
+    bool modsCli   = lpCmd && std::strstr(lpCmd, "--mods");
+    desk.open = reportCli || modsCli || (lpCmd && std::strstr(lpCmd, "--reference"));
+    desk.tab  = modsCli ? 2 : (reportCli ? 1 : 0);
     GLuint art[2]{};
     for (int i=0; i<2; ++i) {
         auto pcx=launcher::Read(dir+(i ? "\\Art\\PICS\\CAMPGN.PCX" : "\\Art\\PICS\\MAIN.PCX"),1024*1024);
@@ -1141,7 +1142,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
             // Show Quickstart Keyboard Layout Full Viewer OR Main Launcher Body
             if (desk.open) {
-                desk.draw(contentW,s,art[1]);
+                desk.draw(contentW, s, art[1], cfg.enableMods, cfg.enhancedCampaignMissions);
             } else if (showKeysModal) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "QUICKSTART KEYBOARD & GUNNERY LAYOUT");
@@ -1276,11 +1277,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.36f, 0.28f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.50f, 0.38f, 1.0f));
                 if (ImGui::Button("Tactical Reference", {docInnerW*.18f,btnH})) {
-                    desk.open=true; desk.campaign=false;
+                    desk.open=true; desk.tab=0;
                 }
                 ImGui::SameLine(0,S(10));
                 if (ImGui::Button("Campaign Report", {docInnerW*.17f,btnH})) {
-                    desk.open=true; desk.campaign=true;
+                    desk.open=true; desk.tab=1;
                 }
                 ImGui::SameLine(0,S(10));
                 if (ImGui::Button("Quick Keys", ImVec2(docInnerW * 0.13f, btnH))) {
@@ -1316,12 +1317,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 if (!hasReadmeTxt) ImGui::EndDisabled();
 
                 ImGui::SameLine(0.0f, S(10.0f));
-                if (ImGui::Button("Mods", ImVec2(docInnerW * 0.12f, btnH))) {
-                    std::string mp = dir + "\\mods";
-                    CreateDirectoryA(mp.c_str(), nullptr);
-                    ShellExecuteA(nullptr, "open", mp.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
-                    statusNote = "Opened mods\\ folder";
+                char modsLbl[32];
+                if (!cfg.enableMods) std::snprintf(modsLbl, sizeof modsLbl, "Mods (Off)");
+                else std::snprintf(modsLbl, sizeof modsLbl, "Mods (%d)", desk.activeModCount());
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.32f, 0.24f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.44f, 0.34f, 1.0f));
+                if (ImGui::Button(modsLbl, ImVec2(docInnerW * 0.12f, btnH))) {
+                    desk.refreshMods();
+                    desk.open = true;
+                    desk.tab = 2;
                 }
+                ImGui::PopStyleColor(2);
                 ImGui::EndChild();
 
                 ImGui::Spacing();

@@ -283,6 +283,45 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
 
 static float g_pillBottom = 0.0f;
 
+static bool     g_prevInGlide3D  = false;
+static uint64_t g_opToastUntilMs = 0;
+
+static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
+    if (alpha <= 0.01f) return;
+    float maxW = std::min(560.0f, std::max(340.0f, winW * 0.48f));
+    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, g_open ? 36.0f : 14.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(320.0f, 0.0f), ImVec2(maxW, 240.0f));
+    ImGuiWindowFlags pf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    ImVec4 postCol = (op.opKind == 6) ? ImVec4(0.42f, 0.82f, 1.0f, alpha)
+                   : (op.opKind == 1 || op.opKind == 2) ? ImVec4(1.0f, 0.56f, 0.44f, alpha)
+                   : ImVec4(0.95f, 0.81f, 0.51f, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.09f, 0.07f, 0.88f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(postCol.x, postCol.y, postCol.z, 0.85f));
+    if (ImGui::Begin("##M1BattleOpToast", nullptr, pf)) {
+        ImGui::PushTextWrapPos(maxW - 20.0f);
+        ImGui::TextColored(postCol, "SPECIAL OP [%s]  /  %s", op.posture, op.title);
+        ImGui::Separator();
+        if (op.landmark[0]) {
+            ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.82f, 1.0f), "Target: %s   |   Grid %d %d",
+                               op.landmark, op.objGridX, op.objGridZ);
+        }
+        if (op.hvts[0]) {
+            ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.64f, 1.0f), "HVTs:   %s", op.hvts);
+        }
+        if (op.allies[0]) {
+            ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
+        }
+        ImGui::TextDisabled("Press F12 -> Campaign & Mods anytime to review this briefing");
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+}
+
 static void DrawStatsPill() {
     float topY = g_open ? 32.0f : 10.0f;
     ImGui::SetNextWindowPos(ImVec2(10.0f, topY), ImGuiCond_Always);
@@ -656,6 +695,9 @@ static void DrawCampaignModsWindow() {
         if (curOp.hvts[0])     ImGui::TextWrapped("HVTs: %s", curOp.hvts);
         if (curOp.allies[0])   ImGui::Text("Allies: %s", curOp.allies);
         ImGui::TextWrapped("%s", curOp.summary);
+        if (g_stats.inGlide3D && curOp.opKind > 0 && ImGui::SmallButton("Flash Op Brief Banner")) {
+            g_opToastUntilMs = SDL_GetTicks() + 10000;
+        }
     }
 
     ImGui::Separator();
@@ -916,10 +958,31 @@ void OverlayRender(int winW, int winH) {
         showCampHud = (cs.valid && cs.inCampaignUi);
     }
 
+    // Detect entry into 3D battle and trigger 14-second auto-fading Special Op briefing toast
+    DirectorOpInfo battleOp{};
+    if (g_stats.inGlide3D) {
+        CampaignDirectorGetOp(battleOp);
+        if (!g_prevInGlide3D && battleOp.active && battleOp.opKind > 0) {
+            g_opToastUntilMs = SDL_GetTicks() + 14000;
+        }
+    } else {
+        g_opToastUntilMs = 0;
+    }
+    g_prevInGlide3D = g_stats.inGlide3D;
+
+    float opToastAlpha = 0.0f;
+    if (g_stats.inGlide3D && battleOp.active && battleOp.opKind > 0 && g_opToastUntilMs > 0) {
+        uint64_t nowMs = SDL_GetTicks();
+        if (nowMs < g_opToastUntilMs) {
+            uint64_t rem = g_opToastUntilMs - nowMs;
+            opToastAlpha = (rem < 2500) ? (static_cast<float>(rem) / 2500.0f) : 1.0f;
+        }
+    }
+
     RadioSubtitle anySub[1];
     bool showRadioSubs = g_cfg.radioSubtitles && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
 
-    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showRadioSubs) {
+    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showRadioSubs && opToastAlpha <= 0.01f) {
         return;
     }
 
@@ -940,6 +1003,9 @@ void OverlayRender(int winW, int winH) {
     if (showRadioSubs) {
         float topY = g_cfg.showStatsHud ? g_pillBottom + 6.0f : (g_open ? 32.0f : 10.0f);
         DrawRadioSubtitles(winW, topY);
+    }
+    if (opToastAlpha > 0.01f) {
+        DrawBattleOpToast(winW, battleOp, opToastAlpha);
     }
 
     if (g_open) {

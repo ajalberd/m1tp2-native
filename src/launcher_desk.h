@@ -2,6 +2,8 @@
 #include "launcher_data.h"
 #include "launcher_gl3d.h"
 #include "campaign_history.h"
+#include <windows.h>
+#include <shellapi.h>
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -124,9 +126,22 @@ inline const char* EffBandWord(float v) {
     return "Ineffective";
 }
 
+struct ModItem {
+    std::string folder;
+    std::string name;
+    std::string version;
+    std::string author;
+    std::string description;
+    int fileCount = 0;
+    bool enabled = true;
+};
+
 struct Desk {
     bool open = false;
-    bool campaign = false;
+    int  tab  = 0;        // 0=Tactical Reference, 1=Campaign Report, 2=Mod Manager
+    std::string gameDir;
+    std::vector<ModItem> mods;
+    std::string modStatus;
 
     // Tactical Reference state (FreeFalcon 6 style)
     int topTab = 0;       // 0=Ground, 1=Aircraft, 2=Weapons & Shells, 3=Damage Model
@@ -152,13 +167,156 @@ struct Desk {
     GameDb db;
     m1::History history;
 
+    static int countModFiles(const std::string& dir) {
+        int total = 0;
+        WIN32_FIND_DATAA fd{};
+        HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        do {
+            const char* n = fd.cFileName;
+            if (std::strcmp(n, ".") == 0 || std::strcmp(n, "..") == 0) continue;
+            std::string full = dir + "\\" + n;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                total += countModFiles(full);
+            } else {
+                if (_stricmp(n, "mod.txt") != 0 && _stricmp(n, "readme.txt") != 0 && _stricmp(n, "readme_mods.txt") != 0)
+                    ++total;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+        return total;
+    }
+
+    static void parseModTxt(const std::string& modDir, ModItem& m) {
+        m.name = m.folder;
+        FILE* f = std::fopen((modDir + "\\mod.txt").c_str(), "r");
+        if (!f) return;
+        char line[512];
+        while (std::fgets(line, sizeof line, f)) {
+            char* eq = std::strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            auto trim = [](char* s) {
+                while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+                size_t l = std::strlen(s);
+                while (l && (s[l-1] == ' ' || s[l-1] == '\t' || s[l-1] == '\r' || s[l-1] == '\n')) s[--l] = 0;
+                return std::string(s);
+            };
+            std::string k = trim(line), v = trim(eq + 1);
+            if (_stricmp(k.c_str(), "name") == 0 && !v.empty()) m.name = v;
+            else if (_stricmp(k.c_str(), "version") == 0) m.version = v;
+            else if (_stricmp(k.c_str(), "author") == 0) m.author = v;
+            else if (_stricmp(k.c_str(), "description") == 0) m.description = v;
+        }
+        std::fclose(f);
+    }
+
+    void refreshMods() {
+        mods.clear();
+        if (gameDir.empty()) return;
+        std::string modsRoot = gameDir + "\\mods";
+        std::vector<std::string> discovered;
+        WIN32_FIND_DATAA fd{};
+        HANDLE h = FindFirstFileA((modsRoot + "\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                const char* n = fd.cFileName;
+                if (n[0] == '.' || n[0] == '_') continue;
+                discovered.emplace_back(n);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+        std::sort(discovered.begin(), discovered.end(), [](const std::string& a, const std::string& b) {
+            if (_stricmp(a.c_str(), "override") == 0) return false;
+            if (_stricmp(b.c_str(), "override") == 0) return true;
+            return _stricmp(a.c_str(), b.c_str()) < 0;
+        });
+
+        // Read mods\loadorder.txt if present
+        bool hasLoadOrder = false;
+        std::vector<std::string> orderList;
+        if (FILE* f = std::fopen((modsRoot + "\\loadorder.txt").c_str(), "r")) {
+            hasLoadOrder = true;
+            char line[260];
+            while (std::fgets(line, sizeof line, f)) {
+                char* p = line;
+                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+                if (*p == 0 || *p == '#' || *p == ';') continue;
+                size_t l = std::strlen(p);
+                while (l && (p[l-1] == ' ' || p[l-1] == '\t' || p[l-1] == '\r' || p[l-1] == '\n')) p[--l] = 0;
+                if (l > 0) orderList.emplace_back(p);
+            }
+            std::fclose(f);
+        }
+
+        auto makeItem = [&](const std::string& folder, bool en) {
+            ModItem m;
+            m.folder = folder;
+            m.enabled = en;
+            std::string full = modsRoot + "\\" + folder;
+            parseModTxt(full, m);
+            m.fileCount = countModFiles(full);
+            return m;
+        };
+
+        if (hasLoadOrder) {
+            // Enabled mods first in loadorder.txt order
+            for (const auto& nm : orderList) {
+                auto it = std::find_if(discovered.begin(), discovered.end(),
+                                       [&](const std::string& d) { return _stricmp(d.c_str(), nm.c_str()) == 0; });
+                if (it != discovered.end()) {
+                    mods.push_back(makeItem(*it, true));
+                    discovered.erase(it);
+                }
+            }
+            // Remaining discovered mods shown unchecked below
+            for (const auto& rem : discovered) {
+                mods.push_back(makeItem(rem, false));
+            }
+        } else {
+            for (const auto& nm : discovered) {
+                mods.push_back(makeItem(nm, true));
+            }
+        }
+    }
+
+    void saveLoadOrder() {
+        if (gameDir.empty()) return;
+        std::string modsRoot = gameDir + "\\mods";
+        CreateDirectoryA(modsRoot.c_str(), nullptr);
+        FILE* f = std::fopen((modsRoot + "\\loadorder.txt").c_str(), "w");
+        if (!f) { modStatus = "Failed to save mods\\loadorder.txt"; return; }
+        std::fprintf(f, "# Managed by M1TP2 Native Launcher Mod Manager\n");
+        std::fprintf(f, "# Later entries override earlier entries. Unchecked mods are omitted.\n");
+        int active = 0;
+        for (const auto& m : mods) {
+            if (m.enabled) {
+                std::fprintf(f, "%s\n", m.folder.c_str());
+                ++active;
+            }
+        }
+        std::fclose(f);
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "Saved mods\\loadorder.txt (%d active mod%s)", active, active == 1 ? "" : "s");
+        modStatus = buf;
+    }
+
+    int activeModCount() const {
+        int n = 0;
+        for (const auto& m : mods) if (m.enabled) ++n;
+        return n;
+    }
+
     void load(const std::string& dir) {
+        gameDir = dir;
         db = LoadGameDb(dir);
         history = m1::History::read((dir + "\\" + m1::reportName).c_str());
         cachedMeshUnitId = -1;
         cachedMesh = {};
         if (!db.roster.empty()) selUnitId = int(db.roster[0].id);
         if (db.weapons.size() > 22) selWeaponId = 22;
+        refreshMods();
     }
 
     void shutdown() {
@@ -989,23 +1147,137 @@ struct Desk {
         }
     }
 
-    void draw(float width, float s, unsigned artTex = 0) {
-        // Top navigation bar
-        bool tacAct = !campaign;
-        if (tacAct) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.36f, 0.23f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text, sand);
+    void modManager(float width, float s, bool& enableMods, bool& enhancedOps) {
+        ImGui::Spacing();
+        ImGui::TextColored(sand, "MOD MANAGER & DYNAMIC CAMPAIGN ENHANCEMENTS");
+        ImGui::SameLine(std::max(380.0f * s, width - 310.0f * s));
+        if (ImGui::Button("Rescan Mods", {116.0f * s, 26.0f * s})) {
+            refreshMods();
+            modStatus = "Rescanned mods\\ folder";
         }
-        if (ImGui::Button("Tactical Reference", {185.0f * s, 32.0f * s})) campaign = false;
-        if (tacAct) ImGui::PopStyleColor(2);
+        ImGui::SameLine(0, 6.0f * s);
+        if (ImGui::Button("Open mods\\ Folder", {156.0f * s, 26.0f * s})) {
+            std::string mp = gameDir + "\\mods";
+            CreateDirectoryA(mp.c_str(), nullptr);
+            ShellExecuteA(nullptr, "open", mp.c_str(), nullptr, gameDir.c_str(), SW_SHOWNORMAL);
+            modStatus = "Opened mods\\ folder in Explorer";
+        }
+        ImGui::Separator();
+        ImGui::Spacing();
 
-        ImGui::SameLine();
-        if (!tacAct) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.36f, 0.23f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text, sand);
+        // Master switches row
+        ImGui::Checkbox("Enable mods/ VFS Loader (Master Switch)", &enableMods);
+        ImGui::SameLine(0, 26.0f * s);
+        ImGui::Checkbox("Enhanced Campaign Ops (Mission Director: SA-3 / SRBM / Airfields / Coalition)", &enhancedOps);
+        if (!modStatus.empty()) {
+            ImGui::SameLine(0, 14.0f * s);
+            ImGui::TextColored(okCol, "%s", modStatus.c_str());
         }
-        if (ImGui::Button("Campaign Report", {185.0f * s, 32.0f * s})) campaign = true;
-        if (!tacAct) ImGui::PopStyleColor(2);
+        ImGui::Spacing();
+
+        const float innerW = ImGui::GetContentRegionAvail().x;
+        float tableH = std::max(190.0f * s, ImGui::GetContentRegionAvail().y - 128.0f * s);
+        if (mods.empty()) {
+            ImGui::BeginChild("##NoMods", {innerW, tableH}, ImGuiChildFlags_Borders);
+            ImGui::TextWrapped("%s", "No mod folders detected inside mods\\. Drop any mod folder into mods\\ and click Rescan Mods.");
+            ImGui::EndChild();
+        } else {
+            if (!enableMods) ImGui::BeginDisabled();
+            if (ImGui::BeginTable("##ModsTable", 5,
+                                  ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingStretchProp,
+                                  {innerW, tableH})) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("On",          ImGuiTableColumnFlags_WidthFixed, 42.0f * s);
+                ImGui::TableSetupColumn("Order",       ImGuiTableColumnFlags_WidthFixed, 76.0f * s);
+                ImGui::TableSetupColumn("Mod Name",    0, 1.55f);
+                ImGui::TableSetupColumn("Files",       ImGuiTableColumnFlags_WidthFixed, 56.0f * s);
+                ImGui::TableSetupColumn("Description", 0, 2.85f);
+                ImGui::TableHeadersRow();
+
+                int moveUp = -1, moveDn = -1;
+                bool dirty = false;
+                for (int i = 0; i < int(mods.size()); ++i) {
+                    auto& m = mods[i];
+                    ImGui::PushID(i);
+                    ImGui::TableNextRow(0, 42.0f * s);
+
+                    ImGui::TableNextColumn();
+                    if (ImGui::Checkbox("##en", &m.enabled)) dirty = true;
+
+                    ImGui::TableNextColumn();
+                    if (i == 0) ImGui::BeginDisabled();
+                    if (ImGui::SmallButton("Up")) moveUp = i;
+                    if (i == 0) ImGui::EndDisabled();
+                    ImGui::SameLine(0, 3.0f * s);
+                    if (i + 1 == int(mods.size())) ImGui::BeginDisabled();
+                    if (ImGui::SmallButton("Dn")) moveDn = i;
+                    if (i + 1 == int(mods.size())) ImGui::EndDisabled();
+
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(m.enabled ? sand : ink, "%s", m.name.c_str());
+                    if (!m.version.empty() || !m.author.empty()) {
+                        ImGui::TextDisabled("v%s  (%s)",
+                                            m.version.empty() ? "1.0" : m.version.c_str(),
+                                            m.folder.c_str());
+                    } else {
+                        ImGui::TextDisabled("mods\\%s", m.folder.c_str());
+                    }
+
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%d", m.fileCount);
+
+                    ImGui::TableNextColumn();
+                    ImGui::TextWrapped("%s", m.description.empty()
+                        ? "Virtual filesystem override mod (stock game files untouched)."
+                        : m.description.c_str());
+
+                    ImGui::PopID();
+                }
+
+                if (moveUp > 0) {
+                    std::swap(mods[moveUp], mods[moveUp - 1]);
+                    dirty = true;
+                } else if (moveDn >= 0 && moveDn + 1 < int(mods.size())) {
+                    std::swap(mods[moveDn], mods[moveDn + 1]);
+                    dirty = true;
+                }
+                if (dirty) saveLoadOrder();
+                ImGui::EndTable();
+            }
+            if (!enableMods) ImGui::EndDisabled();
+        }
+
+        ImGui::Spacing();
+        ImGui::BeginChild("##ModGuide", {innerW, std::max(96.0f * s, ImGui::GetContentRegionAvail().y - 4.0f * s)},
+                          ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::TextColored(sand, "HOW PLAYERS SEE & CONTROL CAMPAIGN ENHANCEMENTS IN-GAME");
+        ImGui::TextWrapped("%s",
+            "- Layer 1 (Populated Campaign Worlds v2): Toggle the checkbox above. Adds towns, desert oases, airfields, SAM sites, "
+            "FOB depots, and T-junction roads to all 8 theaters via VFS without touching stock files.\n"
+            "- Layer 2 (Enhanced Campaign Ops): Toggle above or in-game via F12 -> Campaign & Mods. Active special ops appear on the "
+            "Campaign Intel Sidebar during briefings, flash a 14-second tactical banner when entering 3D battle, and populate the IVIS/Battleplanner map natively.");
+        ImGui::EndChild();
+    }
+
+    void draw(float width, float s, unsigned artTex, bool& enableMods, bool& enhancedOps) {
+        // Top navigation bar
+        const char* navLabels[] = {"Tactical Reference", "Campaign Report", "Mod Manager"};
+        ImGui::PushID("desk_nav");
+        for (int i = 0; i < 3; ++i) {
+            if (i > 0) ImGui::SameLine();
+            bool act = (tab == i);
+            if (act) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.36f, 0.23f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text, sand);
+            }
+            if (ImGui::Button(navLabels[i], {175.0f * s, 32.0f * s})) {
+                tab = i;
+                if (i == 2) refreshMods();
+            }
+            if (act) ImGui::PopStyleColor(2);
+        }
+        ImGui::PopID();
 
         ImGui::SameLine();
         float backW = 205.0f * s;
@@ -1014,8 +1286,9 @@ struct Desk {
 
         ImGui::BeginChild("##desk", {width, std::max(380.0f * s, ImGui::GetContentRegionAvail().y - 4.0f * s)},
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        if (campaign) report(width, s, artTex);
-        else          reference(width, s, artTex);
+        if (tab == 1)      report(width, s, artTex);
+        else if (tab == 2) modManager(width, s, enableMods, enhancedOps);
+        else               reference(width, s, artTex);
         ImGui::EndChild();
     }
 };

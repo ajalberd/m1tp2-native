@@ -192,3 +192,9 @@ Because a single tactical battle loads only a ~6–8 km sector around the active
   - `docs/previews/before_after_2d_theater.png` — Iraq 192 km × 192 km strategic map before vs. after.
   - `docs/previews/before_after_2d_tactical.png` — 8 km × 8 km IVIS/Battleplanner sector zoom before vs. after.
   - `docs/previews/before_after_3d_scenes.png` — True hardware OpenGL 3.3 renders of real `.3dz`/`.pcx` game assets (Empty Desert vs. Desert Oasis Town vs. Airbase Assault vs. Fortified SA-3 SAM Site).
+- [x] **Phase 2 Polish & Integration Verification**:
+  - Added full **Launcher Mod Manager** tab (`src/launcher_desk.h`, `src/m1tp2_launcher.cpp`) reading `mods\*\mod.txt` + `mods\loadorder.txt`, with per-mod toggle checkboxes, Up/Down load-order priority controls, active count badge (`Mods (1)`), and Rescan / Open `mods\` buttons.
+  - Added `VfsResolvePath()` (`src/vfs_mod.h` / `src/vfs_mod.cpp`) so `CampaignDirector::LoadWorldTowns()` respects per-mod enable/disable state in `mods\loadorder.txt`.
+  - Fixed `ORDER_WPT_CURRENT: 1` preceding `ORDER_WPT_SETDELAYTIME` on delayed counterattack reserves and added collision-free BLUFOR callsign slot allocation (`allocBlueSlot()`) in `src/campaign_director.cpp`.
+  - Added **14-second auto-fading In-3D Battle-Start Special Op Brief Toast** (plus manual `"Flash Op Brief Banner"` recall in `F12 -> Campaign & Mods`) in `src/overlay_ui.cpp`.
+  - Verified live game boot against `D:\Games\M1 Tank Platoon II`: `[VFS] Mounted mod 'populated_worlds' (+8 keys)` and `[DIRECTOR] Custom landmark hooks (AddTown=OK, PostObjectsLoad=OK) installed.` with zero errors.

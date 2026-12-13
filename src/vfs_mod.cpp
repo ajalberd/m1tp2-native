@@ -550,4 +550,17 @@ void VfsModShutdown() {
     g_vfsLockInited = false;
 }
 
+bool VfsResolvePath(const std::string& relPath, std::string& outFullPath) {
+    outFullPath.clear();
+    if (!g_cfg.enableMods || relPath.empty() || !g_vfsLockInited) return false;
+    bool found = false;
+    EnterCriticalSection(&g_vfsLock);
+    if (ModFileEntry* entry = LookupModEntryLocked(relPath.c_str())) {
+        outFullPath = entry->fullPath;
+        found = true;
+    }
+    LeaveCriticalSection(&g_vfsLock);
+    return found;
+}
+
 } // namespace m1

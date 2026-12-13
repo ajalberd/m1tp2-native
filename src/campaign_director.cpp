@@ -1,5 +1,6 @@
 #include "campaign_director.h"
 #include "campaign_hud.h"
+#include "vfs_mod.h"
 #include "common.h"
 #include <windows.h>
 #include <algorithm>
@@ -326,7 +327,9 @@ static std::vector<TownSite> LoadWorldTowns(const std::string& gameRoot, const s
 
     std::string objPath;
     if (g_cfg.enableMods) {
-        objPath = findObjectsFile(gameRoot + "\\mods\\populated_worlds");
+        if (!VfsResolvePath("World\\" + worldName + "\\objects.txt", objPath)) {
+            objPath.clear();
+        }
     }
     if (objPath.empty()) {
         objPath = findObjectsFile(gameRoot);
@@ -455,6 +458,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     int blueObjX = 0, blueObjZ = 0;
     int blueX = 0, blueZ = 0, blueHdg = 0;
     bool hasBlue = false;
+    uint32_t usedBlueSlots = 0;
     long long redSumX = 0, redSumZ = 0;
     int redCount = 0;
 
@@ -489,10 +493,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (std::sscanf(l.c_str(), "PLATOON: %d %d %d %d %d %d %d %d %d",
                         &pid, &x, &z, &hdg, &fm, &tx, &tz, &c7, &c8) == 9 && x > 0 && z > 0) {
             bool isBluePlt = (pid <= 34 || (pid >= 80 && pid <= 88));
-            if (isBluePlt && !hasBlue) {
-                hasBlue = true;
-                blueX = x; blueZ = z; blueHdg = hdg;
-            } else if (!isBluePlt) {
+            if (isBluePlt) {
+                if (c8 >= 0 && c8 < 32) usedBlueSlots |= (1u << c8);
+                if (!hasBlue) {
+                    hasBlue = true;
+                    blueX = x; blueZ = z; blueHdg = hdg;
+                }
+            } else {
                 redSumX += x; redSumZ += z; ++redCount;
             }
         }
@@ -605,14 +612,25 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const char* mlrsName = (mlrsPid == 74) ? "BM9A52 Smerch" : "BM-24 MLRS";
 
     std::vector<std::string> injectLines;
+    auto allocBlueSlot = [&]() -> int {
+        static const int kPref[] = {12, 18, 6, 3, 9, 15, 21, 10, 14, 16, 20, 22};
+        for (int s : kPref) {
+            if ((usedBlueSlots & (1u << s)) == 0) {
+                usedBlueSlots |= (1u << s);
+                return s;
+            }
+        }
+        return 12;
+    };
     auto addPlt = [&](int pid, int x, int z, int hdg, int form, int tx, int tz, int c7, int c8,
-                      const char* order1 = nullptr, const char* order2 = nullptr) {
+                      const char* order1 = nullptr, const char* order2 = nullptr, const char* order3 = nullptr) {
         char buf[160];
         std::snprintf(buf, sizeof buf, "PLATOON: %d %d %d %d %d %d %d %d %d",
                       pid, ClampGrid(x), ClampGrid(z), hdg, form, ClampGrid(tx), ClampGrid(tz), c7, c8);
         injectLines.push_back(buf);
         if (order1 && order1[0]) injectLines.push_back(order1);
         if (order2 && order2[0]) injectLines.push_back(order2);
+        if (order3 && order3[0]) injectLines.push_back(order3);
     };
     auto addSupport = [&](int pid, int c7, int c8) {
         char buf[128];
@@ -646,7 +664,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         int resX = ClampGrid(finalObjX + int(std::lround(dirX * 14.0f)));
         int resZ = ClampGrid(finalObjZ + int(std::lround(dirZ * 14.0f)));
         addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 17,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_SETDELAYTIME: 240");
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 240");
         if (!hasBlueSupport) addSupport(85, 3, 0); // M109A6 155mm SPG battery
 
         std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "SEAD STRIKE");
@@ -684,7 +702,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         int resX = ClampGrid(finalObjX + int(std::lround(dirX * 15.0f)));
         int resZ = ClampGrid(finalObjZ + int(std::lround(dirZ * 15.0f)));
         addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 18,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_SETDELAYTIME: 240");
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 240");
 
         std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "ASSAULT");
         std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "AIRFIELD ASSAULT & SEIZURE");
@@ -714,8 +732,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         bool useGerman = (ToLowerStr(world) == "poland" || ToLowerStr(world) == "mold") && ((seed & 1u) != 0);
         int allyTank = useGerman ? 33 : 31; // Leopard 2A5 or Challenger II
         int allyIfv  = useGerman ? 34 : 32; // Marder II or Warrior II
-        addPlt(allyTank, finalBlueX + 4, finalBlueZ - 3, blueHdg, 0, finalBlueX + 4, finalBlueZ - 3, 1, 10, "ORDER_MODE_WAYPT:");
-        addPlt(allyIfv,  finalBlueX - 4, finalBlueZ - 3, blueHdg, 0, finalBlueX - 4, finalBlueZ - 3, 1, 11, "ORDER_MODE_WAYPT:");
+        addPlt(allyTank, finalBlueX + 4, finalBlueZ - 3, blueHdg, 0, finalBlueX + 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+        addPlt(allyIfv,  finalBlueX - 4, finalBlueZ - 3, blueHdg, 0, finalBlueX - 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         if (!hasSamSite) {
             g_pendingSite = {true, 6, finalObjX * 25600, finalObjZ * 25600, 0.0f};
         }
@@ -738,10 +756,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
         bool useGerman = (ToLowerStr(world) == "poland" || ToLowerStr(world) == "mold");
         int allyPid = IsEuroOrGulfWorld(world) ? (useGerman ? 33 : 31) : 1; // Coalition MBT or US M2A3
-        addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, blueHdg, 6, finalBlueX + 5, finalBlueZ + 2, 1, 10, "ORDER_MODE_WAYPT:");
+        addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, blueHdg, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         // Delayed OPFOR breakthrough armor + MLRS barrage wave
         addPlt(reserveTankPid, finalRedX + 3, finalRedZ, 180, 7, finalBlueX, finalBlueZ, 2, 20,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_SETDELAYTIME: 210");
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 210");
         addPlt(mlrsPid, finalRedX - 4, finalRedZ - 4, 180, 9, finalRedX - 4, finalRedZ - 4, 2, 21);
         if (!hasBlueSupport) addSupport(85, 3, 0);
 
