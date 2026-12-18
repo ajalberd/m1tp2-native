@@ -1,7 +1,10 @@
 #include "radio_chatter.h"
 #include "common.h"
 #include "patch.h"
+#include "hit_feedback.h"
+#include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -508,6 +511,115 @@ void AddSubtitle(const char* text) {
     if (g_subtitleCount < kSubtitleLines) ++g_subtitleCount;
 }
 
+// ---- Speech queue ----------------------------------------------------------------------------------
+// The stock speech system (PlayPhrase 0x456D30, processor 0x456FB0) starts every phrase the moment it is
+// asked for, so one hit that knocks out four systems plays "Laser damaged / Thermal out / Viewer hit /
+// GPS out" on top of each other, and radio calls talk over the crew. Each phrase owns a 200-byte slot:
+// +0 active, +4 end tick, +8 sixteen tokens {sound handle, start tick, played}, ticks on the real-time
+// clock 0x4810C4 (1/100 s). We line new slots up behind the ones already queued by moving their ticks.
+constexpr uint32_t kRealClock   = 0x4810C4;
+constexpr int32_t  kSpeechGap   = 25;   // breath between lines
+constexpr int      kSlotBytes   = 200;
+int32_t RealNow() { return mem<int32_t>(kRealClock); }
+uint8_t* SpeechSlot(int i) { return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(addr::g_SpeechSlots + i * kSlotBytes)); }
+bool SlotActive(int i) { return *reinterpret_cast<int32_t*>(SpeechSlot(i)) != 0; }
+int32_t& SlotEnd(int i) { return *reinterpret_cast<int32_t*>(SpeechSlot(i) + 4); }
+int32_t& TokenTick(int i, int t) { return *reinterpret_cast<int32_t*>(SpeechSlot(i) + 8 + 12 * t + 4); }
+uint32_t SpeechBusyMask() {
+    uint32_t m = 0;
+    for (int i = 0; i < 8; ++i) if (SlotActive(i)) m |= 1u << i;
+    return m;
+}
+int NewSlot(uint32_t busyBefore) {
+    for (int i = 0; i < 8; ++i) if (!(busyBefore & (1u << i)) && SlotActive(i)) return i;
+    return -1;
+}
+
+// Subtitles waiting for their line to start (slot = speech slot they belong to, -1 for none).
+struct PendingSub { char text[200]; int32_t at; int slot; bool used; };
+PendingSub g_pendingSubs[16];
+
+void ShiftSlot(int i, int32_t d) {
+    if (d == 0) return;
+    for (int t = 0; t < 16; ++t) TokenTick(i, t) += d;
+    SlotEnd(i) += d;
+    for (PendingSub& p : g_pendingSubs) if (p.used && p.slot == i) p.at += d;
+}
+
+// Latest end among the other active slots (only those already talking when startedOnly).
+int32_t SpeechTail(int except, bool startedOnly) {
+    int32_t now = RealNow(), tail = now - kSpeechGap;
+    for (int i = 0; i < 8; ++i) {
+        if (i == except || !SlotActive(i)) continue;
+        if (startedOnly && TokenTick(i, 0) > now) continue;
+        tail = std::max(tail, SlotEnd(i));
+    }
+    return tail;
+}
+
+// Line slot i up after everything queued (or, urgent, right after the line now being spoken, pushing the
+// waiting ones back). Returns its start tick on the real clock.
+int32_t QueueSlot(int i, bool urgent) {
+    int32_t now = RealNow();
+    int32_t start = std::max(now, SpeechTail(i, urgent) + kSpeechGap);
+    ShiftSlot(i, start - TokenTick(i, 0));
+    if (urgent) {
+        int32_t firstWaiting = INT32_MAX;
+        for (int k = 0; k < 8; ++k)
+            if (k != i && SlotActive(k) && TokenTick(k, 0) > now) firstWaiting = std::min(firstWaiting, TokenTick(k, 0));
+        int32_t push = SlotEnd(i) + kSpeechGap - firstWaiting;
+        if (firstWaiting != INT32_MAX && push > 0)
+            for (int k = 0; k < 8; ++k)
+                if (k != i && SlotActive(k) && TokenTick(k, 0) > now) ShiftSlot(k, push);
+    }
+    return start;
+}
+
+void AddSubtitleAt(const char* text, int32_t at, int slot) {
+    if (at <= RealNow()) { AddSubtitle(text); return; }
+    PendingSub* dst = nullptr;
+    for (PendingSub& p : g_pendingSubs) if (!p.used) { dst = &p; break; }
+    if (!dst) { AddSubtitle(text); return; }
+    std::snprintf(dst->text, sizeof(dst->text), "%s", text);
+    dst->at = at;
+    dst->slot = slot;
+    dst->used = true;
+}
+
+void FlushPendingSubtitles() {
+    int32_t now = RealNow();
+    for (;;) {  // oldest first so the list keeps speaking order
+        PendingSub* next = nullptr;
+        for (PendingSub& p : g_pendingSubs)
+            if (p.used && p.at <= now && (!next || p.at < next->at)) next = &p;
+        if (!next) break;
+        AddSubtitle(next->text);
+        next->used = false;
+    }
+}
+
+// Crew intercom lines worth a subtitle (the damage reports); text as in PHRASE.txt.
+const char* IntercomText(uint32_t phrase) {
+    switch (phrase) {
+        case 2:  return "Driver: Track hit!";
+        case 3:  return "Driver: They hit the engine!";
+        case 4:  return "Driver: We're not going anywhere!";
+        case 16: return "Gunner: GPS out!";
+        case 17: return "Gunner: Thermal out!";
+        case 18: return "Gunner: Computer out!";
+        case 19: return "Gunner: Laser damaged!";
+        case 25: return "TC: Viewer hit!";
+        default: return nullptr;
+    }
+}
+// Quick gunnery chatter ("SABOT up!", "On the way!", "Target!") is said over other talk rather than
+// waiting behind a long report; everything else queues.
+int32_t MaxQueueWait(uint32_t phrase) {
+    if (phrase <= 1 || (phrase >= 5 && phrase <= 15) || (phrase >= 20 && phrase <= 24) || (phrase >= 26 && phrase <= 28))
+        return 150;
+    return 1500;
+}
+
 void SendCall(Call& c) {
     if (c.targetId) {
         const uint8_t* tgt = FindObject(c.targetId);
@@ -837,7 +949,10 @@ void FlushFragoAck() {
 // PlayPhrase reads its VAR args straight off the caller's stack, so forward 6 dwords as they are.
 void __cdecl Hook_NewTargetVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint32_t a1,
                                  uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {
+    uint32_t busyBefore = SpeechBusyMask();
     reinterpret_cast<Fwd8Fn>(addr::PlayPhrase)(sender, phrase, a0, a1, a2, a3, a4, a5);
+    int slot = NewSlot(busyBefore);
+    if (slot >= 0 && SpeechTail(slot, false) + kSpeechGap - RealNow() <= MaxQueueWait(phrase)) QueueSlot(slot, false);
     OnNewTarget(sender, a0, a1);
 }
 
@@ -855,29 +970,32 @@ constexpr uint32_t kIntercomClick = 378;
 
 void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint32_t a1, uint32_t a2,
                             uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
-    uint32_t busyBefore = 0;
-    for (int i = 0; i < 8; ++i)
-        if (mem<int32_t>(addr::g_SpeechSlots + i * 200) != 0) busyBefore |= 1u << i;
+    uint32_t busyBefore = SpeechBusyMask();
     reinterpret_cast<Fwd10Fn>(addr::PlayPhrase)(sender, phrase, a0, a1, a2, a3, a4, a5, a6, a7);
+    int slot = NewSlot(busyBefore);
+    if (slot < 0) return;
+    int32_t start = RealNow();
+    if (SpeechTail(slot, false) + kSpeechGap - start <= MaxQueueWait(phrase)) start = QueueSlot(slot, false);
     if (phrase >= 128) return;
     uint32_t first = mem<uint32_t>(kPhraseTable + phrase * 0x40) & 0x7FFF;
-    if (first == 0 || first == kIntercomClick) return;
-    bool started = false;
-    for (int i = 0; i < 8; ++i)
-        if (!(busyBefore & (1u << i)) && mem<int32_t>(addr::g_SpeechSlots + i * 200) != 0) started = true;
-    if (!started) return;
+    if (first == 0) return;
+    if (first == kIntercomClick) {
+        if (const char* t = IntercomText(phrase)) AddSubtitleAt(t, start, slot);
+        return;
+    }
     const int32_t args[8] = { static_cast<int32_t>(a0), static_cast<int32_t>(a1), static_cast<int32_t>(a2),
                               static_cast<int32_t>(a3), static_cast<int32_t>(a4), static_cast<int32_t>(a5),
                               static_cast<int32_t>(a6), static_cast<int32_t>(a7) };
     char text[200];
     BuildTranscript(static_cast<int32_t>(phrase), args, 8, text, sizeof(text));
     if (!text[0]) return;
-    AddSubtitle(text);
-    LogPrintf("[RADIO] game radio (phrase %u): %s\n", phrase, text);
+    AddSubtitleAt(text, start, slot);
+    LogPrintf("[RADIO] game radio (phrase %u, +%.1fs): %s\n", phrase, (start - RealNow()) / 100.0, text);
 }
 
 void __cdecl Hook_ArtilleryImpact(uint8_t* round, int32_t hitVehicleId) {
     if (Valid(round)) OnArtilleryImpact(round);
+    if (Valid(round)) HitFeedbackOnImpact(round, hitVehicleId, true);
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
 }
 
@@ -891,6 +1009,9 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     uint32_t dmgBefore = v ? DamageOf(v) : 0;
     reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, a3, a4, a5, a6, a7);
     if (v) OnHit(static_cast<int32_t>(target), aliveBefore, dmgBefore, static_cast<int32_t>(proj), site == kApplyHitSplashSite);
+    if (v) HitFeedbackOnApplyHit(static_cast<int32_t>(target), static_cast<int32_t>(proj), static_cast<int32_t>(a2),
+                                 static_cast<int32_t>(a3), static_cast<int32_t>(a4), static_cast<int32_t>(a5),
+                                 site == kApplyHitSplashSite, aliveBefore, dmgBefore);
 }
 
 // SpawnShell(..., param_7 = firing Vehicle*, ...): remember the shooter while the shell object is created.
@@ -994,6 +1115,8 @@ void PlayTestCall() {
 
 } // namespace
 
+int32_t RadioShooterOf(int32_t projectileId) { return ShooterOf(projectileId); }
+
 void RadioNoteProjectile(void* obj) {
     if (!g_currentShooter || !Valid(obj)) return;
     g_projOwners[g_projHead] = ProjOwner{ Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter };
@@ -1033,6 +1156,7 @@ void RadioOnMissionStart() {
     g_rowsInstalled = false;
     g_radioStats = RadioStats{};
     g_subtitleCount = 0;
+    for (PendingSub& p : g_pendingSubs) p.used = false;
 }
 
 void RadioOnMissionEnd() {
@@ -1054,6 +1178,7 @@ void RadioOnFrame() {
         FlushCasreps();
         FlushFragoAck();
     }
+    FlushPendingSubtitles();
     PumpQueue();  // when disabled, only F12 test calls are ever queued
     TraceContacts();
 }
@@ -1071,6 +1196,42 @@ int RadioGetSubtitles(RadioSubtitle* out, int max) {
         out[i].ageSeconds = age < 0 ? 0.0f : static_cast<float>(age) / 100.0f;
     }
     return n;
+}
+
+void RadioPushSubtitle(const char* text) {
+    if (text && text[0]) AddSubtitle(text);
+}
+
+int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, int nargs, int32_t maxWait,
+                         bool urgent, const char* subtitle) {
+    int32_t a[8] = {};
+    for (int i = 0; i < nargs && i < 8; ++i) a[i] = args[i];
+    int32_t wait = SpeechTail(-1, urgent) + kSpeechGap - RealNow();
+    int32_t start = -1;
+    if (wait <= maxWait) {
+        uint32_t busyBefore = SpeechBusyMask();
+        reinterpret_cast<Fwd10Fn>(addr::PlayPhrase)(sender, static_cast<uint32_t>(phrase), a[0], a[1], a[2], a[3], a[4],
+                                                    a[5], a[6], a[7]);
+        int slot = NewSlot(busyBefore);
+        if (slot >= 0) {
+            start = QueueSlot(slot, urgent);
+            if (subtitle && subtitle[0]) AddSubtitleAt(subtitle, start, slot);
+            return start - RealNow();
+        }
+    }
+    if (subtitle && subtitle[0]) AddSubtitle(subtitle);
+    return -1;
+}
+
+int32_t g_pausedAt = 0;
+void RadioOnPauseChanged(bool paused) {
+    if (paused) { g_pausedAt = RealNow(); return; }
+    // 0x4810C4 is wall time and is not advanced while paused; read the real clock afresh.
+    using ClockFn = uint32_t(__cdecl*)();
+    int32_t d = static_cast<int32_t>(reinterpret_cast<ClockFn>(0x438CB0u)()) - g_pausedAt;
+    if (d <= 0 || d > 360000) return;
+    for (int i = 0; i < 8; ++i) if (SlotActive(i)) ShiftSlot(i, d);
+    for (PendingSub& p : g_pendingSubs) if (p.used && p.slot < 0) p.at += d;
 }
 
 } // namespace m1

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.5.0",
+    [string]$Version = "2.0.0-rc.1",
     [string]$ZigExe  = ""
 )
 

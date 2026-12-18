@@ -1,4 +1,8 @@
 #include "glide_gl.h"
+#include "foliage_3d.h"
+#include "world_dynamic.h"
+#include "world_lighting.h"
+#include "thermal_tis.h"
 #include "video_sdl.h"
 #include "heap_guard.h"
 #include "gl_loader.h"
@@ -6,6 +10,10 @@
 #include "patch.h"
 #include "diagnostics.h"
 #include "radio_chatter.h"
+#include "combat_ai.h"
+#include "hit_feedback.h"
+#include "realistic_sight.h"
+#include "spatial_audio.h"
 #include <windows.h>
 #include <SDL3/SDL_opengl.h>
 #include <unordered_map>
@@ -86,10 +94,32 @@ GLuint g_glideProg = 0;
 GLuint g_glideVao  = 0;
 GLuint g_glideVbo  = 0;
 GLuint g_lfbProg   = 0;
+GLuint g_sightProg = 0;
+GLint  g_uSightCenter = -1, g_uSightRadius = -1, g_uSightEye = -1, g_uSightShade = -1;
 GLuint g_lfbTex    = 0;
+
+// M1IP / M1A2 TIS thermal post-process resolve FBO & shader
+GLuint g_tisProg   = 0;
+GLuint g_postFbo   = 0;
+GLuint g_postTex   = 0;
+int    g_postW     = 0;
+int    g_postH     = 0;
+GLint  g_uTisSceneTex   = -1;
+GLint  g_uTisUvMin      = -1;
+GLint  g_uTisUvSize     = -1;
+GLint  g_uTisTexelSize  = -1;
+GLint  g_uTisViewPx     = -1;
+GLint  g_uTisTimeSec    = -1;
+GLint  g_uTisShotAgeSec = -1;
+GLint  g_uTisOcular     = -1;
+GLint  g_uTisBlackHot   = -1;
+GLint  g_uTisRows       = -1;
+float  g_tisRowsOverride = 0.0f; // tests only
+int32_t g_lastPlayerShotTick = -1000000;
 
 GLuint g_msaaFbo = 0;
 GLuint g_msaaRbo = 0;
+GLuint g_msaaDepth = 0;
 int    g_msaaW   = 0;
 int    g_msaaH   = 0;
 int    g_msaaCur = 0;
@@ -105,7 +135,11 @@ GLint g_uFogNear     = -1;
 GLint g_uFogFar      = -1;
 GLint g_uGamma       = -1;
 GLint g_uTex         = -1;
+GLint g_uThermalSmokeBoost = -1;
+GLint g_uGroundDecal = -1;
 GLint g_uLfbTex      = -1;
+GLint g_uWorldLighting = -1, g_uRayMatrix = -1;
+lighting3d::Uniforms worldLighting;
 
 // Exact Glide pipeline state
 int32_t  g_ccFunc   = GR_COMBINE_FUNCTION_LOCAL;
@@ -183,18 +217,22 @@ layout(location = 3) in float aW;
 out vec4  vCol;
 out vec2  vUV;
 out float vW;
+out vec3 worldDelta;
+uniform mat3 rayMatrix;
 
 void main() {
+    worldDelta=(rayMatrix*vec3(aPos,1.))*(aW/32.);
     vCol = aCol;
     vUV  = aUV;
     vW   = aW;
-    float w = clamp(aW, 0.001, 100000.0);
+    float w = clamp(aW, 0.001, 524287.0);
     gl_Position = vec4(aPos * w, 0.0, w);
 }
 )GLSL";
 
 static const char* kGlideFS = R"GLSL(
-#version 330 core
+in vec3 worldDelta;
+uniform bool worldLightingOn;
 in vec4  vCol;
 in vec2  vUV;
 in float vW;
@@ -209,6 +247,8 @@ uniform float     uFogNear;
 uniform float     uFogFar;
 uniform float     uGamma;
 uniform sampler2D uTex;
+uniform int       uThermalSmokeBoost;
+uniform int       uGroundDecal; // stock ground decal (roads, craters): lit like the terrain even when blended
 
 out vec4 FragColor;
 
@@ -237,6 +277,13 @@ void main() {
         }
     }
 
+    if (worldLightingOn && (uBlendEn == 0 || uGroundDecal != 0) && uMode != 5) {
+        vec3 n=cross(dFdx(worldDelta),dFdy(worldDelta));
+        n*=inversesqrt(max(dot(n,n),1e-18));
+        if(dot(n,worldDelta)>0.) n=-n;
+        n=smoothGroundNormal(worldDelta,n);
+        rgb=haze(illuminate(rgb,worldDelta,n,true),worldDelta);
+    }
     if (uFogEn != 0 && uFogFar > uFogNear) {
         float f = clamp((vW - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
         rgb = mix(rgb, uFogColor, f);
@@ -246,6 +293,15 @@ void main() {
         rgb = pow(max(rgb, vec3(0.0)), vec3(1.0 / uGamma));
     }
 
+    if (uThermalSmokeBoost != 0 && uBlendEn != 0) {
+        // In TIS thermal view, hot muzzle/impact/wreck smoke plumes glow warm and obscure sightlines
+        float sl = dot(rgb, vec3(0.299, 0.587, 0.114));
+        float hotMask = smoothstep(0.06, 0.30, sl);
+        alpha = clamp(alpha * mix(1.0, 1.55, hotMask) + 0.16 * hotMask, 0.0, 0.96);
+        rgb = mix(rgb, vec3(0.96), 0.38 * hotMask);
+    }
+
+    gl_FragDepth = log2(1.0 + clamp(vW, 0.25, 524287.0)) / 19.0;
     FragColor = vec4(rgb, alpha);
 }
 )GLSL";
@@ -270,6 +326,30 @@ void main() {
     vec4 c = texture(uLfbTex, vUV);
     if (c.a < 0.5) discard;
     FragColor = c;
+}
+)GLSL";
+
+// Realistic gunner's sight eyepiece (premultiplied: blend ONE, ONE_MINUS_SRC_ALPHA): black beyond a
+// slightly soft field stop, a faint eyecup rim, lens vignette, and exit-pupil shading when the eye is
+// off-axis (the image darkens from the side away from the eye).
+static const char* kSightFS = R"GLSL(
+#version 330 core
+uniform vec2  uCenter;  // window px
+uniform float uRadius;  // window px
+uniform vec2  uEye;     // eye offset, window px (GL y up)
+uniform float uShade;   // 0..1
+out vec4 FragColor;
+void main() {
+    vec2 p = gl_FragCoord.xy - uCenter;
+    float d = length(p) / uRadius;
+    float soft = max(2.0 / uRadius, 0.006);
+    float inside = 1.0 - smoothstep(1.0 - soft, 1.0, d);
+    float vig = 1.0 - 0.42 * smoothstep(0.62, 1.0, d);
+    float pupil = length(p + uEye * 1.6) / uRadius;
+    float dark = uShade * smoothstep(0.35, 1.05, pupil);
+    float bright = inside * vig * (1.0 - dark);
+    float rim = (1.0 - inside) * exp(-pow((d - 1.035) / 0.022, 2.0)) * 0.07;
+    FragColor = vec4(vec3(rim) * vec3(1.0, 0.95, 0.85), 1.0 - bright);
 }
 )GLSL";
 
@@ -331,6 +411,7 @@ static void EnsureMsaaFbo() {
     }
     g_fboDirty = false;
 
+    if (g_msaaDepth) { gl::DeleteRenderbuffers(1, &g_msaaDepth); g_msaaDepth = 0; }
     if (g_msaaFbo) { gl::DeleteFramebuffers(1, &g_msaaFbo); g_msaaFbo = 0; }
     if (g_msaaRbo) { gl::DeleteRenderbuffers(1, &g_msaaRbo); g_msaaRbo = 0; }
 
@@ -345,11 +426,16 @@ static void EnsureMsaaFbo() {
         gl::BindRenderbuffer(GL_RENDERBUFFER, g_msaaRbo);
         gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, wantSamples, GL_RGBA8, targetW, targetH);
         gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_msaaRbo);
+        gl::GenRenderbuffers(1, &g_msaaDepth);
+        gl::BindRenderbuffer(GL_RENDERBUFFER, g_msaaDepth);
+        gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, wantSamples, GL_DEPTH_COMPONENT24, targetW, targetH);
+        gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_msaaDepth);
         if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
             g_msaaCur = wantSamples;
             LogPrintf("[GLIDE-GL] MSAA FBO ready: %dx%d @ %dx MSAA (zero-realloc dynamic viewport)\n",
                       targetW, targetH, g_msaaCur);
         } else {
+            gl::DeleteRenderbuffers(1, &g_msaaDepth); g_msaaDepth = 0;
             LogPrintf("[GLIDE-GL] MSAA FBO incomplete, falling back to 0x MSAA\n");
             gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
             gl::DeleteFramebuffers(1, &g_msaaFbo); g_msaaFbo = 0;
@@ -370,7 +456,7 @@ static void EnsureGlideGLInit() {
     g_glInited = true;
 
     // Seed palette from M1TP2's current 0x518150 RGB palette if already populated
-    const uint8_t* p768 = reinterpret_cast<const uint8_t*>(addr::g_Palette768);
+    const uint8_t* p768 = &mem<uint8_t>(addr::g_Palette768);
     for (int i = 0; i < 256; ++i) {
         g_palRGBA[i] = 0xFF000000u |
                        (uint32_t(p768[i * 3 + 2]) << 16) |
@@ -378,7 +464,11 @@ static void EnsureGlideGLInit() {
                         uint32_t(p768[i * 3 + 0]);
     }
 
-    g_glideProg     = gl::BuildProgram(kGlideVS, kGlideFS, "Glide3D_RGBA8");
+    std::string fs = std::string("#version 330 core\n") + lighting3d::sunGLSL + lighting3d::surfaceGLSL + kGlideFS;
+    g_glideProg     = gl::BuildProgram(kGlideVS, fs.c_str(), "Glide3D_RGBA8");
+    worldLighting.init(g_glideProg);
+    g_uWorldLighting = gl::GetUniformLocation(g_glideProg, "worldLightingOn");
+    g_uRayMatrix = gl::GetUniformLocation(g_glideProg, "rayMatrix");
     g_uMode         = gl::GetUniformLocation(g_glideProg, "uMode");
     g_uConstColor   = gl::GetUniformLocation(g_glideProg, "uConstColor");
     g_uChromakeyEn  = gl::GetUniformLocation(g_glideProg, "uChromakeyEn");
@@ -389,6 +479,8 @@ static void EnsureGlideGLInit() {
     g_uFogFar       = gl::GetUniformLocation(g_glideProg, "uFogFar");
     g_uGamma        = gl::GetUniformLocation(g_glideProg, "uGamma");
     g_uTex          = gl::GetUniformLocation(g_glideProg, "uTex");
+    g_uThermalSmokeBoost = gl::GetUniformLocation(g_glideProg, "uThermalSmokeBoost");
+    g_uGroundDecal = gl::GetUniformLocation(g_glideProg, "uGroundDecal");
 
     gl::GenVertexArrays(1, &g_glideVao);
     gl::BindVertexArray(g_glideVao);
@@ -408,6 +500,24 @@ static void EnsureGlideGLInit() {
     g_lfbProg = gl::BuildProgram(kLfbVS, kLfbFS, "GlideLFB");
     g_uLfbTex = gl::GetUniformLocation(g_lfbProg, "uLfbTex");
 
+    g_sightProg    = gl::BuildProgram(tis::kTisVS, kSightFS, "RealisticSight");
+    g_uSightCenter = gl::GetUniformLocation(g_sightProg, "uCenter");
+    g_uSightRadius = gl::GetUniformLocation(g_sightProg, "uRadius");
+    g_uSightEye    = gl::GetUniformLocation(g_sightProg, "uEye");
+    g_uSightShade  = gl::GetUniformLocation(g_sightProg, "uShade");
+
+    g_tisProg        = gl::BuildProgram(tis::kTisVS, tis::kTisFS, "ThermalTIS");
+    g_uTisSceneTex   = gl::GetUniformLocation(g_tisProg, "uSceneTex");
+    g_uTisUvMin      = gl::GetUniformLocation(g_tisProg, "uUvMin");
+    g_uTisUvSize     = gl::GetUniformLocation(g_tisProg, "uUvSize");
+    g_uTisTexelSize  = gl::GetUniformLocation(g_tisProg, "uTexelSize");
+    g_uTisViewPx     = gl::GetUniformLocation(g_tisProg, "uViewPx");
+    g_uTisTimeSec    = gl::GetUniformLocation(g_tisProg, "uTimeSec");
+    g_uTisShotAgeSec = gl::GetUniformLocation(g_tisProg, "uShotAgeSec");
+    g_uTisOcular     = gl::GetUniformLocation(g_tisProg, "uOcularStrength");
+    g_uTisBlackHot   = gl::GetUniformLocation(g_tisProg, "uBlackHot");
+    g_uTisRows       = gl::GetUniformLocation(g_tisProg, "uDetectorRows");
+
     glGenTextures(1, &g_lfbTex);
     glBindTexture(GL_TEXTURE_2D, g_lfbTex);
     GLint lf = g_cfg.linearFilterLfb ? GL_LINEAR : GL_NEAREST;
@@ -417,6 +527,8 @@ static void EnsureGlideGLInit() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D, 0);
 
+    FoliageInit();
+    WorldInfraInit();
     g_batchVerts.reserve(4096);
     g_fboDirty = true;
     LogPrintf("[GLIDE-GL] OpenGL 3.3 HD Glide renderer initialized (batched draw + exact combiner + RGBA8 mipmaps + AF + MSAA)\n");
@@ -590,7 +702,69 @@ static int ResolveColorCombineMode() {
     return 3;
 }
 
-static void BindGlideTargetAndState() {
+// The original engine submits in painter order. Keep opaque order intact and
+// retain the entire binding state of blended batches until the plant pass ends.
+enum class WorldPass { Outside, Opaque, Alpha };
+WorldPass g_pass = WorldPass::Outside;
+bool g_hooksReady = false;
+// True while the stock ground-decal list (roads, craters, scorch marks) is being drawn.
+bool g_inGroundDecal = false;
+
+struct GlideBatchState {
+    int mode = ResolveColorCombineMode();
+    uint32_t color = g_constColorARGB, tex = g_curTexAddr;
+    bool blend = g_blendEn, key = g_chromakeyEn, linear = g_gameTexLinear;
+    bool clampS = g_texClampS, clampT = g_texClampT;
+    bool groundDecal = g_inGroundDecal;
+    FoliageFrame atmosphere;
+    GlideBatchState() {
+        bool fogActive = g_fogEn && (g_cfg.fogMode != FOG_OFF);
+        float fogMult = lighting3d::fogDistanceScale();
+        float fr, fg, fb, fa;
+        UnpackARGB(g_fogColorARGB, fr, fg, fb, fa);
+        atmosphere = {0, g_fogNear * fogMult, fogActive ? g_fogFar * fogMult : 0,
+                      fr, fg, fb, g_gameGamma * g_cfg.gamma, g_palRGBA};
+    }
+};
+struct DelayedDraw { GLenum prim; int first, count; GlideBatchState state; };
+std::vector<DelayedDraw> g_delayed;
+std::vector<GLVert> g_delayedVerts;
+
+// Hit jolt for the current world pass (640x480 virtual px, +y = down). Applied as a viewport shift plus a
+// slight zoom about the world clip centre so the image moves as one piece and no edge gap opens; the
+// sight reticle and HUD are drawn outside the world pass and stay put, as they would in a real optic.
+struct WorldJolt { bool on = false; float dx = 0, dy = 0, scale = 1; };
+static WorldJolt g_worldJolt;
+
+static void SetGlideViewport(int x, int y, int w, int h) {
+    if (!g_worldJolt.on) { glViewport(x, y, w, h); return; }
+    int l = std::clamp(mem<int>(addr::g_ClipLeft), 0, 639);
+    int r = std::clamp(mem<int>(addr::g_ClipRight), l, 639) + 1;
+    int t = std::clamp(mem<int>(addr::g_ClipTop), 0, 479);
+    int b = std::clamp(mem<int>(addr::g_ClipBottom), t, 479) + 1;
+    float cx = x + (l + r) * .5f * w / 640.f;
+    float cy = y + h - (t + b) * .5f * h / 480.f;
+    float s = g_worldJolt.scale;
+    float nx = cx + (x - cx) * s + g_worldJolt.dx * w / 640.f;
+    float ny = cy + (y - cy) * s - g_worldJolt.dy * h / 480.f;
+    glViewport(int(std::lround(nx)), int(std::lround(ny)), int(std::lround(w * s)), int(std::lround(h * s)));
+}
+
+static void BeginWorldJolt() {
+    float jx = 0.f, jy = 0.f;
+    HitFeedbackGetViewShake(jx, jy);
+    g_worldJolt = WorldJolt{};
+    if (std::fabs(jx) < .05f && std::fabs(jy) < .05f) return;
+    int l = std::clamp(mem<int>(addr::g_ClipLeft), 0, 639);
+    int r = std::clamp(mem<int>(addr::g_ClipRight), l, 639) + 1;
+    int t = std::clamp(mem<int>(addr::g_ClipTop), 0, 479);
+    int b = std::clamp(mem<int>(addr::g_ClipBottom), t, 479) + 1;
+    float halfW = std::max(20.f, (r - l) * .5f), halfH = std::max(20.f, (b - t) * .5f);
+    float grow = std::max(std::fabs(jx) / halfW, std::fabs(jy) / halfH) * 1.15f;
+    g_worldJolt = WorldJolt{ true, jx, jy, 1.f + std::min(grow, .12f) };
+}
+
+static void BindGlideTargetAndState(const GlideBatchState& st) {
     EnsureMsaaFbo();
 
     int vx, vy, vw, vh;
@@ -600,16 +774,16 @@ static void BindGlideTargetAndState() {
         int bh = std::min(vh, g_msaaH);
         gl::BindFramebuffer(GL_FRAMEBUFFER, g_msaaFbo);
         glEnable(GL_MULTISAMPLE);
-        glViewport(0, 0, bw, bh);
+        SetGlideViewport(0, 0, bw, bh);
     } else {
         gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(vx, vy, vw, vh);
+        SetGlideViewport(vx, vy, vw, vh);
     }
 
-    glDisable(GL_DEPTH_TEST);
+    if (g_pass == WorldPass::Outside) glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
 
-    if (g_blendEn) {
+    if (st.blend) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     } else {
@@ -618,35 +792,26 @@ static void BindGlideTargetAndState() {
 
     gl::UseProgram(g_glideProg);
 
-    gl::Uniform1i(g_uMode, ResolveColorCombineMode());
-    gl::Uniform1i(g_uBlendEn, g_blendEn ? 1 : 0);
+    gl::Uniform1i(g_uMode, st.mode);
+    gl::Uniform1i(g_uBlendEn, st.blend ? 1 : 0);
 
     float cr, cg, cb, ca;
-    UnpackARGB(g_constColorARGB, cr, cg, cb, ca);
+    UnpackARGB(st.color, cr, cg, cb, ca);
     gl::Uniform4f(g_uConstColor, cr, cg, cb, 1.0f);
-    gl::Uniform1i(g_uChromakeyEn, g_chromakeyEn ? 1 : 0);
+    gl::Uniform1i(g_uChromakeyEn, st.key ? 1 : 0);
 
-    bool fogActive = g_fogEn && (g_cfg.fogMode != FOG_OFF);
-    float fogMult = 1.0f;
-    if (g_cfg.fogMode == FOG_EXT_4X) {
-        fogMult = 4.0f;
-    } else if (g_cfg.fogMode == FOG_EXT_2X) {
-        fogMult = 2.0f;
-    } else {
-        // Auto-scale default fog smoothly with Extended Draw Distance so distant hills/tanks are visible
-        static const float kAutoFogScale[4] = { 1.0f, 1.5f, 2.2f, 3.2f };
-        fogMult = kAutoFogScale[std::clamp(g_cfg.drawDistMode, 0, 3)];
-    }
-    float fr, fg, fb, fa;
-    UnpackARGB(g_fogColorARGB, fr, fg, fb, fa);
-    gl::Uniform1i(g_uFogEn, fogActive ? 1 : 0);
-    gl::Uniform3f(g_uFogColor, fr, fg, fb);
-    gl::Uniform1f(g_uFogNear, g_fogNear * fogMult);
-    gl::Uniform1f(g_uFogFar,  g_fogFar  * fogMult);
-    gl::Uniform1f(g_uGamma,   g_gameGamma * g_cfg.gamma);
+    auto& fog = st.atmosphere;
+    gl::Uniform1i(g_uFogEn, fog.fogFar > fog.fogNear);
+    gl::Uniform3f(g_uFogColor, fog.fogR, fog.fogG, fog.fogB);
+    gl::Uniform1f(g_uFogNear, fog.fogNear);
+    gl::Uniform1f(g_uFogFar, fog.fogFar);
+    gl::Uniform1f(g_uGamma, fog.gamma);
+    bool thermalSmoke = g_cfg.realisticThermal && lighting3d::scene.thermal && st.blend && !st.groundDecal;
+    gl::Uniform1i(g_uThermalSmokeBoost, thermalSmoke ? 1 : 0);
+    gl::Uniform1i(g_uGroundDecal, st.groundDecal ? 1 : 0);
 
     gl::ActiveTexture(GL_TEXTURE0);
-    auto it = g_texCache.find(g_curTexAddr);
+    auto it = g_texCache.find(st.tex);
     if (it != g_texCache.end() && it->second.glTex) {
         TexSlot& slot = it->second;
         glBindTexture(GL_TEXTURE_2D, slot.glTex);
@@ -667,12 +832,12 @@ static void BindGlideTargetAndState() {
                 break;
             case TEXFILT_GAME:
             default:
-                minF = g_gameTexLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST;
-                magF = g_gameTexLinear ? GL_LINEAR : GL_NEAREST;
+                minF = st.linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST;
+                magF = st.linear ? GL_LINEAR : GL_NEAREST;
                 break;
         }
-        GLint wrapS = g_texClampS ? GL_CLAMP_TO_EDGE : GL_REPEAT;
-        GLint wrapT = g_texClampT ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+        GLint wrapS = st.clampS ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+        GLint wrapT = st.clampT ? GL_CLAMP_TO_EDGE : GL_REPEAT;
         if (slot.cachedMinF != minF) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minF);
             slot.cachedMinF = minF;
@@ -724,15 +889,27 @@ static GLVert ConvertVertex(const GrVertex& v) {
     return out;
 }
 
-static void DrawVerts(GLenum prim, const GLVert* verts, int count) {
+static void DrawVerts(GLenum prim, const GLVert* verts, int count, const GlideBatchState& state = {}) {
     if (count <= 0) return;
-    BindGlideTargetAndState();
+    // Blended ground decals (roads, craters) and flat blended ground shadows (mode 0/5, e.g. 0x42354B)
+    // stay in the stock painter order (GL_ALWAYS) instead of the late alpha pass: depth-testing a
+    // coplanar road piece or tank shadow against LOD terrain made it z-fight and flicker in and out.
+    bool keepInPainterOrder = state.groundDecal || state.mode == 0 || state.mode == 5;
+    if (g_pass == WorldPass::Opaque && state.blend && !keepInPainterOrder) {
+        g_delayed.push_back({prim, int(g_delayedVerts.size()), count, state});
+        g_delayedVerts.insert(g_delayedVerts.end(), verts, verts + count);
+        return;
+    }
+    BindGlideTargetAndState(state);
+    bool maskDepth = (g_pass == WorldPass::Opaque && state.blend && !state.groundDecal);
+    if (maskDepth) glDepthMask(GL_FALSE);
     gl::BindVertexArray(g_glideVao);
     gl::BindBuffer(GL_ARRAY_BUFFER, g_glideVbo);
     // Orphan VBO with glBufferData(GL_STREAM_DRAW) to eliminate GPU pipeline stalls
     gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(GLVert)), verts, GL_STREAM_DRAW);
     glDrawArrays(prim, 0, count);
     gl::BindVertexArray(0);
+    if (maskDepth) glDepthMask(GL_TRUE);
     g_frameDrawCalls++;
     if (prim == GL_TRIANGLES) g_frameTris += count / 3;
 }
@@ -743,7 +920,132 @@ static void FlushTriBatch() {
     g_batchVerts.clear();
 }
 
+static uint32_t Expand565(uint16_t p) {
+    uint8_t r = static_cast<uint8_t>(((p >> 11) & 0x1F) * 255 / 31);
+    uint8_t g = static_cast<uint8_t>(((p >> 5)  & 0x3F) * 255 / 63);
+    uint8_t b = static_cast<uint8_t>(( p        & 0x1F) * 255 / 31);
+    return 0xFF000000u | (uint32_t(b) << 16) | (uint32_t(g) << 8) | uint32_t(r);
+}
+
+static void DrawLfbTexture(int width, int height) {
+    glDisable(GL_BLEND);
+    gl::UseProgram(g_lfbProg);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_lfbTex);
+    GLint lf = g_cfg.linearFilterLfb ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lf);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lf);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_lfbRGBA);
+    gl::Uniform1i(g_uLfbTex, 0);
+    VideoDrawFullscreenQuad();
+}
+
+// Realistic GPS: own eyepiece instead of the stock cockpit art. The stock LFB is split into the part
+// inside the stock eyepiece opening (reticle, cursor), drawn scaled up with the larger circle, and bright
+// text along the top (game messages), drawn as-is; the eyecup art, ammo list and turret dial are dropped.
+static void CompositeRealisticSight(bool lfbHasPixels) {
+    int vx, vy, vw, vh;
+    if (GlideIsHorPlusView()) VideoGet43Viewport(vx, vy, vw, vh);
+    else VideoGetViewport(true, vx, vy, vw, vh);
+    int winW = 0, winH = 0;
+    VideoGetWindowSize(winW, winH);
+    if (vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 || !g_sightProg) return;
+    const SightGeometry geo = RealisticSightGetGeometry();
+    const float sx = vw / 640.f, sy = vh / 480.f;
+    const float cx = vx + geo.cx * sx, cy = vy + vh - geo.cy * sy; // aim point, GL window px
+    SightEye eye = RealisticSightEye();
+
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, winW, winH);
+    const int blank = RealisticSightBlankState();
+    if (blank != 0) {
+        // Vehicle destroyed (blank==1) or thermal knocked out in thermal mode (blank==2): DrawGPS
+        // skipped DrawWorld and only filled the stock 428x426 LFB box. Clear the stale world FBO
+        // cleanly so the entire eyepiece blacks out (or shows dead TIS) with no world strip peeking out.
+        if (blank == 2) glClearColor(0.03f, 0.09f, 0.04f, 1.0f);
+        else            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl::UseProgram(g_sightProg);
+    gl::Uniform2f(g_uSightCenter, cx, cy);
+    gl::Uniform1f(g_uSightRadius, kSightRadius * sy);
+    gl::Uniform2f(g_uSightEye, eye.x * kSightRadius * sy, -eye.y * kSightRadius * sy);
+    gl::Uniform1f(g_uSightShade, eye.shade);
+    VideoDrawFullscreenQuad();
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (!lfbHasPixels) return;
+
+    // 1. Reticle & cursor: inside the stock opening, moved from the stock aim point to the new one and
+    //    scaled up with the eyepiece. In GPS (view 3) clip at y < 380 to drop stock range digits; in GAS
+    //    (view 4) keep the full circle so the lower ballistic drop stadia ladder is preserved.
+    const float r0 = kSightStockRadius - 7.f, r0sq = r0 * r0;
+    const int dx = static_cast<int>(std::lround(geo.cx - geo.stockCx));
+    const int dy = static_cast<int>(std::lround(geo.cy - geo.stockCy));
+    const bool isGas = (mem<int32_t>(addr::g_CurrentView) == 4);
+    const int reticleMaxY = isGas ? LFB_H : 380;
+    std::fill_n(g_lfbRGBA, LFB_W * LFB_H, 0u);
+    bool any = false;
+    if (blank == 0) {
+        for (int y = 0; y < reticleMaxY; ++y)
+            for (int x = 0; x < LFB_W; ++x) {
+                uint16_t p = g_lfb565[y * LFB_W + x];
+                if (p == g_lfbSentinel) continue;
+                float ox = x + .5f - geo.stockCx, oy = y + .5f - geo.stockCy;
+                int tx = x + dx, ty = y + dy;
+                if (ox * ox + oy * oy > r0sq || tx < 0 || tx >= LFB_W || ty < 0 || ty >= LFB_H) continue;
+                g_lfbRGBA[ty * LFB_W + tx] = Expand565(p);
+                any = true;
+            }
+        if (any) {
+            float s = kSightRadius / kSightStockRadius;
+            float vpX = cx - geo.cx * sx * s, vpY = cy - (480.f - geo.cy) * sy * s;
+            glViewport(int(std::lround(vpX)), int(std::lround(vpY)), int(std::lround(vw * s)), int(std::lround(vh * s)));
+            DrawLfbTexture(LFB_W, LFB_H);
+        }
+    }
+
+    // 2. Stock HUD outside the opening, unscaled: game messages (bright text, top rows) and the gold
+    //    turret/hull dial and ammo list in the bottom corners. The eyecup art (dull grey/brown) is dropped.
+    any = false;
+    for (int y = 0; y < LFB_H; ++y)
+        for (int x = 0; x < LFB_W; ++x) {
+            int i = y * LFB_W + x;
+            uint16_t p = g_lfb565[i];
+            bool keep = false;
+            if (p != g_lfbSentinel) {
+                float ox = x + .5f - geo.stockCx, oy = y + .5f - geo.stockCy;
+                bool outside = ox * ox + oy * oy > r0sq;
+                if (outside || y >= reticleMaxY) {
+                    uint32_t c = Expand565(p);
+                    int r = int(c & 0xFF), g = int((c >> 8) & 0xFF), b = int((c >> 16) & 0xFF);
+                    int lum = (r * 3 + g * 6 + b) / 10;
+                    // Turret/hull dial and ammo list live in the bottom corners (y >= 330) outside the stock circle;
+                    // keeping 'outside && y >= 330' drops both bottom-center stock range digits and top-left eyecup speckles.
+                    bool gold = outside && y >= 330 && r > 90 && g > 60 && r - b > 50;
+                    bool text = y < 32 && lum > 150;
+                    keep = gold || text;
+                }
+            }
+            g_lfbRGBA[i] = keep ? Expand565(p) : 0u;
+            any |= keep;
+        }
+    if (any) {
+        glViewport(vx, vy, vw, vh);
+        DrawLfbTexture(LFB_W, LFB_H);
+    }
+    glViewport(vx, vy, vw, vh);
+}
+
 static void CompositeLfbOverlay() {
+    RealisticSightOnFrame(g_lastPlayerShotTick);
+    if (RealisticSightActive()) {
+        CompositeRealisticSight(g_lfbWrittenThisFrame && CheckLfbHasPixels(false));
+        return;
+    }
     if (!g_lfbWrittenThisFrame || !CheckLfbHasPixels(false)) return;
 
     for (int i = 0; i < LFB_W * LFB_H; ++i) {
@@ -751,10 +1053,7 @@ static void CompositeLfbOverlay() {
         if (p == g_lfbSentinel) {
             g_lfbRGBA[i] = 0x00000000u;
         } else {
-            uint8_t r = static_cast<uint8_t>(((p >> 11) & 0x1F) * 255 / 31);
-            uint8_t g = static_cast<uint8_t>(((p >> 5)  & 0x3F) * 255 / 63);
-            uint8_t b = static_cast<uint8_t>(( p        & 0x1F) * 255 / 31);
-            g_lfbRGBA[i] = 0xFF000000u | (uint32_t(b) << 16) | (uint32_t(g) << 8) | uint32_t(r);
+            g_lfbRGBA[i] = Expand565(p);
         }
     }
 
@@ -766,16 +1065,7 @@ static void CompositeLfbOverlay() {
         VideoGetViewport(true, vx, vy, vw, vh);
     }
     glViewport(vx, vy, vw, vh);
-    glDisable(GL_BLEND);
-    gl::UseProgram(g_lfbProg);
-    gl::ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g_lfbTex);
-    GLint lf = g_cfg.linearFilterLfb ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lf);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lf);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, LFB_W, LFB_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_lfbRGBA);
-    gl::Uniform1i(g_uLfbTex, 0);
-    VideoDrawFullscreenQuad();
+    DrawLfbTexture(LFB_W, LFB_H);
 }
 
 // ==================== 32 Native Glide 2.43 Functions (__stdcall) ====================
@@ -806,10 +1096,14 @@ FxBool __stdcall gl_grSstWinOpen(uint32_t, int32_t res, int32_t, int32_t, int32_
     g_glideOpen = true;
     g_stats.inGlide3D = true;
     g_fboDirty = true;
+    g_lastPlayerShotTick = -1000000;
     EnsureMsaaFbo();
     ClearLfbOverlay();
     DiagnosticsOnMissionStart();
     RadioOnMissionStart();
+    CombatAIOnMissionStart();
+    HitFeedbackOnMissionStart();
+    SpatialAudioOnMissionStart();
     LogPrintf("[GLIDE-GL] grSstWinOpen(res=%d) -> HD %dx%d @ %dx MSAA, %dx AF active!\n",
               res, g_stats.renderW, g_stats.renderH, g_stats.activeMsaa, g_cfg.anisotropy);
     return 1;
@@ -819,8 +1113,10 @@ void __stdcall gl_grSstWinClose() {
     FlushTriBatch();
     DiagnosticsOnMissionEnd();
     RadioOnMissionEnd();
+    SpatialAudioOnMissionEnd();
     LogPrintf("[GLIDE-GL] grSstWinClose()\n");
     g_glideOpen = false;
+    g_stats.foliageVisible = 0;
     g_stats.inGlide3D = false;
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -865,10 +1161,30 @@ void __stdcall gl_grBufferClear(GrColor color, FxU8, FxU16) {
     ClearLfbOverlay();
 }
 
+static void PresentGlideFrame();
+static bool g_pausedSwapSeen = false; // a swap happened with the pause flag up: the game is in its pause loop
+
 void __stdcall gl_grBufferSwap(int) {
     FlushTriBatch();
     DiagnosticsSampleFrame();
     RadioOnFrame();
+    HitFeedbackOnFrame();
+    SpatialAudioUpdateListener();
+    PresentGlideFrame();
+    g_pausedSwapSeen = mem<uint32_t>(addr::g_GamePaused) != 0;
+    // While paused the last frame (with its HUD and the PAUSED text) is repainted from the pump, so keep
+    // the LFB; the next grBufferClear clears it anyway.
+    if (!g_pausedSwapSeen) ClearLfbOverlay();
+}
+
+// The game sits in a message-pump loop while paused and never swaps again; repaint the last frame so the
+// overlay (radio subtitles, F12 menu) stays up and responsive.
+void RepaintPausedImpl() {
+    if (!g_glideOpen || !g_pausedSwapSeen || mem<uint32_t>(addr::g_GamePaused) == 0) return;
+    PresentGlideFrame();
+}
+
+static void PresentGlideFrame() {
     int vx, vy, vw, vh;
     VideoGetViewport(true, vx, vy, vw, vh);
     g_stats.renderW       = vw;
@@ -929,7 +1245,6 @@ void __stdcall gl_grBufferSwap(int) {
     g_frameTris       = 0;
 
     VideoPresentSwap();
-    ClearLfbOverlay();
 }
 
 void __stdcall gl_grColorCombine(int32_t func, int32_t factor, int32_t local,
@@ -1250,6 +1565,53 @@ struct M1Vertex3D {
 };
 static_assert(offsetof(M1Vertex3D, flags) == 0x1E, "M1Vertex3D flags offset mismatch");
 
+// Glide computes 1/W as 32 / cameraZ (0x42419C), then clamps it for
+// the original 16-bit W buffer. At 32 W/m this collapses everything past
+// 2048 m onto a single plane. Extend both the comparison and its fallback
+// together for the GL depth buffer. Only the Glide submitter uses this float.
+static void ExtendGlideDepth() {
+    constexpr uint32_t compare = 0x4681DC, fallback = 0x4241B7;
+    constexpr uint8_t code[] = {
+        0xD8,0x15,0xDC,0x81,0x46,0x00, 0xD9,0x5C,0x24,0x1C, 0xDF,0xE0,
+        0xF6,0xC4,0x01, 0x74,0x08, 0xC7,0x44,0x24,0x1C
+    };
+    constexpr float oldMin = 1.f / 65535.f, newMin = 1.f / 524287.f;
+    if (std::memcmp(&mem<uint8_t>(0x4241A2), code, sizeof(code)) ||
+        std::memcmp(&mem<uint8_t>(compare), &oldMin, sizeof(float)) ||
+        std::memcmp(&mem<uint8_t>(fallback), &oldMin, sizeof(float))) {
+        LogPrintf("[GLIDE-GL] Unrecognized depth clamp, retaining stock W range\n");
+        return;
+    }
+    if (WriteBytes(compare, &newMin, sizeof(float)) && !WriteBytes(fallback, &newMin, sizeof(float)))
+        WriteBytes(compare, &oldMin, sizeof(float));
+}
+
+// With TIS optics on, the game always loads the white-hot thermal palette and the TIS
+// pass inverts only the final display for black-hot. BHOT is then an exact mirror of
+// WHOT (stock BHOT palette made cold ground glare once bloom was applied). W still
+// flips g_ThermalPolarity; only the two palette-selection reads are redirected.
+static void ApplyThermalPolarityRouting() {
+    static int applied = -1;
+    int want = g_cfg.realisticThermal ? 1 : 0;
+    if (want == applied) return;
+    static const uint8_t kStockRead[5] = {0xA1, 0x84, 0x9C, 0x48, 0x00}; // mov eax,[0x489C84]
+    static const uint8_t kForceWhot[5] = {0x31, 0xC0, 0x90, 0x90, 0x90}; // xor eax,eax (WHOT palette)
+    const uint8_t* bytes = want ? kForceWhot : kStockRead;
+    const uint32_t sites[2] = {addr::ThermalPalettePolarityRead1, addr::ThermalPalettePolarityRead2};
+    for (uint32_t site : sites) {
+        const uint8_t* cur = &mem<uint8_t>(site);
+        if (std::memcmp(cur, kStockRead, 5) != 0 && std::memcmp(cur, kForceWhot, 5) != 0) {
+            LogPrintf("[GLIDE-GL] Thermal polarity routing SKIP: unexpected bytes at 0x%08X\n", site);
+            applied = want;
+            return;
+        }
+    }
+    for (uint32_t site : sites) WriteBytes(site, bytes, 5);
+    applied = want;
+    LogPrintf("[GLIDE-GL] Thermal polarity routing: %s\n",
+              want ? "WHOT palette + TIS display inversion for BHOT" : "stock palettes");
+}
+
 static void ApplyDrawDistanceAndLod() {
     int mode = std::clamp(g_cfg.drawDistMode, 0, 3);
     // 0x4447D6: mov eax, imm32 (added to 0x177000 for total terrain + vehicle render box half-extent)
@@ -1285,6 +1647,383 @@ static int32_t ComputeHorPlusFocalX() {
         return 512;
     }
     return std::clamp(static_cast<int32_t>(std::lround(512.0 * (kBaseAspect / winAspect))), 180, 512);
+}
+
+static void __cdecl HookTreeWall(void* surface, void* a, void* b, int side, int arg5, int arg6) {
+    if (g_pass == WorldPass::Outside)
+        reinterpret_cast<decltype(&HookTreeWall)>(addr::DrawTreeWall)(surface, a, b, side, arg5, arg6);
+}
+
+static void EnsurePostFbo(int needW, int needH) {
+    int winW = 0, winH = 0;
+    VideoGetWindowSize(winW, winH);
+    int targetW = std::max({640, winW, needW});
+    int targetH = std::max({480, winH, needH});
+    if (g_postFbo && g_postTex && g_postW >= targetW && g_postH >= targetH) return;
+
+    if (g_postFbo) { gl::DeleteFramebuffers(1, &g_postFbo); g_postFbo = 0; }
+    if (g_postTex) { glDeleteTextures(1, &g_postTex); g_postTex = 0; }
+
+    glGenTextures(1, &g_postTex);
+    glBindTexture(GL_TEXTURE_2D, g_postTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, targetW, targetH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    gl::GenFramebuffers(1, &g_postFbo);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, g_postFbo);
+    gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_postTex, 0);
+    if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        g_postW = targetW;
+        g_postH = targetH;
+    } else {
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::DeleteFramebuffers(1, &g_postFbo); g_postFbo = 0;
+        glDeleteTextures(1, &g_postTex); g_postTex = 0;
+        g_postW = g_postH = 0;
+    }
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+static void ApplyThermalTisPost() {
+    if (!g_cfg.realisticThermal || !lighting3d::scene.thermal || !g_tisProg) return;
+
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    VideoGetViewport(true, vx, vy, vw, vh);
+    bool useMsaa = (g_msaaFbo && g_msaaCur >= 2);
+    int baseX = useMsaa ? 0 : vx;
+    int baseY = useMsaa ? 0 : vy;
+    int baseW = useMsaa ? std::min(vw, g_msaaW) : vw;
+    int baseH = useMsaa ? std::min(vh, g_msaaH) : vh;
+    if (baseW <= 0 || baseH <= 0) return;
+
+    int l = std::clamp(mem<int>(addr::g_ClipLeft), 0, 639);
+    int r = std::clamp(mem<int>(addr::g_ClipRight), l, 639) + 1;
+    int t = std::clamp(mem<int>(addr::g_ClipTop), 0, 479);
+    int b = std::clamp(mem<int>(addr::g_ClipBottom), t, 479) + 1;
+
+    int sx = baseX + l * baseW / 640;
+    int sy = baseY + baseH - b * baseH / 480;
+    int sw = r * baseW / 640 - l * baseW / 640;
+    int sh = b * baseH / 480 - t * baseH / 480;
+    if (sw <= 4 || sh <= 4) return;
+
+    EnsurePostFbo(sw, sh);
+    if (!g_postFbo || !g_postTex || g_postW <= 0 || g_postH <= 0) return;
+
+    GLuint srcFbo = useMsaa ? g_msaaFbo : 0;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+
+    // Resolve active thermal viewport region into single-sample RGBA8 texture
+    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
+    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, g_postFbo);
+    gl::BlitFramebuffer(sx, sy, sx + sw, sy + sh,
+                        0, 0, sw, sh,
+                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+    // Draw M1IP/M1A2 TIS post-process pass back into the exact thermal viewport rect
+    gl::BindFramebuffer(GL_FRAMEBUFFER, srcFbo);
+    glViewport(sx, sy, sw, sh);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(sx, sy, sw, sh);
+    gl::UseProgram(g_tisProg);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_postTex);
+    gl::Uniform1i(g_uTisSceneTex, 0);
+    gl::Uniform2f(g_uTisUvMin, 0.0f, 0.0f);
+    gl::Uniform2f(g_uTisUvSize, float(sw) / float(g_postW), float(sh) / float(g_postH));
+    gl::Uniform2f(g_uTisTexelSize, 1.0f / float(g_postW), 1.0f / float(g_postH));
+    gl::Uniform2f(g_uTisViewPx, float(sw), float(sh));
+    gl::Uniform1f(g_uTisTimeSec, static_cast<float>(mem<int32_t>(addr::g_GameTicks)) * 0.01f);
+
+    float shotAgeSec = -1.0f;
+    int32_t view = mem<int32_t>(addr::g_CurrentView);
+    if (view <= 6) { // 1st-person tank turret/cockpit optics only (skip Chase/External views 7..8)
+        int32_t dt = mem<int32_t>(addr::g_GameTicks) - g_lastPlayerShotTick;
+        if (dt >= 0 && dt < 340) {
+            shotAgeSec = static_cast<float>(dt) * 0.01f;
+        }
+    }
+    gl::Uniform1f(g_uTisShotAgeSec, shotAgeSec);
+
+    bool fullOptic = (sw >= (baseW * 3) / 4 && sh >= (baseH * 3) / 4);
+    gl::Uniform1f(g_uTisOcular, RealisticSightActive() ? 0.0f : (fullOptic ? 1.0f : 0.28f)); // realistic eyepiece draws its own
+    gl::Uniform1i(g_uTisBlackHot, mem<int32_t>(addr::g_ThermalPolarity) != 0 ? 1 : 0);
+
+    // Wide FOV shows ~400 detector rows; the 10x narrow FOV magnifies the same detector (~200 rows).
+    // Sight magnification lives in the player's tank data (+0x100 == 1 -> 10x, as the gunnery hook reads).
+    float detectorRows = 400.0f;
+    if (g_tisRowsOverride > 0.0f) {
+        detectorRows = g_tisRowsOverride;
+    } else if (view <= 6) {
+        int32_t playerId = mem<int32_t>(addr::g_PlayerVehicleId);
+        if (playerId != 0) {
+            using FindObjFn = uint8_t*(__cdecl*)(int32_t);
+            const uint8_t* pv = reinterpret_cast<FindObjFn>(addr::FindObjectById)(playerId);
+            const uint8_t* td = pv ? *reinterpret_cast<const uint8_t* const*>(pv + 0x288) : nullptr;
+            uintptr_t tdv = reinterpret_cast<uintptr_t>(td);
+            if (tdv >= 0x10000u && tdv < 0x80000000u && *reinterpret_cast<const int32_t*>(td + 0x100) == 1)
+                detectorRows = 200.0f;
+        }
+    }
+    gl::Uniform1f(g_uTisRows, detectorRows);
+
+    VideoDrawFullscreenQuad();
+
+    glDisable(GL_SCISSOR_TEST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glViewport(baseX, baseY, baseW, baseH);
+}
+
+static int32_t __cdecl Hook_FireWeaponMuzzleSmoke(void* shooterVeh, int32_t x, int32_t y, int32_t z, int32_t effectKind) {
+    using SpawnSmokeFn = int32_t(__cdecl*)(void*, int32_t, int32_t, int32_t, int32_t);
+    int32_t ok = reinterpret_cast<SpawnSmokeFn>(addr::SpawnSmokeEffect)(shooterVeh, x, y, z, effectKind);
+    if (g_cfg.realisticThermal && effectKind == 2) {
+        // effectKind == 2 is main tank cannon muzzle blast (muzz00.pcx 8x8m)
+        if (shooterVeh && *reinterpret_cast<const int32_t*>(shooterVeh) == mem<int32_t>(addr::g_PlayerVehicleId)) {
+            GlideNotifyPlayerMainGunFired();
+        }
+        // Spawn a lingering billowing-then-fading 3D smoke cloud (kind=1 -> scrn03.pcx -> scrn08.pcx)
+        // right at the gun muzzle so shot smoke hangs for ~2.6-3.0s and obscures thermal sightlines.
+        // Protected against pool exhaustion by Hook_SpawnObject's shell reserve.
+        int32_t sy = std::max(0, y - 256);
+        int32_t nowTick = mem<int32_t>(addr::g_GameTicks);
+        if (reinterpret_cast<SpawnSmokeFn>(addr::SpawnSmokeEffect)(nullptr, x, sy, z, 1)) {
+            const uint32_t* slots = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(addr::g_ObjectSlots));
+            for (int i = 0; i < 512; ++i) {
+                if (!slots[i]) continue;
+                uint8_t* o = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(slots[i]));
+                if (*reinterpret_cast<const int32_t*>(o + 0x38) == 2 &&
+                    *reinterpret_cast<const int32_t*>(o + 0x74) == 1 &&
+                    *reinterpret_cast<const int32_t*>(o + 0x40) == x &&
+                    *reinterpret_cast<const int32_t*>(o + 0x48) == z &&
+                    *reinterpret_cast<const int32_t*>(o + 0x138) == nowTick) {
+                    *reinterpret_cast<int32_t*>(o + 0x140) = 180; // 1.8s billowing + ~0.9s scrn08 fade
+                    break;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static void SetWorldClip(int& x, int& y, int& w, int& h) {
+    VideoGetViewport(true, x, y, w, h);
+    if (g_msaaFbo) {
+        x = y = 0;
+        w = std::min(w, g_msaaW);
+        h = std::min(h, g_msaaH);
+    }
+    int l = std::clamp(mem<int>(addr::g_ClipLeft), 0, 639);
+    int r = std::clamp(mem<int>(addr::g_ClipRight), l, 639) + 1;
+    int t = std::clamp(mem<int>(addr::g_ClipTop), 0, 479);
+    int b = std::clamp(mem<int>(addr::g_ClipBottom), t, 479) + 1;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(x + l*w/640, y + h - b*h/480, r*w/640 - l*w/640, b*h/480 - t*h/480);
+}
+
+// The game already projects the centre using the same transform as the stars.
+// Its final indexed blit normally goes to the centred 4:3 cockpit overlay.
+static int __cdecl HookMoon(SurfaceObj* dst, int x, int y, int w, int h, SurfaceObj* src, int sx, int sy, int key) {
+    if (!g_glideOpen || !g_lfbProg || !dst || dst->kind != 4 || !src || !src->pixels ||
+        (src->bytesPerPx != 1 && src->bytesPerPx != 8) || sx || sy || w <= 0 || h <= 0 ||
+        w > LFB_W || h > LFB_H || unsigned(w) > src->pitch || unsigned(h) > src->height)
+        return reinterpret_cast<decltype(&HookMoon)>(0x4503B0)(dst, x, y, w, h, src, sx, sy, key);
+
+    FlushTriBatch();
+    BindGlideTargetAndState(GlideBatchState());
+    int vx, vy, vw, vh;
+    SetWorldClip(vx, vy, vw, vh);
+    int width = std::max(1, int(std::lround(w * (vw / 640.f) * (ComputeHorPlusFocalX() / 512.f))));
+    int height = std::max(1, int(std::lround(h * (vh / 480.f))));
+    int cx = vx + int(std::lround((x + w / 2) * (vw / 640.f)));
+    int cy = vy + vh - int(std::lround((y + h / 2) * (vh / 480.f)));
+    glViewport(cx - width / 2, cy - height / 2, width, height);
+    for (int row = 0; row < h; ++row)
+        for (int col = 0; col < w; ++col) {
+            int index = src->pixels[row * src->pitch + col];
+            g_lfbRGBA[row * w + col] = index == key ? 0 : Expand565(mem<uint16_t>(addr::g_GlideLut565 + 2 * index));
+        }
+    DrawLfbTexture(w, h);
+    glViewport(vx, vy, vw, vh);
+    glDisable(GL_SCISSOR_TEST);
+    return 1;
+}
+
+static void __cdecl HookScenery(void* surface, const int* node) {
+    if (g_pass != WorldPass::Outside && GlideReplacesForests() && (node[1] == 1 || node[1] == 2)) return;
+    reinterpret_cast<decltype(&HookScenery)>(0x443100)(surface, node);
+}
+
+static int __cdecl HookCanopyHeight(int x, int z) {
+    if (GlideReplacesForests()) return 0;
+    return reinterpret_cast<decltype(&HookCanopyHeight)>(0x43F300)(x, z);
+}
+
+// Invert the stock view transform, including zoom and off-centre viewports.
+// Perspective interpolation recovers the surface position per pixel, even
+// on the original large terrain triangles.
+static void BeginWorldLighting(float focalX) {
+    auto& s = lighting3d::scene;
+    float rays[9];
+    for (int i = 0; i < 3; ++i) {
+        auto row = s.camera + 3*i;
+        rays[i] = row[0] * (320.f / focalX) / s.zoom;
+        rays[3+i] = row[1] * (-240.f / 512.f) / s.zoom;
+        rays[6+i] = (row[0]*(320.f-s.cx)/focalX + row[1]*(240.f-s.cy)/512.f) / s.zoom + row[2]*s.zoom;
+    }
+    gl::UseProgram(g_glideProg);
+    gl::UniformMatrix3fv(g_uRayMatrix, 1, GL_FALSE, rays);
+    gl::Uniform1i(g_uWorldLighting,
+                  s.daylight || s.count || s.occlusion || s.sky.haze > 0 || s.sky.direct != 1 ||
+                  (g_cfg.terrainDetail && !s.thermal));
+    worldLighting.bind();
+}
+
+static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
+    g_stats.foliageVisible = 0;
+    g_stats.infraVisible = 0;
+    bool plants = GlideReplacesForests();
+    bool infra  = WorldInfraReady();
+    bool useDepth = plants || infra;
+    if (!g_glideOpen || !g_glideProg) {
+        draw(surface);
+        return;
+    }
+    FlushTriBatch(); // sky
+    float focalX = float(ComputeHorPlusFocalX());
+    lighting3d::scene.collect(focalX);
+    BeginWorldJolt();
+    FoliagePrepare(plants, g_frameDrawCalls, g_frameTris);
+    BindGlideTargetAndState(GlideBatchState());
+    BeginWorldLighting(focalX);
+    bool joltScissor = g_worldJolt.on && !useDepth; // keep the shifted image inside the world window
+    if (joltScissor) {
+        int x, y, w, h;
+        SetWorldClip(x, y, w, h);
+    }
+    if (useDepth) {
+        int x, y, w, h;
+        SetWorldClip(x, y, w, h);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glClearDepth(1.0);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDepthFunc(GL_ALWAYS);
+        g_pass = WorldPass::Opaque;
+    }
+    draw(surface);
+    FlushTriBatch();
+
+    gl::UseProgram(g_glideProg);
+    gl::Uniform1i(g_uWorldLighting, 0); // leave sprite effects, sky and HUD unlit
+    if (useDepth) {
+        glDepthFunc(GL_LESS);
+        auto frame = GlideBatchState().atmosphere;
+        frame.focalX = focalX;
+        if (plants) FoliageDraw(frame, g_frameDrawCalls, g_frameTris);
+        if (infra)  WorldInfraDraw(frame, g_frameDrawCalls, g_frameTris);
+    }
+    if (lighting3d::scene.shadow || lighting3d::scene.occlusion) {
+        gl::ActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl::ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    if (!useDepth) {
+        g_worldJolt.on = false;
+        if (joltScissor) glDisable(GL_SCISSOR_TEST);
+        ApplyThermalTisPost();
+        return;
+    }
+
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    g_pass = WorldPass::Alpha;
+    for (const auto& cmd : g_delayed)
+        DrawVerts(cmd.prim, g_delayedVerts.data() + cmd.first, cmd.count, cmd.state);
+    g_delayed.clear();
+    g_delayedVerts.clear();
+    g_pass = WorldPass::Outside;
+    g_worldJolt.on = false;
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    ApplyThermalTisPost();
+}
+
+// Realistic GPS full-frame surface widen state: widened before DrawSky (0x435C00) so sky, horizon,
+// sun/moon, terrain, 3D foliage, objects and thermals all render into the full 640x480 frame, then
+// restored right after DrawWorld (0x435C19) so the stock 2D reticle & HUD still draw at their stock coords.
+struct GpsWidenState {
+    bool     active = false;
+    uint8_t* surf = nullptr;
+    int32_t  savedRect[4] = {};
+    uint32_t savedVp[12] = {};
+};
+static GpsWidenState g_gpsWiden;
+
+static void BeginGpsFullFrame(void* surface) {
+    uint8_t* surf = static_cast<uint8_t*>(surface);
+    if (g_gpsWiden.active || !RealisticSightActive() || !surf) return;
+    using SetViewportFn = void(__cdecl*)(void*);
+    std::memcpy(g_gpsWiden.savedRect, surf + 0x14, sizeof g_gpsWiden.savedRect);
+    std::memcpy(g_gpsWiden.savedVp, &mem<uint32_t>(0x4F7EE0), sizeof g_gpsWiden.savedVp);
+    SightGeometry g;
+    g.stockCx = static_cast<float>(mem<int>(addr::g_CenterX));
+    g.stockCy = static_cast<float>(mem<int>(addr::g_CenterY));
+    int32_t fullW = std::min(640, *reinterpret_cast<int32_t*>(surf + 0x08));
+    int32_t fullH = std::min(480, *reinterpret_cast<int32_t*>(surf + 0x0C));
+    bool widened = false;
+    if (fullW >= 600 && fullH >= 440) {
+        int32_t rect[4] = { 0, 0, fullW, fullH };
+        std::memcpy(surf + 0x14, rect, sizeof rect);
+        reinterpret_cast<SetViewportFn>(0x459617)(surface);
+        g.cx = static_cast<float>(mem<int>(addr::g_CenterX));
+        g.cy = static_cast<float>(mem<int>(addr::g_CenterY));
+        g_gpsWiden.active = true;
+        g_gpsWiden.surf = surf;
+        widened = true;
+    } else {
+        g.cx = g.stockCx;
+        g.cy = g.stockCy;
+    }
+    RealisticSightSetGeometry(g);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LogPrintf("[SIGHT] GPS surface %d,%d %dx%d (buffer %dx%d) -> %s; aim point %.0f,%.0f -> %.0f,%.0f\n",
+                  g_gpsWiden.savedRect[0], g_gpsWiden.savedRect[1], g_gpsWiden.savedRect[2], g_gpsWiden.savedRect[3],
+                  fullW, fullH, widened ? "full frame" : "kept", g.stockCx, g.stockCy, g.cx, g.cy);
+    }
+}
+
+static void EndGpsFullFrame() {
+    if (!g_gpsWiden.active) return;
+    if (g_gpsWiden.surf) std::memcpy(g_gpsWiden.surf + 0x14, g_gpsWiden.savedRect, sizeof g_gpsWiden.savedRect);
+    std::memcpy(&mem<uint32_t>(0x4F7EE0), g_gpsWiden.savedVp, sizeof g_gpsWiden.savedVp);
+    g_gpsWiden.active = false;
+    g_gpsWiden.surf = nullptr;
+}
+
+static void __cdecl HookGpsDrawSky(void* surface, int32_t a1, int32_t a2, int32_t a3, int32_t a4) {
+    BeginGpsFullFrame(surface);
+    using DrawSkyFn = void(__cdecl*)(void*, int32_t, int32_t, int32_t, int32_t);
+    reinterpret_cast<DrawSkyFn>(0x446EC0)(surface, a1, a2, a3, a4);
+}
+
+static void __cdecl HookDrawWorld(void* surface) {
+    // Fallback widen if DrawWorld is entered without HookGpsDrawSky (e.g. unit test).
+    if (!g_gpsWiden.active) BeginGpsFullFrame(surface);
+    DrawWorldPass(surface, reinterpret_cast<decltype(&HookDrawWorld)>(addr::DrawWorld));
+    EndGpsFullFrame();
 }
 
 // Replaces 0x44DF1D..0x44DF96 (the bounding-sphere frustum cull tail of 0x44DEC0).
@@ -1425,7 +2164,64 @@ __attribute__((naked)) static void Thunk_Project3DVertex() {
     );
 }
 
+// Replaces integer 640x480 screen-coordinate truncation (`fild` at 0x42413C / 0x424151) inside
+// Glide 3D polygon submission (0x424123..0x42415C) with true IEEE-754 sub-pixel float projection
+// from camera-space (x, y, z). Eliminates narrow 14m road ribbons vanishing/blinking to 0px and
+// 3px 1440p staircase jitter on distant roads, tanks, gun barrels, and terrain!
+extern "C" void __cdecl Impl_ProjectGlideXY(const M1Vertex3D* v, float* outXY) {
+    double intX = static_cast<double>(v->screenX + mem<int32_t>(addr::g_ViewX));
+    double intY = static_cast<double>(v->screenY + mem<int32_t>(addr::g_ViewY));
+    if (v->z > 0 && (v->flags & 0x1000u)) {
+        double invZ   = 1.0 / static_cast<double>(v->z);
+        double focalX = static_cast<double>(ComputeHorPlusFocalX());
+        double fx     = static_cast<double>(v->x) * focalX * invZ + static_cast<double>(mem<int32_t>(addr::g_CenterX));
+        double fy     = static_cast<double>(v->y) * 512.0  * invZ + static_cast<double>(mem<int32_t>(addr::g_CenterY));
+        // Only apply float sub-pixel coordinates when they agree with the projected integer screen coords
+        // (protects any non-3D/pre-projected vertex whose camera-space x/y/z wasn't populated).
+        if (std::isfinite(fx) && std::isfinite(fy) &&
+            std::fabs(fx - intX) <= 1.5 && std::fabs(fy - intY) <= 1.5) {
+            outXY[0] = static_cast<float>(fx);
+            outXY[1] = static_cast<float>(fy);
+            return;
+        }
+    }
+    outXY[0] = static_cast<float>(intX);
+    outXY[1] = static_cast<float>(intY);
+}
+
+// Called from 0x424123 inside 0x423EC0's Glide vertex conversion loop:
+//   ebx = M1Vertex3D*, esi - 0x24 = &GrVertex.x (followed immediately by GrVertex.y at esi - 0x20).
+__attribute__((naked)) static void Thunk_ProjectGlideXY() {
+    asm volatile(
+        "leal -0x24(%%esi), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "pushl %%ebx\n\t"
+        "call _Impl_ProjectGlideXY\n\t"
+        "addl $8, %%esp\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 } // namespace
+
+bool GlideReplacesForests() {
+    return g_hooksReady && g_glideOpen && FoliageReady();
+}
+
+void GlideBeginGroundDecals() {
+    FlushTriBatch();
+    g_inGroundDecal = true;
+}
+
+void GlideEndGroundDecals() {
+    FlushTriBatch();
+    g_inGroundDecal = false;
+}
+
+bool GlideSkipForestDecal(int type) {
+    return g_pass != WorldPass::Outside && GlideReplacesForests() && (type == 6 || type == 10);
+}
 
 bool GlideIsHorPlusView() {
     if (!g_stats.inGlide3D) return false;
@@ -1460,12 +2256,33 @@ const char* GlideGetViewName(int viewId) {
     }
 }
 
+void GlideRepaintPaused() { RepaintPausedImpl(); }
+
 void GlideApplySettings() {
     g_fboDirty = true;
     ApplyDrawDistanceAndLod();
+    ApplyThermalPolarityRouting();
+}
+
+void GlideNotifyPlayerMainGunFired() {
+    g_lastPlayerShotTick = mem<int32_t>(addr::g_GameTicks);
 }
 
 void GlideGLInstallHooks() {
+    int views = 0, walls = 0;
+    for (uint32_t site : {0x43539F, 0x435C19, 0x4367DF, 0x436F5A, 0x4373EA, 0x437937})
+        views += InstallCallVerified(site, addr::DrawWorld, reinterpret_cast<void*>(&HookDrawWorld));
+    InstallCallVerified(0x435C00, 0x446EC0, reinterpret_cast<void*>(&HookGpsDrawSky));
+    for (uint32_t site : {0x443E6E, 0x443F79, 0x443FA5, 0x4440A7, 0x4440DF, 0x4441EA, 0x444216, 0x444314})
+        walls += InstallCallVerified(site, addr::DrawTreeWall, reinterpret_cast<void*>(&HookTreeWall));
+    walls += InstallCallVerified(0x443B35, 0x443100, reinterpret_cast<void*>(&HookScenery));
+    g_hooksReady = views == 6 && walls == 9;
+    InstallCallVerified(0x43F70A, 0x43F300, reinterpret_cast<void*>(&HookCanopyHeight));
+    InstallCallVerified(0x439809, 0x4503B0, reinterpret_cast<void*>(&HookMoon));
+    bool muzzleHookOk = InstallCallVerified(addr::CallFireWeaponMuzzle, addr::SpawnSmokeEffect,
+                                            reinterpret_cast<void*>(&Hook_FireWeaponMuzzleSmoke));
+    LogPrintf("[FOLIAGE] World hooks %d/6, wall hooks %d/9, muzzleSmoke=%s, %s\n",
+              views, walls, muzzleHookOk ? "OK" : "SKIP", g_hooksReady ? "OK" : "stock fallback");
     InstallJump(addr::LoadGlide2x,           reinterpret_cast<void*>(&Hook_LoadGlide2x));
     InstallCall(addr::D3DInitCallSite,       reinterpret_cast<void*>(&Hook_D3DInitRedirect));
     InstallJump(addr::ClassifyFrustumVertex, reinterpret_cast<void*>(&Thunk_ClassifyFrustumVertex));
@@ -1479,20 +2296,52 @@ void GlideGLInstallHooks() {
         0x89, 0xDD, 0xE9, 0xD2, 0x04, 0x00, 0x00, 0x90
     };
     WriteBytes(addr::PatchGlidePolySideClip, kSkipSideClipPatch, sizeof(kSkipSideClipPatch));
+    // Replace integer 640x480 vertex truncation at 0x424123..0x42415C (58 bytes) with true sub-pixel float XY!
+    // Verify expected prologue `8B 0D FC 7E 4F 00` (`mov ecx, [g_ViewX]`) before patching.
+    bool subpixelOk = false;
+    static const uint8_t kExpectedSubpixel[6] = { 0x8B, 0x0D, 0xFC, 0x7E, 0x4F, 0x00 };
+    if (std::memcmp(reinterpret_cast<const void*>(addr::PatchGlideSubpixelXY),
+                    kExpectedSubpixel, sizeof(kExpectedSubpixel)) == 0) {
+        uint8_t patch[58];
+        std::memset(patch, 0x90, sizeof(patch));
+        int32_t rel = static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(&Thunk_ProjectGlideXY) - (addr::PatchGlideSubpixelXY + 5));
+        patch[0] = 0xE8; // call Thunk_ProjectGlideXY
+        std::memcpy(&patch[1], &rel, 4);
+        // Restore ecx = [esp+0x18] (stored to [esi-8] at 0x42415D) and flags from `cmp [g_NearZ], 0x1000` (used at 0x424163)
+        static const uint8_t kTail[] = {
+            0x8B, 0x4C, 0x24, 0x18,       // mov ecx, dword ptr [esp+0x18]
+            0xA1, 0x88, 0x7E, 0x47, 0x00, // mov eax, dword ptr [0x477e88]
+            0x3D, 0x00, 0x10, 0x00, 0x00  // cmp eax, 0x1000
+        };
+        std::memcpy(&patch[5], kTail, sizeof(kTail));
+        subpixelOk = WriteBytes(addr::PatchGlideSubpixelXY, patch, sizeof(patch));
+    }
+    ExtendGlideDepth();
     ApplyDrawDistanceAndLod();
-    LogPrintf("[GLIDE-GL] LoadGlide2x, True Hor+ 3D, 64-bit frustum/3DZ cull, ultrawide poly clip & Extended Draw Distance/LOD hooks installed\n");
+    ApplyThermalPolarityRouting();
+    LogPrintf("[GLIDE-GL] LoadGlide2x, True Hor+ 3D, 64-bit frustum/3DZ cull, sub-pixel XY=%s, ultrawide poly clip & Extended Draw Distance/LOD hooks installed\n",
+              subpixelOk ? "OK" : "SKIP");
 }
 
 void GlideGLShutdown() {
+    WorldInfraShutdown();
+    FoliageShutdown();
+    if (g_msaaDepth) { gl::DeleteRenderbuffers(1, &g_msaaDepth); g_msaaDepth = 0; }
     for (auto& kv : g_texCache) {
         if (kv.second.glTex) glDeleteTextures(1, &kv.second.glTex);
     }
     g_texCache.clear();
+    if (g_postFbo)   { gl::DeleteFramebuffers(1, &g_postFbo); g_postFbo = 0; }
+    if (g_postTex)   { glDeleteTextures(1, &g_postTex); g_postTex = 0; }
+    g_postW = g_postH = 0;
+    if (g_tisProg)   { gl::DeleteProgram(g_tisProg); g_tisProg = 0; }
     if (g_msaaFbo)   { gl::DeleteFramebuffers(1, &g_msaaFbo); g_msaaFbo = 0; }
     if (g_msaaRbo)   { gl::DeleteRenderbuffers(1, &g_msaaRbo); g_msaaRbo = 0; }
     if (g_lfbTex)    { glDeleteTextures(1, &g_lfbTex); g_lfbTex = 0; }
     if (g_glideProg) { gl::DeleteProgram(g_glideProg); g_glideProg = 0; }
     if (g_lfbProg)   { gl::DeleteProgram(g_lfbProg); g_lfbProg = 0; }
+    if (g_sightProg) { gl::DeleteProgram(g_sightProg); g_sightProg = 0; }
     if (g_glideVbo)  { gl::DeleteBuffers(1, &g_glideVbo); g_glideVbo = 0; }
     if (g_glideVao)  { gl::DeleteVertexArrays(1, &g_glideVao); g_glideVao = 0; }
     g_glInited = false;

@@ -14,6 +14,7 @@ struct CampaignFrontInfo {
 struct CampaignSnapshot {
     bool valid         = false;
     bool onMapScreen   = false;
+    bool inBriefingScreen = false;
     bool inCampaignUi  = false;
     int  theaterId     = 0;
     int  wins          = 0;
@@ -31,11 +32,17 @@ struct CampaignSnapshot {
     int  previousBattles = -1;
     int  previousWins = 0;
     int  playerFront   = 0;
+    int  serviceBranch = 2; // 1=USMC, 2=US Army Armor, 3=US Army Cavalry
     CampaignFrontInfo fronts[4];
+    bool flankEventActive     = false;
+    bool flankEventIsPullback = false;
+    int  flankEventFront      = -1;
+    char flankEventText[128]  = {};
 };
 
 void CampaignInstallHooks();
 void CampaignGetSnapshot(CampaignSnapshot& out);
 bool CampaignIsActive();
+bool CampaignInSelectServiceDialog();
 
 } // namespace m1

@@ -5,12 +5,18 @@
 #include "common.h"
 #include "gl_loader.h"
 #include "patch.h"
+#include "net_lan.h"
+#include "audio_mixer.h"
+#include "spatial_audio.h"
+#include "ricochet_sfx.h"
+#include "radio_chatter.h"
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 
 namespace m1 {
 
@@ -42,6 +48,154 @@ uint64_t g_lastPresentTicks = 0;
 uint64_t g_fpsLastTicks = 0;
 int      g_fpsFrames = 0;
 uint32_t g_mouseBtnMask = 0;
+bool     g_pendingScreenshot = false;
+
+// PrintScreen interception: Windows (11's "PrtSc opens Snipping Tool", Win+PrtSc, Alt+PrtSc)
+// acts on the key before the game sees it. A low-level keyboard hook on its own thread
+// (so loading stalls on the game thread never lag system-wide input) swallows PrtSc only
+// while our window is in the foreground and turns it into our clipboard screenshot.
+HHOOK              g_prtscHook = nullptr;
+HANDLE             g_prtscThread = nullptr;
+DWORD              g_prtscThreadId = 0;
+std::atomic<bool>  g_prtscRequested{false};
+
+LRESULT CALLBACK PrintScreenLLHook(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION) {
+        const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        if (kb->vkCode == VK_SNAPSHOT && !(kb->flags & LLKHF_INJECTED) &&
+            g_hwnd && GetForegroundWindow() == g_hwnd) {
+            if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) g_prtscRequested.store(true);
+            return 1; // swallow: no Snipping Tool / Windows capture while the game has focus
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+DWORD WINAPI PrintScreenHookThread(LPVOID) {
+    g_prtscHook = SetWindowsHookExW(WH_KEYBOARD_LL, PrintScreenLLHook, GetModuleHandleW(nullptr), 0);
+    if (!g_prtscHook) {
+        LogPrintf("[VIDEO] PrintScreen hook unavailable (err=%lu); Windows capture stays active\n", GetLastError());
+        return 0;
+    }
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {}
+    UnhookWindowsHookEx(g_prtscHook);
+    g_prtscHook = nullptr;
+    return 0;
+}
+
+void StartPrintScreenHook() {
+    if (g_prtscThread) return;
+    g_prtscThread = CreateThread(nullptr, 0, PrintScreenHookThread, nullptr, 0, &g_prtscThreadId);
+}
+
+void StopPrintScreenHook() {
+    if (!g_prtscThread) return;
+    PostThreadMessageW(g_prtscThreadId, WM_QUIT, 0, 0);
+    WaitForSingleObject(g_prtscThread, 1000);
+    CloseHandle(g_prtscThread);
+    g_prtscThread = nullptr;
+    g_prtscThreadId = 0;
+}
+
+static bool IsModifierOrSystemScancode(SDL_Scancode sc) {
+    switch (sc) {
+        case SDL_SCANCODE_LALT:
+        case SDL_SCANCODE_RALT:
+        case SDL_SCANCODE_LCTRL:
+        case SDL_SCANCODE_RCTRL:
+        case SDL_SCANCODE_LSHIFT:
+        case SDL_SCANCODE_RSHIFT:
+        case SDL_SCANCODE_LGUI:
+        case SDL_SCANCODE_RGUI:
+        case SDL_SCANCODE_CAPSLOCK:
+        case SDL_SCANCODE_NUMLOCKCLEAR:
+        case SDL_SCANCODE_SCROLLLOCK:
+        case SDL_SCANCODE_PRINTSCREEN:
+        case SDL_SCANCODE_APPLICATION:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void CaptureViewportToClipboard() {
+    if (!g_window || !g_glCtx || g_winW <= 0 || g_winH <= 0) return;
+    int cx = 0, cy = 0, cw = g_winW, ch = g_winH;
+    VideoGetViewport(g_stats.inGlide3D, cx, cy, cw, ch);
+    cx = std::clamp(cx, 0, g_winW - 1);
+    cy = std::clamp(cy, 0, g_winH - 1);
+    cw = std::clamp(cw, 1, g_winW - cx);
+    ch = std::clamp(ch, 1, g_winH - cy);
+
+    std::vector<uint8_t> rgba(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u);
+    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(cx, cy, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+    // Pack as standard 24-bit bottom-up CF_DIB (matches OpenGL bottom-up scanline order directly)
+    const size_t dstStride = (static_cast<size_t>(cw) * 3u + 3u) & ~static_cast<size_t>(3u);
+    const size_t imgBytes  = dstStride * static_cast<size_t>(ch);
+    const size_t totalBytes = sizeof(BITMAPINFOHEADER) + imgBytes;
+
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, totalBytes);
+    if (!hMem) {
+        OverlayShowToast("Screenshot failed: out of memory");
+        return;
+    }
+    uint8_t* ptr = static_cast<uint8_t*>(GlobalLock(hMem));
+    if (!ptr) {
+        GlobalFree(hMem);
+        OverlayShowToast("Screenshot failed: memory lock error");
+        return;
+    }
+
+    BITMAPINFOHEADER bih{};
+    bih.biSize        = sizeof(BITMAPINFOHEADER);
+    bih.biWidth       = cw;
+    bih.biHeight      = ch; // positive = bottom-up DIB
+    bih.biPlanes      = 1;
+    bih.biBitCount    = 24;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage   = static_cast<DWORD>(imgBytes);
+    std::memcpy(ptr, &bih, sizeof(bih));
+
+    uint8_t* dstBase = ptr + sizeof(BITMAPINFOHEADER);
+    for (int y = 0; y < ch; ++y) {
+        const uint8_t* srcRow = rgba.data() + static_cast<size_t>(y) * static_cast<size_t>(cw) * 4u;
+        uint8_t* dstRow = dstBase + static_cast<size_t>(y) * dstStride;
+        for (int x = 0; x < cw; ++x) {
+            dstRow[x * 3 + 0] = srcRow[x * 4 + 2]; // B
+            dstRow[x * 3 + 1] = srcRow[x * 4 + 1]; // G
+            dstRow[x * 3 + 2] = srcRow[x * 4 + 0]; // R
+        }
+        for (size_t pad = static_cast<size_t>(cw) * 3u; pad < dstStride; ++pad) {
+            dstRow[pad] = 0;
+        }
+    }
+    GlobalUnlock(hMem);
+
+    HWND hwnd = mem<HWND>(addr::g_hWnd);
+    bool ok = false;
+    if (OpenClipboard(hwnd)) {
+        EmptyClipboard();
+        if (SetClipboardData(CF_DIB, hMem)) {
+            ok = true; // clipboard now owns hMem
+        }
+        CloseClipboard();
+    }
+    if (!ok) {
+        GlobalFree(hMem);
+        OverlayShowToast("Screenshot failed: clipboard busy");
+        LogPrintf("[VIDEO] Screenshot copy to clipboard failed (%dx%d)\n", cw, ch);
+        return;
+    }
+
+    char msg[96];
+    std::snprintf(msg, sizeof(msg), "Screenshot copied to clipboard (%dx%d)", cw, ch);
+    OverlayShowToast(msg, 2200);
+    LogPrintf("[VIDEO] %s\n", msg);
+}
 
 using PushCharFn       = void(__cdecl*)(uint8_t);
 using SysCharFn        = void(__cdecl*)(uint32_t);
@@ -288,6 +442,7 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
@@ -325,6 +480,7 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
 
     mem<HWND>(addr::g_hWnd) = g_hwnd;
     mem<uint32_t>(addr::g_AppActive) = 1;
+    StartPrintScreenHook();
 
     int32_t* rc = reinterpret_cast<int32_t*>(addr::g_ClientRect);
     rc[0] = 0; rc[1] = 0; rc[2] = 640; rc[3] = 480;
@@ -335,6 +491,7 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
 }
 
 int __cdecl Hook_MsgPump() {
+    NetLanPump(); // LAN multiplayer socket I/O + dispatch on the main thread
     if (!g_window) return 0;
 
     SDL_Event ev;
@@ -361,6 +518,17 @@ int __cdecl Hook_MsgPump() {
         }
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             mem<uint32_t>(addr::g_AppActive) = 0;
+            mem<uint32_t>(addr::g_KeyModFlags) = 0;
+            mem<uint16_t>(addr::g_KeyVkCode) = 0;
+            continue;
+        }
+
+        // Native clipboard screenshot (PrintScreen or Ctrl+Shift+S): works anywhere, never unpauses!
+        if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+            (ev.key.scancode == SDL_SCANCODE_PRINTSCREEN ||
+             (ev.key.scancode == SDL_SCANCODE_S &&
+              (ev.key.mod & SDL_KMOD_CTRL) && (ev.key.mod & SDL_KMOD_SHIFT)))) {
+            VideoRequestScreenshotToClipboard();
             continue;
         }
 
@@ -381,6 +549,37 @@ int __cdecl Hook_MsgPump() {
                     g_cfg.linearFilter2D = !g_cfg.linearFilter2D;
                     VideoApplyDisplaySettings();
                     SaveConfig();
+                    break;
+                }
+                // In 3D battle, stock Pause is Shift+P (plain P & Pause/Break have no other 3D bindings).
+                // Allow pressing plain P or Pause/Break to pause cleanly; pressing any key unpauses natively.
+                if (!ev.key.repeat && mem<uint32_t>(addr::g_RenderMode) != 0 &&
+                    !(ev.key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL)) &&
+                    (ev.key.scancode == SDL_SCANCODE_PAUSE ||
+                     (ev.key.scancode == SDL_SCANCODE_P && !(ev.key.mod & SDL_KMOD_SHIFT)))) {
+                    if (mem<uint32_t>(0x4810F0u) == 0) {
+                        using SetPausedFn = void(__cdecl*)();
+                        reinterpret_cast<SetPausedFn>(0x41DF50u)();
+                        break;
+                    }
+                }
+
+                // Never pass Alt+Tab through to M1TP2 (prevents spurious Tab commands or accidental unpause)
+                if (ev.key.scancode == SDL_SCANCODE_TAB && (ev.key.mod & SDL_KMOD_ALT)) {
+                    break;
+                }
+
+                // While paused (0x4810F0 != 0), ignore bare modifier/system keys (Alt, Ctrl, Shift, Win,
+                // PrintScreen, etc.) and Alt/Win chords so Alt-Tabbing or taking screenshots never unpauses.
+                bool isPaused = (mem<uint32_t>(0x4810F0u) != 0);
+                if (isPaused && (IsModifierOrSystemScancode(ev.key.scancode) ||
+                                 (ev.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)))) {
+                    KeyMap kmMod = MapSDLKey(ev.key.scancode);
+                    uint32_t mods = mem<uint32_t>(addr::g_KeyModFlags);
+                    if (kmMod.vk == VK_SHIFT)   mods |= 3;
+                    if (kmMod.vk == VK_MENU)    mods |= 8;
+                    if (kmMod.vk == VK_CONTROL) mods |= 4;
+                    mem<uint32_t>(addr::g_KeyModFlags) = mods;
                     break;
                 }
 
@@ -410,6 +609,25 @@ int __cdecl Hook_MsgPump() {
                 break;
             }
             case SDL_EVENT_KEY_UP: {
+                // Never pass Alt+Tab through to M1TP2 (prevents spurious Tab commands or accidental unpause)
+                if (ev.key.scancode == SDL_SCANCODE_TAB && (ev.key.mod & SDL_KMOD_ALT)) {
+                    break;
+                }
+
+                // While paused (0x4810F0 != 0), ignore bare modifier/system keys (Alt, Ctrl, Shift, Win,
+                // PrintScreen, etc.) and Alt/Win chords so Alt-Tabbing or taking screenshots never unpauses.
+                bool isPaused = (mem<uint32_t>(0x4810F0u) != 0);
+                if (isPaused && (IsModifierOrSystemScancode(ev.key.scancode) ||
+                                 (ev.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)))) {
+                    KeyMap kmMod = MapSDLKey(ev.key.scancode);
+                    uint32_t mods = mem<uint32_t>(addr::g_KeyModFlags);
+                    if (kmMod.vk == VK_SHIFT)   mods |= 3;
+                    if (kmMod.vk == VK_MENU)    mods |= 8;
+                    if (kmMod.vk == VK_CONTROL) mods |= 4;
+                    mem<uint32_t>(addr::g_KeyModFlags) = mods;
+                    break;
+                }
+
                 KeyMap km = MapSDLKey(ev.key.scancode);
                 mem<uint16_t>(addr::g_KeyVkCode) = 0;
                 mem<uint32_t>(addr::g_KeyConsumed) = 0;
@@ -476,7 +694,22 @@ int __cdecl Hook_MsgPump() {
         }
     }
 
-    if (!processed && mem<uint32_t>(addr::g_RenderMode) == 0) {
+    // Game pause (3D): hold the sound and queued crew speech, and keep repainting the paused frame.
+    static bool s_paused = false;
+    {
+        bool paused = mem<uint32_t>(addr::g_GamePaused) != 0 && mem<uint32_t>(addr::g_RenderMode) != 0;
+        if (paused != s_paused) {
+            s_paused = paused;
+            AudioSetPaused(paused);
+            SpatialAudioSetPaused(paused);
+            RicochetSetPaused(paused);
+            RadioOnPauseChanged(paused);
+            LogPrintf("[PAUSE] %s\n", paused ? "paused: sound held" : "resumed");
+        }
+        if (paused && SDL_GetTicks() - g_lastPresentTicks >= 33) GlideRepaintPaused();
+    }
+
+    if (!processed && (mem<uint32_t>(addr::g_RenderMode) == 0 || s_paused)) {
         SDL_Delay(1);
     }
     return processed;
@@ -810,10 +1043,29 @@ void VideoDrawFullscreenQuad() {
     gl::BindVertexArray(0);
 }
 
+void VideoRequestScreenshotToClipboard() {
+    g_pendingScreenshot = true;
+}
+
 void VideoPresentSwap() {
     if (!g_window) return;
     GunnerySyncRelativeMouse(g_window, OverlayIsOpen());
-    OverlayRender(g_winW, g_winH);
+    if (g_prtscRequested.exchange(false)) g_pendingScreenshot = true;
+    bool takeShot = g_pendingScreenshot;
+    if (takeShot) {
+        g_pendingScreenshot = false;
+        if (OverlayIsOpen()) {
+            // Capture clean game frame before drawing the F12 settings popup
+            CaptureViewportToClipboard();
+            OverlayRender(g_winW, g_winH);
+        } else {
+            // Capture game frame including active tactical HUD/banners, then show toast on next frame
+            OverlayRender(g_winW, g_winH);
+            CaptureViewportToClipboard();
+        }
+    } else {
+        OverlayRender(g_winW, g_winH);
+    }
     SDL_GL_SwapWindow(g_window);
 
     uint64_t now = SDL_GetTicks();
@@ -909,6 +1161,10 @@ void VideoSDLInstallHooks() {
 }
 
 void VideoSDLShutdown() {
+    StopPrintScreenHook();
+    // Shut down SDL3 audio streams BEFORE SDL_Quit() so DllMain doesn't destroy dangling SDL pointers on exit.
+    SpatialAudioShutdown();
+    RicochetShutdown();
     if (g_glCtx) {
         OverlayShutdown();
         if (g_2dTex)  { glDeleteTextures(1, &g_2dTex); g_2dTex = 0; }

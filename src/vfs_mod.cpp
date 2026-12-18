@@ -54,9 +54,21 @@ static std::string NormalizeRelKey(const std::string& raw) {
         if (ch == '/') ch = '\\';
         else ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
-    // Strip leading ".\" or "\"
-    while (s.size() >= 2 && s[0] == '.' && s[1] == '\\') s.erase(0, 2);
-    while (!s.empty() && s[0] == '\\') s.erase(0, 1);
+    // Collapse consecutive backslashes (e.g. "..\world\poland\\objects.txt" from "//objects.txt")
+    std::string collapsed;
+    collapsed.reserve(s.size());
+    for (char ch : s) {
+        if (ch == '\\' && !collapsed.empty() && collapsed.back() == '\\') continue;
+        collapsed.push_back(ch);
+    }
+    s.swap(collapsed);
+    // Strip leading ".\", "..\", or "\"
+    for (;;) {
+        if (s.size() >= 2 && s[0] == '.' && s[1] == '\\')      s.erase(0, 2);
+        else if (s.size() >= 3 && s[0] == '.' && s[1] == '.' && s[2] == '\\') s.erase(0, 3);
+        else if (!s.empty() && s[0] == '\\')                   s.erase(0, 1);
+        else break;
+    }
     return s;
 }
 
@@ -397,7 +409,19 @@ static ModFileEntry* LookupModEntryLocked(const char* rawPath) {
         if (it != g_modFiles.end()) return &it->second;
     }
 
-    // If CWD is inside a subdirectory of g_gameRoot (e.g. Game\), try "<cwd_rel>\<key>"
+    // If CWD is inside a subdirectory of g_gameRoot (e.g. Game\), resolve rawPath to full canonical path
+    // so paths like "..\World\Poland//objects.txt" match "world\poland\objects.txt"!
+    char fullBuf[MAX_PATH] = {};
+    if (GetFullPathNameA(rawPath, MAX_PATH, fullBuf, nullptr) > 0) {
+        std::string fullLow = NormalizeRelKey(fullBuf);
+        if (!rootLow.empty() && fullLow.size() > rootLow.size() + 1 &&
+            fullLow.compare(0, rootLow.size(), rootLow) == 0 && fullLow[rootLow.size()] == '\\') {
+            std::string rel = fullLow.substr(rootLow.size() + 1);
+            it = g_modFiles.find(rel);
+            if (it != g_modFiles.end()) return &it->second;
+        }
+    }
+
     char cwdBuf[MAX_PATH] = {};
     if (GetCurrentDirectoryA(MAX_PATH, cwdBuf) > 0) {
         std::string cwdLow = NormalizeRelKey(cwdBuf);
@@ -472,8 +496,10 @@ void* __cdecl Hook_CrtFopen(const char* path, const char* mode) {
     auto fsopen = reinterpret_cast<CrtFsopenFn>(addr::CrtFsopen);
     if (path && path[0] && mode && g_vfsLockInited) {
         std::string normKey = NormalizeRelKey(path);
-        bool isBattleTxt = (normKey == "game\\battle.txt" ||
-                            (normKey.size() > 16 && normKey.compare(normKey.size() - 16, 16, "\\game\\battle.txt") == 0));
+        // M1TP2 writes "game\battle.txt" from game root, then chdirs into Game\ and reads "Battle.txt"!
+        bool isBattleTxt = (normKey == "battle.txt" ||
+                            normKey == "game\\battle.txt" ||
+                            (normKey.size() > 11 && normKey.compare(normKey.size() - 11, 11, "\\battle.txt") == 0));
         if (isBattleTxt) {
             if (std::strpbrk(mode, "wWaA+") != nullptr) {
                 CampaignDirectorOnBattleWrite();

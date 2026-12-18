@@ -91,6 +91,10 @@ namespace addr {
     // Draw Distance, LOD, 3DZ Widescreen Cull & Unit Data Table
     constexpr uint32_t PatchDrawRadiusImm    = 0x4447D6; // mov eax, imm32 (stock 0x7D000 + 0x177000 = 2.0 km)
     constexpr uint32_t Patch3dzCullTail      = 0x44DF1D; // tail of 0x44DEC0 after camX/Y/Z computed (replaces 32-bit shl-9 overflow cull)
+    constexpr uint32_t Get3dzModelData       = 0x44D8F0; // uint8_t* __cdecl Get3dzModelData(int modelId)
+    constexpr uint32_t CallGet3dzModelData   = 0x44E681; // call 0x44D8F0 inside 0x44E660 (guard corrupt .3dz numMats > 5 stack overflow, e.g. stock tree_5.3dz!)
+    constexpr uint32_t Render3dzBytecode     = 0x44D950; // void __cdecl Render3dzBytecode(void* drawCtx)
+    constexpr uint32_t CallRender3dzBytecode = 0x44E6F5; // call 0x44D950 inside 0x44E660 (guard bogus ctx+0x58 angle ptr)
     constexpr uint32_t g_3dzCullCtxPtr       = 0x565A1C; // active 3DZ render context pointer
     constexpr uint32_t g_3dzPosShift         = 0x4D9BBC; // right-shift applied to 3DZ world delta
     constexpr uint32_t g_TerrainLodStep      = 0x4AFF2C; // stock 179200 (0x2BC00)
@@ -98,12 +102,67 @@ namespace addr {
     constexpr int      kUnitTypeCount        = 94;
     constexpr size_t   kUnitTypeStride       = 0x80;
 
+    // Tactical map and terrain
+    constexpr uint32_t DrawMapOverlayPoly     = 0x4547B0; // void __cdecl DrawMapOverlayPoly(surf, MapPoly*, wx, wz, scale, isNight)
+    constexpr uint32_t DrawMapOverlays        = 0x454950; // void __cdecl DrawMapOverlays(surf, wx, wz, scale, isNight)
+    constexpr uint32_t CallDrawMapPoly1       = 0x454A06; // call 0x4547B0 inside DrawMapOverlays (lower tri list)
+    constexpr uint32_t CallDrawMapPoly2       = 0x454A31; // call 0x4547B0 inside DrawMapOverlays (upper tri list)
+    constexpr uint32_t CallDrawMapOverlays1   = 0x435842; // call 0x454950 (tactical map / IVIS view)
+    constexpr uint32_t CallDrawMapOverlays2   = 0x455BC7; // call 0x454950 (battleplanner / main 2D map)
+    constexpr uint32_t g_WorldOriginX         = 0x4978E4; // int32 battlefield origin X (256 units/m)
+    constexpr uint32_t g_WorldOriginZ         = 0x4978E8; // int32 battlefield origin Z (256 units/m)
+    constexpr uint32_t g_WorldTileSize        = 0x4978F4; // int32 tile size (0x2EE00 = 192000 = 750m)
+    constexpr uint32_t g_WorldTerrainGrid     = 0x49BF28; // int32[64*64*2] (lowerTri, upperTri) terrain types (6=forest, 7=water)
+
+    constexpr uint32_t g_WorldHeights       = 0x497900; // 65x65 vertex grid
+    constexpr uint32_t g_WorldMinHeight     = 0x4B0130; // int32 lowest vertex height in active 65x65 slice (2D contour base)
+    constexpr uint32_t g_BattleMinX         = 0x4B0134; // int32 active mission battle box min X (256 units/m)
+    constexpr uint32_t g_BattleMaxX         = 0x4B0138; // int32 active mission battle box max X
+    constexpr uint32_t g_BattleMinZ         = 0x4B013C; // int32 active mission battle box min Z
+    constexpr uint32_t g_BattleMaxZ         = 0x4B0140; // int32 active mission battle box max Z
+    constexpr uint32_t g_TreerunGrid        = 0x4A7F28; // pairs: edge along Z, edge along X
+    constexpr uint32_t g_RoadCount          = 0x4B01C8; // int32 road segments stored in g_RoadSegments (max 4096)
+    constexpr uint32_t g_RoadSegments       = 0x73BDE0; // 4096 x 20-byte {x1, z1, x2, z2, type} road segments
+    constexpr uint32_t g_BuildingPool       = 0x67DF50; // 3000 records of 72 bytes
+    constexpr uint32_t g_BuildingCount      = 0x4B8DF0;
+    constexpr uint32_t g_TownCount          = 0x4B01CC;
+    constexpr uint32_t g_TownList           = 0x671610;
+    constexpr uint32_t CallOpenObjectsTxt   = 0x40C51F; // call 0x45C560 opening objects.txt (after height/terrain/treerun/world.txt)
+    constexpr uint32_t CallAddRoadFromFile  = 0x40C5A8; // call 0x444F40 inside objects.txt ROAD loader
+    constexpr uint32_t AddRoadFromFile      = 0x444F40; // void __cdecl AddRoadFromFile(type, x1, z1, x2, z2)
+    constexpr uint32_t g_CameraPosition     = 0x4B0158;
+    constexpr uint32_t g_CameraZoom         = 0x4B0170;
+    constexpr uint32_t g_SkyPreset          = 0x46E954; // SKY entry selected by the mission
+    constexpr uint32_t g_SkyColor           = 0x4B01A8; // packed SKY RGB from Tiles.txt
+    constexpr uint32_t g_SkyFogStart        = 0x4B019C; // W units
+    constexpr uint32_t g_WorldNight         = 0x4B018C;
+    constexpr uint32_t g_CameraThermal      = 0x4D9BD0;
+    constexpr uint32_t g_ThermalPolarity    = 0x489C84; // 0 = white-hot (stock default), 1 = black-hot; W flips (0x4385B9)
+    constexpr uint32_t ThermalPalettePolarityRead1 = 0x434782; // mov eax,[g_ThermalPolarity] -> picks thermal palette
+    constexpr uint32_t ThermalPalettePolarityRead2 = 0x43482B; // same, second thermal palette load path
+    constexpr uint32_t g_WorldSkyRGB        = 0x518150 + 225 * 3;
+    constexpr uint32_t g_CameraMatrix       = 0x4FC020; // column-major, Q14, includes zoom
+    constexpr uint32_t DrawWorld            = 0x4447B0;
+    constexpr uint32_t DrawTreeWall         = 0x443420;
+    constexpr uint32_t SpawnSmokeEffect     = 0x418C80; // int32_t __cdecl SpawnSmokeEffect(void* veh, int32_t x, int32_t y, int32_t z, int32_t kind)
+    constexpr uint32_t CallFireWeaponMuzzle = 0x416605; // call 0x418C80 inside FireWeapon (0x416290)
+
     // Dynamic Campaign Engine
     constexpr uint32_t ShowCampaignMap       = 0x4010E0;
+    constexpr uint32_t RenderOpsOrdersSurface= 0x427540;
+    constexpr uint32_t ShowBriefingScreen    = 0x4276F0;
+    constexpr uint32_t SelectServiceDialog   = 0x452F70;
     constexpr uint32_t CampaignMainLoop      = 0x429260;
     constexpr uint32_t CampaignPreBattle     = 0x429360;
+    constexpr uint32_t CampaignPostBattle    = 0x429CA0;
     constexpr uint32_t CampaignGetWinPermille= 0x429F60;
+    constexpr uint32_t UpdatePlayerFront     = 0x42A200;
+    constexpr uint32_t CallRenderOpsOrders   = 0x427873; // call 0x427540 inside ShowBriefingScreen (renders yellow OPORD text)
     constexpr uint32_t CallAiFrontWinPct     = 0x42A395; // call 0x429F60 missing / 10 in SimulateOtherFronts!
+    constexpr uint32_t CallSelectService     = 0x44A229; // call 0x452F70 New Platoon / Select Service popup
+    constexpr uint32_t CallShowBriefing      = 0x429381; // call 0x4276F0 inside CampaignPreBattle (after battle.txt write)
+    constexpr uint32_t CallCampPostBattle1   = 0x4292BF; // call 0x429CA0 inside CampaignMainLoop
+    constexpr uint32_t CallCampPostBattle2   = 0x4293D9; // call 0x429CA0 inside CampaignPreBattle post-battle helper
     constexpr uint32_t CallShowCampMap1      = 0x4292E6;
     constexpr uint32_t CallShowCampMap2      = 0x429400;
     constexpr uint32_t CallCampPreBattle1    = 0x422F3F;
@@ -117,6 +176,7 @@ namespace addr {
     // 3D Projection & Frustum Culling
     constexpr uint32_t ClassifyFrustumVertex = 0x4599ED;
     constexpr uint32_t Project3DVertex       = 0x459A5D;
+    constexpr uint32_t PatchGlideSubpixelXY  = 0x424123; // 58 bytes to 0x42415D: replace integer 640x480 fild with true float sub-pixel XY!
     constexpr uint32_t PatchGlidePolySideClip= 0x433143; // after near-Z clip in 0x432FF0; skip hardcoded +-45 deg |x|<=z/|y|<=z clip -> jmp 0x43361C
 
     // Gunnery Mouse Aim & Ballistic Dynamic Lead Hooks
@@ -173,6 +233,7 @@ namespace addr {
     constexpr uint32_t g_BltSyncFlag        = 0x46EE30;
     constexpr uint32_t g_GlideTableBase     = 0x46F1A8;
     constexpr uint32_t g_KeyScanCode        = 0x46F390;
+    constexpr uint32_t g_GamePaused         = 0x4810F0; // 1 while the 3D game is paused (set 0x41DF50, loop 0x41E530)
     constexpr uint32_t g_KeyVkCode          = 0x46F394;
     constexpr uint32_t g_KeyConsumed        = 0x46F398;
     constexpr uint32_t g_AllocGen           = 0x46F39C;
@@ -261,6 +322,11 @@ enum TexFilterMode : int {
     TEXFILT_GAME      = 3,
 };
 
+// Decorative models also appear in the solid building pool.
+inline bool IsSceneryVegetation(int model) {
+    return (model >= 54 && model <= 59) || (model >= 61 && model <= 64) || model == 66;
+}
+
 enum FogModeOpt : int {
     FOG_DEFAULT = 0,
     FOG_EXT_2X  = 1,
@@ -302,6 +368,24 @@ struct Config {
     int  texFilter3D      = TEXFILT_TRILINEAR;
     bool linearFilter2D   = true;
     bool linearFilterLfb  = false; // Crisp cockpit/HUD text by default
+    int  foliageMode = 2;
+    int  foliageDensity = 1;
+    int  foliageStyle = 1; // 0 faceted, 1 retro, 2 natural
+    bool foliageWind = true;
+    bool effectLighting = true;
+    bool daylightShadows = true;
+    bool ambientOcclusion = true;
+    bool wreckLighting = true;
+    bool weatherLighting = true;
+    bool atmosphericHaze = true;
+    bool realisticThermal = true; // Authentic M1IP/M1A2 green-phosphor TIS FLIR optics + longer muzzle smoke blinding thermal
+    bool realisticSight = false;  // Gunner's primary sight: true 18/6 deg field, larger eyepiece, GPS data line, exit-pupil shading
+    bool realisticCombatAI = true; // Fix 1998 SelectBestWeapon MG-fallback bug, 30/70 OPFOR MBT doctrine, realistic 125mm pen, 2-shot helo bursts & bounce feedback
+    int  terrainRelief   = 1;     // 0=Stock (1x), 1=Enhanced (2x rolling hills/valleys), 2=Dramatic (3x)
+    bool terrainDetail   = true;  // World-space macro terrain detail (field patchwork, valley/ridge tint, slope variation)
+    bool worldPowerlines = true;  // 3D high-voltage steel pylons (+ forest cuts) & roadside utility poles with sagging wires
+    bool smartRoads      = true;  // Clean degenerate road stubs & connect isolated towns to nearest highway
+    bool betterDriving   = true;
     int  drawDistMode     = DRAWDIST_EXTENDED; // 3.0 km extended draw distance & 2x terrain LOD by default
     int  fogMode          = FOG_DEFAULT;
     float gamma           = 1.0f;
@@ -313,6 +397,10 @@ struct Config {
     bool fixCampaignFrontBug   = true;  // Fix 1998 AI-front /10 bug at 0x42A395
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
     bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
+    bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
+    bool treelineSpotting      = false; // 0 = 3D treelines block spotting & AI fire control (default), 1 = native 2D gaps
+    bool showMapLakes          = true;  // Draw terrain==7 lake/pond water tiles on the 2D tactical map (fixes 1998 omission)
+    bool expandedTowns         = true;  // Procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density
     int  gunnerMouseMode       = GUNNER_PRECISION_STICK;
     float gunnerMouseSens      = 1.0f;  // 0.25x .. 3.00x
     int  ballisticLeadMode     = LEAD_SMOOTH_FCS;
@@ -336,16 +424,23 @@ struct Config {
     int   joyBtn3              = 2;
     int   joyBtn4              = 3;
     bool  audioMute            = false;
+    bool  spatialAudio3D       = true;  // 48 kHz binaural 3D spatial audio (polyphony, ITD/ILD, rear pinna, speed of sound, interior/exterior acoustics)
     float audioMasterVol       = 1.0f;  // 0.00 .. 1.00
     float audioMusicVol        = 1.0f;  // Menu / briefing / victory music
     float audioSfxVol          = 1.0f;  // Weapons, explosions, UI clicks
     float audioEngineVol       = 1.0f;  // Turbine, diesel, treads, turret motor
     float audioVoiceVol        = 1.0f;  // Crew radio & speech
     bool showStatsHud          = false;
+    bool lanMultiplayer        = true;  // Replace 1998 DirectPlay with the native Winsock2 LAN transport
+    int  netPort               = 47710; // TCP session + UDP discovery port (host must allow it in the firewall)
+    char netJoinAddress[128]   = "";    // Extra hosts to probe when joining (VPN / routed subnets): "10.0.0.5, host:47710"
+    int  netSyncInterval       = 2;     // MP periodic vehicle resync in seconds (0 = stock 8-16 s)
 };
 
 struct FrameStats {
     float fps          = 0.0f;
+    int   foliageVisible = 0;
+    int   infraVisible   = 0;
     int   drawCalls    = 0;
     int   triangles    = 0;
     int   cachedTex    = 0;

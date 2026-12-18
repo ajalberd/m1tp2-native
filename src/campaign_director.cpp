@@ -1,6 +1,10 @@
 #include "campaign_director.h"
+#include "foliage_3d.h"
+#include "world_dynamic.h"
 #include "campaign_hud.h"
+#include "theater_state.h"
 #include "vfs_mod.h"
+#include "patch.h"
 #include "common.h"
 #include <windows.h>
 #include <algorithm>
@@ -15,6 +19,8 @@
 
 namespace m1 {
 
+void SyncRequisitionSummaryLocked();
+
 namespace {
 
 // ==================== Verified M1TP2.exe v1.2 Engine Addresses ====================
@@ -24,59 +30,153 @@ constexpr uintptr_t kVaAddTown             = 0x445BE0u; // void __cdecl AddTown(
 constexpr uintptr_t kVaPostObjectsLoad     = 0x445EE0u; // void __cdecl PostObjectsLoad()
 constexpr uintptr_t kVaAddRoad             = 0x444F40u; // void __cdecl AddRoad(int type, int x1, int z1, int x2, int z2)
 constexpr uintptr_t kVaSpawnBuilding       = 0x441E10u; // void __cdecl SpawnBuilding(int bldgId, int x256, int z256, int hdgBam)
+constexpr uintptr_t kVaGetTerrainType      = 0x4417E0u; // int  __cdecl GetTerrainTypeAtXZ(int x256, int z256)
 
 constexpr uintptr_t kVaBoxMinX             = 0x4B0134u;
 constexpr uintptr_t kVaBoxMaxX             = 0x4B0138u;
 constexpr uintptr_t kVaBoxMinZ             = 0x4B013Cu;
 constexpr uintptr_t kVaBoxMaxZ             = 0x4B0140u;
-constexpr uintptr_t kVaTownCount           = 0x4B01CCu;
-constexpr uintptr_t kVaTownList            = 0x671610u; // stride 12: { int type, int x256, int z256 }
+constexpr uintptr_t kVaTownCount           = addr::g_TownCount;
+constexpr uintptr_t kVaDecalPoolUsed       = 0x4B0DE8u; // cap 4000 (0xFA0)
+constexpr uintptr_t kVaBuildingCount       = addr::g_BuildingCount; // cap 3000 (0xBB8)
+constexpr uintptr_t kVaTownList            = addr::g_TownList; // stride 12: { int type, int x256, int z256 }
 
-// Verified BuildingTable[69] IDs (0x46CCB8, stride 60)
+// Verified BuildingTable[68] IDs (0x4E99F8, stride 32 / 0x46CCB8, stride 60)
+constexpr int kBldgHall   =  0; // hall_1.3dz  (town hall / civic landmark)
+constexpr int kBldgBarn1  =  1; // barn_1.3dz
+constexpr int kBldgBarn2  =  2; // barn_2.3dz
+constexpr int kBldgBarn3  =  3; // barn_3.3dz
+constexpr int kBldgBarn4  =  4; // barn_4.3dz
+constexpr int kBldgBarn5  =  5; // barn_5.3dz
+constexpr int kBldgHouse1 =  6; // house_1.3dz
+constexpr int kBldgHouse2 =  7; // house_2.3dz
+constexpr int kBldgHouse3 =  8; // house_3.3dz
+constexpr int kBldgStuco1 =  9; // stuco_1.3dz
+constexpr int kBldgStuco2 = 10; // stuco_2.3dz
+constexpr int kBldgStuco3 = 11; // stuco_3.3dz
+constexpr int kBldgStone1 = 12; // stone_1.3dz
+constexpr int kBldgApts   = 13; // apts_1.3dz  (multi-story apartment block)
+constexpr int kBldgShous1 = 14; // shous_1.3dz
+constexpr int kBldgShed1  = 15; // shed_1.3dz
 constexpr int kBldgWare   = 19; // ware_1.3dz  (21.6 x 18.0 x 4.0m)
 constexpr int kBldgGarage = 20; // garag_1.3dz (10.4 x 6.4 x 3.6m)
+constexpr int kBldgOff1   = 21; // off_1.3dz
 constexpr int kBldgOff2   = 22; // off_2.3dz   (19.4 x 7.2 x 7.9m)
+constexpr int kBldgOff3   = 23; // off_3.3dz
 constexpr int kBldgSilo   = 24; // silo_1.3dz  (5.5 x 9.4 x 4.6m)
 constexpr int kBldgTower  = 25; // tower_1.3dz (13.7 x 10.7 x 12.2m)
 constexpr int kBldgTent   = 27; // tent_1.3dz  (6.2 x 6.3 x 4.0m)
 constexpr int kBldgMehos3 = 29; // mehos_3.3dz
-constexpr int kBldgMehos1 = 31; // mehos_1.3dz
-constexpr int kBldgMehos2 = 32; // mehos_2.3dz
-constexpr int kBldgMehos4 = 33; // mehos_4.3dz
+constexpr int kBldgMehos4 = 30; // mehos_4.3dz
+constexpr int kBldgMehos1 = 32; // mehos_1.3dz
+constexpr int kBldgMehos2 = 33; // mehos_2.3dz
 constexpr int kBldgEmp1   = 42; // emp_1.3dz   (10.6 x 1.8 x 4.2m heavy berm / revetment)
 constexpr int kBldgEmp2   = 43; // emp_2.3dz   (6.1 x 1.0 x 2.4m sandbag / AAA pit)
 constexpr int kBldgRadio  = 51; // radio_1.3dz (tall radio tower)
 constexpr int kBldgMicro  = 53; // micro_1.3dz (tall microwave / radar tower)
+constexpr int kBldgTree1  = 54; // tree_1.3dz
+constexpr int kBldgTree2  = 55; // tree_2.3dz
+constexpr int kBldgTree3  = 56; // tree_3.3dz
+constexpr int kBldgTree4  = 57; // tree_4.3dz
+constexpr int kBldgTree5  = 58; // tree_5.3dz
+constexpr int kBldgClust  = 59; // clust_1.3dz
+constexpr int kBldgBush1  = 61; // bush_1.3dz
+constexpr int kBldgBush2  = 62; // bush_2.3dz
 constexpr int kBldgPalm1  = 63; // palm_1.3dz
 constexpr int kBldgPalm2  = 64; // palm_2.3dz
+constexpr int kBldgCyprs  = 66; // cyprs_1.3dz
 
 using AddTownFn         = void(__cdecl*)(int, int, int);
 using PostObjectsLoadFn = void(__cdecl*)();
 using AddRoadFn         = void(__cdecl*)(int, int, int, int, int);
 using SpawnBuildingFn   = void(__cdecl*)(int, int, int, int);
+using GetTerrainTypeFn  = int(__cdecl*)(int, int);
+using RenderOpsOrdersFn = void*(__cdecl*)(const char*);
+using TrackedAllocFn    = void*(__cdecl*)(size_t);
+using CrtFreeFn         = void(__cdecl*)(void*);
+
+constexpr uintptr_t kVaOpsOrdersTextPtr = 0x496768u;
 
 struct DynamicSiteReq {
     bool valid = false;
-    int  type = 0;      // 6=SAM Site, 7=FOB/Missile Depot, 10=Defensive Hull-Down Line
+    int  type = 0;      // 6=SAM Site, 7=FOB/Missile Depot, 8=Industrial Hub, 10=Defensive Hull-Down Line
     int  x256 = 0;      // world coordinate in 256 = 1m units
     int  z256 = 0;
-    float facingRad = 0.0f; // used for TOWN 10 hull-down line orientation
+    float facingRad = 0.0f;
+};
+
+struct ParsedBattle {
+    bool valid = false;
+    std::string raw;
+    std::vector<std::string> lines;
+    std::string world;
+    int bx = 0, bz = 0, a3 = 0, tm = 0, wx = 0, vis = 0;
+    bool hasBlueObj = false;
+    bool isBlueDefense = false;
+    bool hasBlueArty = false;
+    bool hasBlueHeli = false;
+    bool hasBlueFixedWing = false;
+    bool hasBlueUav = false;
+    int blueObjX = 0, blueObjZ = 0;
+    int blueX = 0, blueZ = 0, blueHdg = 0;
+    bool hasBlue = false;
+    uint32_t usedBlueSlots = 0;
+    uint32_t usedBlueSupSlots = 0;
+    int redX = 0, redZ = 0;
+    int redCount = 0;
+};
+
+struct TownSite {
+    int type = 0;
+    int gx = 0; // 100m battle.txt units
+    int gz = 0;
 };
 
 CRITICAL_SECTION g_dirLock;
 bool g_dirLockInit = false;
 bool g_battleDirty = true;
 bool g_hooksInstalled = false;
-int  g_lastOpKind = 0;
+bool g_theaterLoaded = false;
 int  g_seqCounter = 0;
 std::string g_cachedRedirect;
-DirectorOpInfo g_activeOp{};
-DynamicSiteReq g_pendingSite{};
+std::string g_gameRootCached;
+
+TheaterStateStore g_theaterStore{};
+ParsedBattle      g_parsed{};
+DirectorBoardState g_board{};
+DirectorOpOffer   g_activeOffer{};
+bool              g_hasActiveOffer = false;
+DirectorOpInfo    g_activeOp{};
+DynamicSiteReq    g_pendingSite{};
+
+// Live 3D HVT tracking state
+uint64_t          g_hvtUnitMask = 0;
+DirectorHvtStatus g_hvtStatus{};
+uint32_t          g_lastHvtTickMs = 0;
+bool              g_loggedHvtAudit = false;
 
 void EnsureLock() {
     if (!g_dirLockInit) {
         InitializeCriticalSection(&g_dirLock);
         g_dirLockInit = true;
+    }
+}
+
+static const std::string& GetGameRoot() {
+    if (g_gameRootCached.empty()) {
+        char exePath[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+        g_gameRootCached = exePath;
+        size_t slash = g_gameRootCached.find_last_of("\\/");
+        if (slash != std::string::npos) g_gameRootCached.resize(slash);
+    }
+    return g_gameRootCached;
+}
+
+static void EnsureTheaterLoadedLocked() {
+    if (!g_theaterLoaded) {
+        g_theaterLoaded = true;
+        g_theaterStore.Load();
     }
 }
 
@@ -97,7 +197,7 @@ static bool InActiveBattleBox(int x256, int z256) {
 static void RegisterMapTownIcon(int x256, int z256, int stockIconType) {
     int* countPtr = reinterpret_cast<int*>(kVaTownCount);
     int cur = *countPtr;
-    if (cur < 0 || cur >= 30) return; // stay safely inside stock 2D town list capacity
+    if (cur < 0 || cur >= 30) return;
     int idx = cur;
     *countPtr = cur + 1;
     int* entry = reinterpret_cast<int*>(kVaTownList + static_cast<uintptr_t>(idx) * 12u);
@@ -122,34 +222,30 @@ static void SpawnRoadM(int roadType, int cx256, int cz256, float x1M, float z1M,
     fn(roadType, x1, z1, x2, z2);
 }
 
-// Build custom military/industrial landmarks natively using M1TP2's own AddRoad & SpawnBuilding
 static void BuildCustomTown(int x256, int z256, int type, float facingRad = 0.0f) {
     if (!InActiveBattleBox(x256, z256)) return;
 
     if (type == 6) {
-        // TOWN 6: Fortified SA-3 SAM Site (classic 5-berm Soviet star ring + radar/radio + tents + AAA pits)
+        // Fortified SA-3 SAM Compound: open-front star pads matching Platoon 70 (Formation 8: center + +-100m N/S/E/W)
+        // Berms sit ~22m behind/flanking each launcher so ground tanks keep clean direct-fire LOS to spot & destroy SA-3s!
         RegisterMapTownIcon(x256, z256, 3);
-        SpawnRoadM(2, x256, z256, 0.0f, 110.0f, 0.0f, -15.0f);
-        const float ringR = 55.0f;
-        for (int k = 0; k < 5; ++k) {
-            float a0 = k * 6.2831853f / 5.0f;
-            float a1 = (k + 1) * 6.2831853f / 5.0f;
-            SpawnRoadM(2, x256, z256,
-                       std::cos(a0) * ringR, std::sin(a0) * ringR,
-                       std::cos(a1) * ringR, std::sin(a1) * ringR);
-            float deg = a0 * 57.29578f + 90.0f;
-            SpawnBldgM(kBldgEmp1, x256, z256,
-                       std::cos(a0) * (ringR + 8.0f), std::sin(a0) * (ringR + 8.0f), deg);
-        }
-        SpawnBldgM(kBldgMicro, x256, z256, -14.0f, -10.0f, 0.0f);
-        SpawnBldgM(kBldgRadio, x256, z256,  14.0f, -10.0f, 0.0f);
-        SpawnBldgM(kBldgTent,  x256, z256, -16.0f,  14.0f, 15.0f);
-        SpawnBldgM(kBldgTent,  x256, z256,  16.0f,  14.0f, -15.0f);
-        SpawnBldgM(kBldgEmp2,  x256, z256, -48.0f,  48.0f, 45.0f);
-        SpawnBldgM(kBldgEmp2,  x256, z256,  48.0f,  48.0f, 315.0f);
+        SpawnRoadM(2, x256, z256,    0.0f, -100.0f,    0.0f,  100.0f);
+        SpawnRoadM(2, x256, z256, -100.0f,    0.0f,  100.0f,    0.0f);
+        // Backstop revetments offset behind (north/outer flanks of) the 5 SA-3 pads
+        SpawnBldgM(kBldgEmp1,  x256, z256,    0.0f, -124.0f,   0.0f);
+        SpawnBldgM(kBldgEmp1,  x256, z256,  124.0f,  -18.0f,  90.0f);
+        SpawnBldgM(kBldgEmp1,  x256, z256, -124.0f,  -18.0f, 270.0f);
+        SpawnBldgM(kBldgEmp2,  x256, z256,   26.0f,  100.0f,  90.0f);
+        SpawnBldgM(kBldgEmp2,  x256, z256,  -26.0f,  100.0f, 270.0f);
+        // Command/radar support buildings tucked cleanly in the NW/NE quadrants (clear of center & P15 radar pads)
+        SpawnBldgM(kBldgMicro, x256, z256,  -46.0f,  -44.0f,   0.0f);
+        SpawnBldgM(kBldgRadio, x256, z256,   46.0f,  -44.0f,   0.0f);
+        SpawnBldgM(kBldgTent,  x256, z256,  -52.0f,  -24.0f,  15.0f);
+        SpawnBldgM(kBldgTent,  x256, z256,   52.0f,  -24.0f, -15.0f);
+        SpawnBldgM(kBldgEmp2,  x256, z256,  -68.0f,   68.0f,  45.0f);
+        SpawnBldgM(kBldgEmp2,  x256, z256,   68.0f,   68.0f, 315.0f);
         LogPrintf("[WORLD] Built TOWN 6 (Fortified SAM Site) at (%d,%d)m\n", x256 >> 8, z256 >> 8);
     } else if (type == 7) {
-        // TOWN 7: Forward Operating Base (FOB) / SRBM & Supply Depot
         RegisterMapTownIcon(x256, z256, 3);
         SpawnRoadM(1, x256, z256, -110.0f, 0.0f, 110.0f, 0.0f);
         SpawnRoadM(2, x256, z256, 0.0f, -85.0f, 0.0f, 85.0f);
@@ -171,7 +267,6 @@ static void BuildCustomTown(int x256, int z256, int type, float facingRad = 0.0f
         SpawnBldgM(kBldgEmp1,   x256, z256,  78.0f,  64.0f, 225.0f);
         LogPrintf("[WORLD] Built TOWN 7 (FOB / Missile Depot) at (%d,%d)m\n", x256 >> 8, z256 >> 8);
     } else if (type == 8) {
-        // TOWN 8: Industrial / Fuel & Supply Complex
         RegisterMapTownIcon(x256, z256, 2);
         SpawnRoadM(1, x256, z256, -130.0f, 0.0f, 130.0f, 0.0f);
         SpawnRoadM(1, x256, z256, -65.0f, -75.0f, -65.0f, 75.0f);
@@ -190,7 +285,6 @@ static void BuildCustomTown(int x256, int z256, int type, float facingRad = 0.0f
         SpawnBldgM(kBldgRadio,  x256, z256,   0.0f, -62.0f, 0.0f);
         LogPrintf("[WORLD] Built TOWN 8 (Industrial Complex) at (%d,%d)m\n", x256 >> 8, z256 >> 8);
     } else if (type == 9) {
-        // TOWN 9: Desert Oasis & Roadblock Checkpoint
         RegisterMapTownIcon(x256, z256, 5);
         SpawnRoadM(1, x256, z256, -120.0f, 0.0f, 120.0f, 0.0f);
         SpawnRoadM(2, x256, z256, 0.0f, -100.0f, 0.0f, 100.0f);
@@ -212,7 +306,6 @@ static void BuildCustomTown(int x256, int z256, int type, float facingRad = 0.0f
         SpawnBldgM(kBldgEmp2,   x256, z256,  14.0f,  14.0f, 0.0f);
         LogPrintf("[WORLD] Built TOWN 9 (Desert Oasis / Checkpoint) at (%d,%d)m\n", x256 >> 8, z256 >> 8);
     } else if (type == 10) {
-        // TOWN 10: Dynamic Defensive Hull-Down Berm Line (for BLUFOR Defense Ops!)
         float fx = std::cos(facingRad), fz = std::sin(facingRad);
         float rx = -fz, rz = fx;
         float deg = facingRad * 57.29578f;
@@ -229,9 +322,272 @@ static void BuildCustomTown(int x256, int z256, int type, float facingRad = 0.0f
     }
 }
 
+static uint32_t TownRngNext(uint32_t& state) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+static bool IsCurrentWorldDesert() {
+    const char* w = g_activeOp.world[0] ? g_activeOp.world
+                  : (g_board.world[0] ? g_board.world
+                  : (!g_parsed.world.empty() ? g_parsed.world.c_str() : ""));
+    if (!w || !w[0]) return false;
+    return (_strnicmp(w, "iraq", 4) == 0 || _strnicmp(w, "egypt", 5) == 0 ||
+            _strnicmp(w, "lybia", 5) == 0 || _strnicmp(w, "ntc", 3) == 0);
+}
+
+static void BuildExpandedTown(int x256, int z256, int type) {
+    if (!InActiveBattleBox(x256, z256)) return;
+    RegisterMapTownIcon(x256, z256, type);
+
+    const bool desert = IsCurrentWorldDesert();
+    uint32_t rng = static_cast<uint32_t>(x256 * 2654435761u) ^
+                   static_cast<uint32_t>(z256 * 2246822519u) ^
+                   static_cast<uint32_t>(type * 3266489917u);
+    if (rng == 0) rng = 0x13579BDFu;
+
+    // 90-degree cardinal rotation per town so every settlement has a distinct orientation
+    const int rotIdx = static_cast<int>(TownRngNext(rng) & 3u);
+    const float rotDeg = rotIdx * 90.0f;
+    static constexpr float kCos90[4] = { 1.0f,  0.0f, -1.0f,  0.0f };
+    static constexpr float kSin90[4] = { 0.0f,  1.0f,  0.0f, -1.0f };
+    const float cR = kCos90[rotIdx];
+    const float sR = kSin90[rotIdx];
+
+    auto getTerr = reinterpret_cast<GetTerrainTypeFn>(kVaGetTerrainType);
+    auto toWorldX = [&](float lx, float lz) -> int {
+        return x256 + static_cast<int>(std::lround((lx * cR - lz * sR) * 256.0f));
+    };
+    auto toWorldZ = [&](float lx, float lz) -> int {
+        return z256 + static_cast<int>(std::lround((lx * sR + lz * cR) * 256.0f));
+    };
+
+    int roadsSpawned = 0;
+    int bldgsSpawned = 0;
+
+    auto tryRoad = [&](int roadType, float x1, float z1, float x2, float z2) {
+        if (*reinterpret_cast<const int*>(kVaDecalPoolUsed) >= 3400) return;
+        int wx1 = toWorldX(x1, z1), wz1 = toWorldZ(x1, z1);
+        int wx2 = toWorldX(x2, z2), wz2 = toWorldZ(x2, z2);
+        if (getTerr(wx1, wz1) == 7 && getTerr(wx2, wz2) == 7) return;
+        reinterpret_cast<AddRoadFn>(kVaAddRoad)(roadType, wx1, wz1, wx2, wz2);
+        ++roadsSpawned;
+    };
+
+    auto tryBldg = [&](int bldgId, float lx, float lz, float localDeg) {
+        if (*reinterpret_cast<const int*>(kVaBuildingCount) >= 2750) return;
+        int wx = toWorldX(lx, lz);
+        int wz = toWorldZ(lx, lz);
+        if (!InActiveBattleBox(wx, wz)) return;
+        int t = getTerr(wx, wz);
+        // Never drop buildings into lakes/rivers (7), dense forest (6/14), or on top of roads (11/12)
+        if (t == 6 || t == 7 || t == 11 || t == 12 || t == 14) return;
+        reinterpret_cast<SpawnBuildingFn>(kVaSpawnBuilding)(bldgId, wx, wz, DegToBam(localDeg + rotDeg));
+        ++bldgsSpawned;
+    };
+
+    auto pickHouse = [&]() -> int {
+        if (desert) {
+            static constexpr int kDesH[] = { kBldgMehos1, kBldgMehos2, kBldgMehos3, kBldgMehos4 };
+            return kDesH[TownRngNext(rng) % 4];
+        }
+        static constexpr int kEurH[] = {
+            kBldgHouse1, kBldgHouse2, kBldgHouse3,
+            kBldgStuco1, kBldgStuco2, kBldgStuco3,
+            kBldgStone1, kBldgShous1
+        };
+        return kEurH[TownRngNext(rng) % 8];
+    };
+    auto pickUrban = [&]() -> int {
+        if (desert) {
+            static constexpr int kDesU[] = { kBldgOff1, kBldgOff2, kBldgOff3, kBldgApts, kBldgMehos1, kBldgMehos2 };
+            return kDesU[TownRngNext(rng) % 6];
+        }
+        static constexpr int kEurU[] = { kBldgApts, kBldgOff1, kBldgOff2, kBldgOff3, kBldgStuco2, kBldgStone1 };
+        return kEurU[TownRngNext(rng) % 6];
+    };
+    auto pickFarm = [&]() -> int {
+        if (desert) {
+            static constexpr int kDesF[] = { kBldgShed1, kBldgGarage, kBldgWare, kBldgMehos3, kBldgMehos4 };
+            return kDesF[TownRngNext(rng) % 5];
+        }
+        static constexpr int kEurF[] = { kBldgBarn1, kBldgBarn2, kBldgBarn3, kBldgBarn4, kBldgBarn5, kBldgShed1, kBldgGarage };
+        return kEurF[TownRngNext(rng) % 7];
+    };
+    auto pickTree = [&]() -> int {
+        if (desert) {
+            static constexpr int kDesT[] = { kBldgPalm1, kBldgPalm2, kBldgCyprs };
+            return kDesT[TownRngNext(rng) % 3];
+        }
+        // NOTE: Do NOT include kBldgTree5 (58, tree_5.3dz): stock 1998 3dz.cat ships tree_5.3dz
+        // corrupted (shifted +1 byte so numMats=256), overflowing 0x44E660's 5-matrix stack context!
+        static constexpr int kEurT[] = { kBldgTree1, kBldgTree2, kBldgTree3, kBldgTree4, kBldgClust, kBldgBush1, kBldgBush2 };
+        return kEurT[TownRngNext(rng) % 7];
+    };
+    auto jitter = [&](float rangeM) -> float {
+        int r = static_cast<int>(TownRngNext(rng) % 101u) - 50;
+        return (r / 50.0f) * rangeM;
+    };
+
+    if (type == 1) {
+        // ---- TOWN 1: Major Town / City (~520m across, 3x3 paved boulevard grid, ~70-85 bldgs) ----
+        // Spawn street grid FIRST so GetTerrainTypeAtXZ keeps all buildings cleanly off the roads!
+        tryRoad(1, -255.0f,    0.0f,  255.0f,    0.0f); // Main E-W avenue
+        tryRoad(1,    0.0f, -255.0f,    0.0f,  255.0f); // Main N-S avenue
+        tryRoad(1, -210.0f, -120.0f,  210.0f, -120.0f); // North boulevard
+        tryRoad(1, -210.0f,  120.0f,  210.0f,  120.0f); // South boulevard
+        tryRoad(1, -120.0f, -210.0f, -120.0f,  210.0f); // West boulevard
+        tryRoad(1,  120.0f, -210.0f,  120.0f,  210.0f); // East boulevard
+
+        // Central Civic Plaza (buildings recessed >=26m from 0,0 crossroads for wide tank lanes)
+        tryBldg(desert ? kBldgOff2 : kBldgHall,  -30.0f, -30.0f,   0.0f);
+        tryBldg(kBldgTower,                       32.0f, -32.0f,  90.0f);
+        tryBldg(kBldgApts,                       -32.0f,  32.0f, 180.0f);
+        tryBldg(kBldgOff1,                        32.0f,  32.0f, 270.0f);
+
+        // 4 Inner Urban Blocks (center at +-60m, +-60m; ~36m spacing along inner avenues)
+        static constexpr float kQuad[4][2] = { {-1,-1}, {1,-1}, {-1,1}, {1,1} };
+        for (int q = 0; q < 4; ++q) {
+            float sx = kQuad[q][0], sz = kQuad[q][1];
+            // Along main E-W avenue (outer side of block)
+            tryBldg(pickUrban(), sx * 68.0f + jitter(3.0f), sz * 26.0f + jitter(2.0f), sz > 0 ? 0.0f : 180.0f);
+            tryBldg(pickHouse(), sx * 94.0f + jitter(3.0f), sz * 26.0f + jitter(2.0f), sz > 0 ? 0.0f : 180.0f);
+            // Along main N-S avenue
+            tryBldg(pickUrban(), sx * 26.0f + jitter(2.0f), sz * 68.0f + jitter(3.0f), sx > 0 ? 270.0f : 90.0f);
+            tryBldg(pickHouse(), sx * 26.0f + jitter(2.0f), sz * 94.0f + jitter(3.0f), sx > 0 ? 270.0f : 90.0f);
+            // Interior corner facing outer boulevards (+-120m)
+            tryBldg(pickHouse(), sx * 66.0f + jitter(3.0f), sz * 92.0f + jitter(2.0f), sz > 0 ? 180.0f : 0.0f);
+            tryBldg(pickHouse(), sx * 92.0f + jitter(2.0f), sz * 64.0f + jitter(3.0f), sx > 0 ? 90.0f : 270.0f);
+            // Courtyard tree / greenery
+            tryBldg(pickTree(),  sx * 62.0f + jitter(6.0f), sz * 58.0f + jitter(6.0f), 0.0f);
+        }
+
+        // Outer Residential Strips along North, South, West suburbs (outside +-120m ring)
+        for (int side = -1; side <= 1; side += 2) {
+            // North & South outer frontage
+            for (int i = -3; i <= 3; ++i) {
+                if (i == 0) continue; // keep main N-S highway clear
+                float bx = i * 48.0f + jitter(4.0f);
+                if (std::abs(std::abs(bx) - 120.0f) < 22.0f) continue; // keep outer N-S street clear
+                tryBldg(pickHouse(), bx, side * 148.0f + jitter(3.0f), side > 0 ? 0.0f : 180.0f);
+                if ((TownRngNext(rng) % 3) != 0) {
+                    tryBldg(pickHouse(), bx + jitter(5.0f), side * 184.0f + jitter(4.0f), side > 0 ? 180.0f : 0.0f);
+                }
+            }
+            // West outer residential frontage
+            for (int i = -2; i <= 2; ++i) {
+                if (i == 0) continue;
+                float bz = i * 48.0f + jitter(4.0f);
+                if (std::abs(std::abs(bz) - 120.0f) < 22.0f) continue;
+                if (side < 0) {
+                    tryBldg(pickHouse(), -148.0f + jitter(3.0f), bz, 90.0f);
+                    if ((TownRngNext(rng) & 1) == 0) {
+                        tryBldg(pickFarm(), -186.0f + jitter(4.0f), bz + jitter(5.0f), 270.0f);
+                    }
+                }
+            }
+        }
+
+        // East Industrial / Logistics Quarter (x = +152..+215m)
+        tryBldg(kBldgWare,   156.0f, -72.0f, 270.0f);
+        tryBldg(kBldgWare,   156.0f, -34.0f, 270.0f);
+        tryBldg(kBldgWare,   156.0f,  42.0f, 270.0f);
+        tryBldg(kBldgGarage, 156.0f,  82.0f, 270.0f);
+        tryBldg(kBldgOff2,   196.0f, -54.0f,   0.0f);
+        tryBldg(kBldgSilo,   196.0f,  36.0f,   0.0f);
+        tryBldg(kBldgSilo,   196.0f,  52.0f,   0.0f);
+        tryBldg(kBldgSilo,   196.0f,  68.0f,   0.0f);
+        tryBldg(kBldgRadio,  204.0f, -90.0f,   0.0f);
+
+        // Outskirt trees & windbreaks
+        for (int k = 0; k < 10; ++k) {
+            float ang = k * 0.6283185f + jitter(0.15f);
+            float rad = 215.0f + jitter(25.0f);
+            tryBldg(pickTree(), std::cos(ang) * rad, std::sin(ang) * rad, 0.0f);
+        }
+    } else if (type == 2) {
+        // ---- TOWN 2: Medium Town (~360m across, crossroads + parallel streets, ~38-48 bldgs) ----
+        tryRoad(1, -185.0f,   0.0f, 185.0f,   0.0f);
+        tryRoad(1,    0.0f, -185.0f,  0.0f, 185.0f);
+        tryRoad(2, -140.0f, -95.0f, 140.0f, -95.0f);
+        tryRoad(2, -140.0f,  95.0f, 140.0f,  95.0f);
+
+        // Town Center
+        tryBldg(desert ? kBldgOff1 : kBldgHall, -28.0f, -28.0f,   0.0f);
+        tryBldg(kBldgApts,                       28.0f, -28.0f,  90.0f);
+        tryBldg(kBldgOff2,                      -28.0f,  28.0f, 180.0f);
+        tryBldg(kBldgTower,                      28.0f,  28.0f, 270.0f);
+
+        // Main avenue blocks (both sides of E-W and N-S streets)
+        for (int s = -1; s <= 1; s += 2) {
+            for (int i = 1; i <= 3; ++i) {
+                float d = 32.0f + i * 36.0f;
+                tryBldg(pickHouse(), s * d + jitter(3.0f), -26.0f + jitter(2.0f), 180.0f);
+                tryBldg(pickHouse(), s * d + jitter(3.0f),  26.0f + jitter(2.0f),   0.0f);
+            }
+            for (int i = 1; i <= 2; ++i) {
+                float d = 28.0f + i * 34.0f;
+                tryBldg(pickHouse(), -26.0f + jitter(2.0f), s * d + jitter(3.0f),  90.0f);
+                tryBldg(pickHouse(),  26.0f + jitter(2.0f), s * d + jitter(3.0f), 270.0f);
+            }
+            // Outer side-street residential & farms (outside +-95m lanes)
+            for (int i = -2; i <= 2; ++i) {
+                if (i == 0) continue;
+                tryBldg((std::abs(i) == 2) ? pickFarm() : pickHouse(),
+                        i * 48.0f + jitter(4.0f), s * 122.0f + jitter(3.0f), s > 0 ? 0.0f : 180.0f);
+            }
+        }
+
+        // Small local depot / farmyard edge
+        tryBldg(kBldgWare,   132.0f, -64.0f, 270.0f);
+        tryBldg(kBldgGarage, 132.0f,  64.0f, 270.0f);
+        tryBldg(kBldgSilo,  -132.0f, -64.0f,   0.0f);
+
+        for (int k = 0; k < 8; ++k) {
+            float ang = k * 0.785398f + jitter(0.18f);
+            float rad = 148.0f + jitter(18.0f);
+            tryBldg(pickTree(), std::cos(ang) * rad, std::sin(ang) * rad, 0.0f);
+        }
+    } else {
+        // ---- TOWN 3: Rural Village (~230m across, village crossroads, ~18-24 bldgs) ----
+        tryRoad(2, -125.0f,   0.0f, 125.0f,   0.0f);
+        tryRoad(2,    0.0f, -95.0f,   0.0f,  95.0f);
+
+        for (int s = -1; s <= 1; s += 2) {
+            for (int i = 0; i < 3; ++i) {
+                float bx = s * (26.0f + i * 34.0f) + jitter(3.0f);
+                int b1 = (i == 2) ? pickFarm() : pickHouse();
+                int b2 = (i == 2) ? pickFarm() : pickHouse();
+                tryBldg(b1, bx, -24.0f + jitter(2.0f), 180.0f);
+                if (i < 2 || (TownRngNext(rng) & 1) == 0) {
+                    tryBldg(b2, bx,  24.0f + jitter(2.0f),   0.0f);
+                }
+            }
+            tryBldg(pickHouse(), -24.0f + jitter(2.0f), s * 56.0f + jitter(3.0f),  90.0f);
+            tryBldg(pickFarm(),   24.0f + jitter(2.0f), s * 56.0f + jitter(3.0f), 270.0f);
+        }
+        tryBldg(kBldgSilo, -64.0f, -54.0f, 0.0f);
+        tryBldg(kBldgGarage, 64.0f, 54.0f, 0.0f);
+        for (int k = 0; k < 5; ++k) {
+            float ang = k * 1.2566f + jitter(0.2f);
+            float rad = 92.0f + jitter(16.0f);
+            tryBldg(pickTree(), std::cos(ang) * rad, std::sin(ang) * rad, 0.0f);
+        }
+    }
+
+    LogPrintf("[WORLD] Built EXPANDED TOWN %d (%s: %d bldgs, %d roads) at (%d,%d)m\n",
+              type, desert ? "desert" : "euro", bldgsSpawned, roadsSpawned, x256 >> 8, z256 >> 8);
+}
+
 static void __cdecl Hook_AddTown(int x256, int z256, int type) {
     if (type >= 6 && type <= 10) {
         BuildCustomTown(x256, z256, type, 0.0f);
+        return;
+    }
+    if (g_cfg.expandedTowns && type >= 1 && type <= 3) {
+        BuildExpandedTown(x256, z256, type);
         return;
     }
     reinterpret_cast<AddTownFn>(kVaAddTown)(x256, z256, type);
@@ -246,9 +602,43 @@ static void __cdecl Hook_PostObjectsLoad() {
     LeaveCriticalSection(&g_dirLock);
 
     if (req.valid && g_cfg.enhancedCampaignMissions && CampaignIsActive()) {
+        // Safety belt: if a live custom objective site (SAM/FOB/Depot/Berm) touches a dense-forest triangle
+        // in the active 64x64 grid, clear that triangle to open meadow before PostObjectsLoad builds decals & trees!
+        const int tileSz = *reinterpret_cast<const int*>(addr::g_WorldTileSize);
+        if (tileSz == 750 * 256) {
+            const int orgX = *reinterpret_cast<const int*>(addr::g_WorldOriginX);
+            const int orgZ = *reinterpret_cast<const int*>(addr::g_WorldOriginZ);
+            int* terrGrid = reinterpret_cast<int*>(addr::g_WorldTerrainGrid);
+            static constexpr int kOffM[5][2] = {{0,0}, {200,0}, {-200,0}, {0,200}, {0,-200}};
+            for (const auto& o : kOffM) {
+                int lx = req.x256 + o[0] * 256 - orgX;
+                int lz = req.z256 + o[1] * 256 - orgZ;
+                if (lx < 0 || lz < 0 || lx >= 64 * tileSz || lz >= 64 * tileSz) continue;
+                int tx = lx / tileSz, tz = lz / tileSz;
+                int hi = ((lx - tx * tileSz) > (lz - tz * tileSz)) ? 1 : 0;
+                int& cell = terrGrid[(tz * 64 + tx) * 2 + hi];
+                if (cell == 6 || cell == 14) cell = 0;
+            }
+        }
         BuildCustomTown(req.x256, req.z256, req.type, req.facingRad);
     }
+    auto terrFn = reinterpret_cast<GetTerrainTypeFn>(kVaGetTerrainType);
+    const bool desert = IsCurrentWorldDesert();
+    if (WorldDynamicGetTheater() == WorldTheater::Auto) {
+        const char* wn = g_activeOp.world[0] ? g_activeOp.world : g_board.world;
+        if (wn && _strnicmp(wn, "iraq", 4) == 0) {
+            WorldDynamicSetTheater(WorldTheater::GulfOil);
+        } else if (desert) {
+            WorldDynamicSetTheater(WorldTheater::NorthAfrica);
+        } else {
+            WorldDynamicSetTheater(WorldTheater::EuroTemperate);
+        }
+    }
+    WorldDynamicBuildRoadSpurs(terrFn);
+    WorldDynamicPopulateLandmarks(desert, terrFn);
     reinterpret_cast<PostObjectsLoadFn>(kVaPostObjectsLoad)();
+    WorldInfraOnWorldLoaded(desert, terrFn);
+    FoliageWorldLoaded(desert, terrFn);
 }
 
 static bool PatchRelCall(uintptr_t callSite, const uint8_t expected[5], void* targetFn) {
@@ -264,13 +654,7 @@ static bool PatchRelCall(uintptr_t callSite, const uint8_t expected[5], void* ta
     return true;
 }
 
-// ==================== Mission Director v2 Helpers ====================
-
-struct TownSite {
-    int type = 0;
-    int gx = 0; // 100m battle.txt units
-    int gz = 0;
-};
+// ==================== String / File / Platoon Classification Helpers ====================
 
 static std::string ToLowerStr(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -301,6 +685,61 @@ static bool WriteTextFile(const std::string& p, const std::string& body) {
     if (!f) return false;
     bool ok = std::fwrite(body.data(), 1, body.size(), f) == body.size();
     return (std::fclose(f) == 0) && ok;
+}
+
+static int ClampGrid(int v) { return std::clamp(v, 60, 1860); }
+
+static bool IsDesertWorld(const std::string& w) {
+    std::string lo = ToLowerStr(w);
+    return lo == "iraq" || lo == "egypt" || lo == "lybia1" || lo == "lybia2";
+}
+
+static bool IsEuroOrGulfWorld(const std::string& w) {
+    std::string lo = ToLowerStr(w);
+    return lo == "poland" || lo == "mold" || lo == "iraq" || lo == "egypt";
+}
+
+// Verified from PlatoonTable (0x4847E0)
+static bool IsBlueHeliSupport(int pid)      { return pid == 17 || pid == 18 || pid == 21 || pid == 22 || pid == 23; }
+static bool IsBlueFixedWingSupport(int pid) { return pid == 19 || pid == 24 || pid == 89 || pid == 90; }
+static bool IsBlueUavSupport(int pid)       { return pid == 20 || pid == 91; }
+static bool IsBlueArtySupport(int pid)      { return (pid >= 84 && pid <= 88) || pid == 106; }
+static bool IsRedAirSupport(int pid)        { return (pid >= 61 && pid <= 65) || pid == 96; }
+static bool IsRedArtySupport(int pid)       { return (pid >= 92 && pid <= 95) || pid == 107; }
+static bool IsBluePlatoonId(int pid) {
+    return (pid <= 34) || (pid >= 79 && pid <= 91) || (pid >= 99 && pid <= 102) || pid == 104 || pid == 106;
+}
+
+static int DowngradeRedMbt(int pid) {
+    if (pid == 35) return 37; // T-90E -> T-80U
+    if (pid == 36) return 38;
+    if (pid == 37) return 39; // T-80U -> T-72B1
+    if (pid == 38) return 40;
+    if (pid == 39) return 41; // T-72B1 -> T-72M1
+    if (pid == 40) return 42;
+    return pid;
+}
+
+static int LightenRedForEasy(int pid) {
+    if (pid == 35 || pid == 37 || pid == 39) return 41; // downgrade heavy MBTs to T-72M1
+    if (pid == 36 || pid == 38 || pid == 40 || pid == 42) return 60; // tank HQ -> BRDM recon
+    if (pid == 43 || pid == 44) return 45; // BMP-3 -> BMP-2
+    return pid;
+}
+
+static const char* TownTypeLabel(int t) {
+    switch (t) {
+        case 1: return "Urban City";
+        case 2: return "Regional Town";
+        case 3: return "Rural Village";
+        case 4: return "Forward Airbase";
+        case 5: return "Desert Town";
+        case 6: return "Fortified SAM Site";
+        case 7: return "FOB / Missile Depot";
+        case 8: return "Industrial / Fuel Complex";
+        case 9: return "Desert Oasis / Checkpoint";
+        default: return "Tactical Sector";
+    }
 }
 
 static std::vector<TownSite> LoadWorldTowns(const std::string& gameRoot, const std::string& worldName) {
@@ -352,67 +791,186 @@ static std::vector<TownSite> LoadWorldTowns(const std::string& gameRoot, const s
     return out;
 }
 
-static bool FindNearestTownByMask(const std::vector<TownSite>& towns, int cx, int cz,
-                                  int maxDistGrid, uint32_t typeMask, TownSite& out) {
+struct WorldTerrainMap {
+    std::vector<uint8_t> data; // 256x256x2 triangles (750m tiles across 192km theater)
+    bool valid() const { return data.size() == 256u * 256u * 2u; }
+    int sampleMeters(float xM, float zM) const {
+        if (!valid() || xM < 0.f || zM < 0.f || xM >= 192000.f || zM >= 192000.f) return 0;
+        int tx = std::clamp(int(xM / 750.f), 0, 255);
+        int tz = std::clamp(int(zM / 750.f), 0, 255);
+        float u = (xM - tx * 750.f) / 750.f;
+        float v = (zM - tz * 750.f) / 750.f;
+        int hi = (u > v) ? 1 : 0;
+        return data[static_cast<size_t>((tz * 256 + tx) * 2 + hi)];
+    }
+    bool isOpenSite(int gx, int gz, float radM) const {
+        if (!valid()) return true;
+        float cx = gx * 100.f, cz = gz * 100.f;
+        static constexpr float kRing[9][2] = {
+            {0,0}, {1,0}, {-1,0}, {0,1}, {0,-1},
+            {0.707f,0.707f}, {-0.707f,0.707f}, {0.707f,-0.707f}, {-0.707f,-0.707f}
+        };
+        for (const auto& o : kRing) {
+            int t = sampleMeters(cx + o[0] * radM, cz + o[1] * radM);
+            if (t == 6 || t == 7 || t == 14) return false; // dense forest or water
+        }
+        return true;
+    }
+};
+
+static WorldTerrainMap LoadWorldTerrain(const std::string& gameRoot, const std::string& worldName) {
+    WorldTerrainMap out;
+    if (worldName.empty()) return out;
+    std::string path;
+    if (g_cfg.enableMods) {
+        if (!VfsResolvePath("World\\" + worldName + "\\terrain.dat", path)) path.clear();
+    }
+    if (path.empty()) {
+        std::string direct = gameRoot + "\\World\\" + worldName + "\\terrain.dat";
+        if (FileExistsA(direct)) {
+            path = direct;
+        } else {
+            WIN32_FIND_DATAA fd{};
+            HANDLE h = FindFirstFileA((gameRoot + "\\World\\*").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                std::string target = ToLowerStr(worldName);
+                do {
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && ToLowerStr(fd.cFileName) == target) {
+                        std::string cand = gameRoot + "\\World\\" + fd.cFileName + "\\terrain.dat";
+                        if (FileExistsA(cand)) { path = cand; break; }
+                    }
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+        }
+    }
+    if (path.empty()) return out;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    out.data.resize(256u * 256u * 2u);
+    size_t got = std::fread(out.data.data(), 1, out.data.size(), f);
+    std::fclose(f);
+    if (got != out.data.size()) out.data.clear();
+    return out;
+}
+
+static bool FindNearestTownByMask(const std::vector<TownSite>& towns, const TheaterSlot* theater,
+                                  int cx, int cz, int maxDistGrid, uint32_t typeMask, TownSite& out) {
     int bestD2 = maxDistGrid * maxDistGrid;
     bool found = false;
-    for (const auto& t : towns) {
-        if ((typeMask & (1u << t.type)) == 0) continue;
-        int dx = t.gx - cx;
-        int dz = t.gz - cz;
-        int d2 = dx * dx + dz * dz;
-        if (d2 <= bestD2) {
-            bestD2 = d2;
-            out = t;
-            found = true;
+    // Prefer non-cleared sites first; fallback to any site if all nearby were cleared
+    for (int pass = 0; pass < 2 && !found; ++pass) {
+        for (const auto& t : towns) {
+            if ((typeMask & (1u << t.type)) == 0) continue;
+            if (pass == 0 && theater && theater->IsSiteCleared(t.gx, t.gz, t.type)) continue;
+            int dx = t.gx - cx;
+            int dz = t.gz - cz;
+            int d2 = dx * dx + dz * dz;
+            if (d2 <= bestD2) {
+                bestD2 = d2;
+                out = t;
+                found = true;
+            }
         }
     }
     return found;
 }
 
-static int ClampGrid(int v) { return std::clamp(v, 60, 1860); }
+static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
+    out = ParsedBattle{};
+    out.raw = ReadTextFile(path);
+    if (out.raw.empty()) return false;
 
-static bool IsDesertWorld(const std::string& w) {
-    std::string lo = ToLowerStr(w);
-    return lo == "iraq" || lo == "egypt" || lo == "lybia1" || lo == "lybia2";
-}
-
-static bool IsEuroOrGulfWorld(const std::string& w) {
-    std::string lo = ToLowerStr(w);
-    return lo == "poland" || lo == "mold" || lo == "iraq" || lo == "egypt";
-}
-
-static const char* TownTypeLabel(int t) {
-    switch (t) {
-        case 1: return "Urban City";
-        case 2: return "Regional Town";
-        case 3: return "Rural Village";
-        case 4: return "Forward Airbase";
-        case 5: return "Desert Town";
-        case 6: return "Fortified SAM Site";
-        case 7: return "FOB / Missile Depot";
-        case 8: return "Industrial Complex";
-        case 9: return "Desert Oasis / Checkpoint";
-        default: return "Tactical Sector";
+    for (size_t pos = 0; pos < out.raw.size();) {
+        size_t nl = out.raw.find('\n', pos);
+        std::string l = (nl == std::string::npos) ? out.raw.substr(pos) : out.raw.substr(pos, nl - pos);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        out.lines.push_back(std::move(l));
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
     }
+
+    char worldBuf[64]{};
+    bool hasBf = false;
+    long long redSumX = 0, redSumZ = 0;
+
+    for (const auto& l : out.lines) {
+        if (!hasBf && std::sscanf(l.c_str(), "BATTLEFIELD: %63s %d %d %d %d %d %d",
+                                  worldBuf, &out.bx, &out.bz, &out.a3, &out.tm, &out.wx, &out.vis) == 7) {
+            hasBf = true;
+            out.world = worldBuf;
+            continue;
+        }
+        if (l.rfind("ENGAGEMENT: BLUE", 0) == 0) {
+            if (l.find("DEFEND") != std::string::npos || l.find("COUNTER_RECON") != std::string::npos) {
+                out.isBlueDefense = true;
+            }
+            continue;
+        }
+        if (l.rfind("SUPPORT:", 0) == 0) {
+            int spid = 0, sx = 0, sz = 0, sh = 0, sf = 0, stx = 0, stz = 0, sc7 = 0, sc8 = 0;
+            if (std::sscanf(l.c_str(), "SUPPORT: %d %d %d %d %d %d %d %d %d",
+                            &spid, &sx, &sz, &sh, &sf, &stx, &stz, &sc7, &sc8) == 9) {
+                if (IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
+                    out.usedBlueSupSlots |= (1u << sc8);
+                }
+                if (IsBlueArtySupport(spid))      out.hasBlueArty = true;
+                if (IsBlueHeliSupport(spid))      out.hasBlueHeli = true;
+                if (IsBlueFixedWingSupport(spid)) out.hasBlueFixedWing = true;
+                if (IsBlueUavSupport(spid))       out.hasBlueUav = true;
+            }
+            continue;
+        }
+        char otype[64]{};
+        int ox = 0, oz = 0;
+        if (std::sscanf(l.c_str(), "OBJECTIVE: BLUE %63s %d %d", otype, &ox, &oz) == 3) {
+            out.hasBlueObj = true;
+            out.blueObjX = ox;
+            out.blueObjZ = oz;
+            continue;
+        }
+        int pid = 0, x = 0, z = 0, hdg = 0, fm = 0, tx = 0, tz = 0, c7 = 0, c8 = 0;
+        if (std::sscanf(l.c_str(), "PLATOON: %d %d %d %d %d %d %d %d %d",
+                        &pid, &x, &z, &hdg, &fm, &tx, &tz, &c7, &c8) == 9 && x > 0 && z > 0) {
+            if (IsBluePlatoonId(pid)) {
+                if (c8 >= 0 && c8 < 32) out.usedBlueSlots |= (1u << c8);
+                if (!out.hasBlue) {
+                    out.hasBlue = true;
+                    out.blueX = x; out.blueZ = z; out.blueHdg = hdg;
+                }
+            } else {
+                redSumX += x; redSumZ += z; ++out.redCount;
+            }
+        }
+    }
+
+    if (!hasBf || !out.hasBlue) return false;
+    out.redX = (out.redCount > 0) ? int(redSumX / out.redCount) : out.bx;
+    out.redZ = (out.redCount > 0) ? int(redSumZ / out.redCount) : out.bz;
+    out.valid = true;
+    return true;
 }
 
-static std::string ShiftLineCoords(const std::string& line, int dx, int dz) {
-    if (dx == 0 && dz == 0) return line;
+static std::string ShiftLineCoords(const std::string& line, int dx, int dz, int overridePid = -1,
+                                   int overrideBfX = -1, int overrideBfZ = -1) {
     char buf[256];
 
     char wname[64]{};
     int bx = 0, bz = 0, a3 = 0, tm = 0, wx = 0, vis = 0;
     if (std::sscanf(line.c_str(), "BATTLEFIELD: %63s %d %d %d %d %d %d",
                     wname, &bx, &bz, &a3, &tm, &wx, &vis) == 7) {
+        int nbx = (overrideBfX > 0) ? ClampGrid(overrideBfX) : ClampGrid(bx + dx);
+        int nbz = (overrideBfZ > 0) ? ClampGrid(overrideBfZ) : ClampGrid(bz + dz);
+        if (nbx == bx && nbz == bz) return line;
         std::snprintf(buf, sizeof buf, "BATTLEFIELD: %s %d %d %d %d %d %d",
-                      wname, ClampGrid(bx + dx), ClampGrid(bz + dz), a3, tm, wx, vis);
+                      wname, nbx, nbz, a3, tm, wx, vis);
         return buf;
     }
 
     char side[32]{}, otype[64]{};
     int ox = 0, oz = 0;
     if (std::sscanf(line.c_str(), "OBJECTIVE: %31s %63s %d %d", side, otype, &ox, &oz) == 4) {
+        if (dx == 0 && dz == 0) return line;
         std::snprintf(buf, sizeof buf, "OBJECTIVE: %s %s %d %d",
                       side, otype, ClampGrid(ox + dx), ClampGrid(oz + dz));
         return buf;
@@ -423,195 +981,563 @@ static std::string ShiftLineCoords(const std::string& line, int dx, int dz) {
     if (std::sscanf(line.c_str(), "%31s %d %d %d %d %d %d %d %d %d",
                     kw, &pid, &x, &z, &hdg, &fm, &tx, &tz, &c7, &c8) == 10 &&
         (std::strcmp(kw, "PLATOON:") == 0 || std::strcmp(kw, "SUPPORT:") == 0)) {
+        int outPid = (overridePid >= 0) ? overridePid : pid;
+        if (dx == 0 && dz == 0 && outPid == pid) return line;
         int nx  = (x  > 0) ? ClampGrid(x  + dx) : 0;
         int nz  = (z  > 0) ? ClampGrid(z  + dz) : 0;
         int ntx = (tx > 0) ? ClampGrid(tx + dx) : 0;
         int ntz = (tz > 0) ? ClampGrid(tz + dz) : 0;
         std::snprintf(buf, sizeof buf, "%s %d %d %d %d %d %d %d %d %d",
-                      kw, pid, nx, nz, hdg, fm, ntx, ntz, c7, c8);
+                      kw, outPid, nx, nz, hdg, fm, ntx, ntz, c7, c8);
         return buf;
     }
     return line;
 }
 
-static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std::string& gameRoot) {
-    g_pendingSite = DynamicSiteReq{};
-    std::string raw = ReadTextFile(origPath);
-    if (raw.empty()) return false;
+static void FillTheaterSummary(const TheaterSlot& ts, DirectorTheaterSummary& out) {
+    out.valid = (ts.valid != 0);
+    out.iadsStatus = ts.iadsStatus;
+    out.iadsTurns = ts.iadsTurns;
+    out.artyDisruptedTurns = ts.artyDisruptedTurns;
+    out.fuelDegradedTurns = ts.fuelDegradedTurns;
+    out.airbaseControlTurns = ts.airbaseControlTurns;
+    out.reconIntelTurns = ts.reconIntelTurns;
+    std::snprintf(out.lastAfterAction, sizeof out.lastAfterAction, "%s", ts.lastAfterAction);
+}
 
-    std::vector<std::string> lines;
-    for (size_t pos = 0; pos < raw.size();) {
-        size_t nl = raw.find('\n', pos);
-        std::string l = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        lines.push_back(std::move(l));
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
+static int HardAirPolicyFromTheater(const TheaterSlot& ts) {
+    if (ts.iadsStatus == IADS_SUPPRESSED && ts.iadsTurns > 0) return AIR_POLICY_FULL;
+    if (ts.iadsStatus == IADS_DEGRADED   && ts.iadsTurns > 0) return AIR_POLICY_HELI_ONLY;
+    return AIR_POLICY_DENIED;
+}
+
+static int ServiceFixedWingPid(int svc) {
+    return (svc == 1) ? 90 : 89; // USMC: AV-8B Harrier II (90); Army Armor/Cav: A-10 (89)
+}
+
+static int ServiceHeliPid(int svc, bool hasAirbase) {
+    if (svc == 1) return 23;                   // USMC: 2x AH-1W SuperCobra
+    if (svc == 3) return hasAirbase ? 22 : 21; // Army Cav: 2x RAH-66 Comanche or OH-58D + 2x AH-64A
+    return hasAirbase ? 18 : 17;               // Army Armor: AH-64D Longbow or 2x AH-64A
+}
+
+static const char* AirPolicySupportText(int airPolicy, int svc, bool hasAirbase) {
+    if (airPolicy == AIR_POLICY_DENIED) {
+        return "NO AIR SUPPORT (IADS Active - Run SEAD!)";
     }
-
-    char worldBuf[64]{};
-    int bx = 0, bz = 0, a3 = 0, tm = 0, wx = 0, vis = 0;
-    bool hasBf = false;
-    bool hasBlueObj = false;
-    bool isBlueDefense = false;
-    bool hasBlueSupport = false;
-    int blueObjX = 0, blueObjZ = 0;
-    int blueX = 0, blueZ = 0, blueHdg = 0;
-    bool hasBlue = false;
-    uint32_t usedBlueSlots = 0;
-    long long redSumX = 0, redSumZ = 0;
-    int redCount = 0;
-
-    for (const auto& l : lines) {
-        if (!hasBf && std::sscanf(l.c_str(), "BATTLEFIELD: %63s %d %d %d %d %d %d",
-                                  worldBuf, &bx, &bz, &a3, &tm, &wx, &vis) == 7) {
-            hasBf = true;
-            continue;
-        }
-        if (l.rfind("ENGAGEMENT: BLUE", 0) == 0) {
-            if (l.find("DEFEND") != std::string::npos || l.find("COUNTER_RECON") != std::string::npos) {
-                isBlueDefense = true;
-            }
-            continue;
-        }
-        if (l.rfind("SUPPORT:", 0) == 0) {
-            int spid = 0;
-            if (std::sscanf(l.c_str(), "SUPPORT: %d", &spid) == 1 && (spid <= 34 || (spid >= 80 && spid <= 88))) {
-                hasBlueSupport = true;
-            }
-            continue;
-        }
-        char otype[64]{};
-        int ox = 0, oz = 0;
-        if (std::sscanf(l.c_str(), "OBJECTIVE: BLUE %63s %d %d", otype, &ox, &oz) == 3) {
-            hasBlueObj = true;
-            blueObjX = ox;
-            blueObjZ = oz;
-            continue;
-        }
-        int pid = 0, x = 0, z = 0, hdg = 0, fm = 0, tx = 0, tz = 0, c7 = 0, c8 = 0;
-        if (std::sscanf(l.c_str(), "PLATOON: %d %d %d %d %d %d %d %d %d",
-                        &pid, &x, &z, &hdg, &fm, &tx, &tz, &c7, &c8) == 9 && x > 0 && z > 0) {
-            bool isBluePlt = (pid <= 34 || (pid >= 80 && pid <= 88));
-            if (isBluePlt) {
-                if (c8 >= 0 && c8 < 32) usedBlueSlots |= (1u << c8);
-                if (!hasBlue) {
-                    hasBlue = true;
-                    blueX = x; blueZ = z; blueHdg = hdg;
-                }
-            } else {
-                redSumX += x; redSumZ += z; ++redCount;
-            }
-        }
+    if (airPolicy == AIR_POLICY_HELI_ONLY) {
+        if (svc == 1) return "HELI ONLY (AH-1W Cobra; AV-8B Locked)";
+        if (svc == 3) return hasAirbase ? "HELI ONLY (RAH-66 Comanche; A-10 Locked)" : "HELI ONLY (OH-58D/AH-64; A-10 Locked)";
+        return hasAirbase ? "HELI ONLY (AH-64D Longbow; A-10 Locked)" : "HELI ONLY (AH-64A Apache; A-10 Locked)";
     }
-    if (!hasBf || !hasBlue) return false;
-
-    std::string world(worldBuf);
-    int redX = (redCount > 0) ? int(redSumX / redCount) : bx;
-    int redZ = (redCount > 0) ? int(redSumZ / redCount) : bz;
-    int objX = hasBlueObj ? blueObjX : redX;
-    int objZ = hasBlueObj ? blueObjZ : redZ;
-
-    // Look up nearby landmarks from World\<world>\objects.txt (preferring Populated Worlds v2)
-    auto towns = LoadWorldTowns(gameRoot, world);
-    TownSite nearAirbase{}, nearSam{}, nearFob{}, nearTown{}, nearBlueTown{};
-    constexpr uint32_t kTownMask = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 9);
-    bool hasAirbase  = FindNearestTownByMask(towns, objX, objZ, 130, 1u << 4, nearAirbase);
-    bool hasSamSite  = FindNearestTownByMask(towns, objX, objZ, 110, 1u << 6, nearSam);
-    bool hasFobSite  = FindNearestTownByMask(towns, objX, objZ, 110, 1u << 7, nearFob);
-    bool hasTown     = FindNearestTownByMask(towns, objX, objZ,  85, kTownMask, nearTown);
-    bool hasBlueTown = FindNearestTownByMask(towns, blueX, blueZ, 85, kTownMask | (1u << 4) | (1u << 7), nearBlueTown);
-
-    CampaignSnapshot snap{};
-    CampaignGetSnapshot(snap);
-    bool lateCampaign = (snap.wins >= 4);
-    uint32_t seed = static_cast<uint32_t>(snap.wins * 31 + snap.losses * 17 + snap.elapsedHours * 7 +
-                                          bx * 13 + bz * 29 + (++g_seqCounter) * 53);
-
-    int opKind = 0;
-    if (isBlueDefense && (seed % 4u != 0u)) {
-        // Defense posture -> Fortified Defense Battle (Op #6) 75% of the time!
-        opKind = 6;
-    } else {
-        std::vector<int> pool;
-        pool.push_back(1); // SEAD: SA-3 SAM Site Strike
-        pool.push_back(2); // Deep Strike: SRBM / MLRS Depot Raid
-        if (hasAirbase) pool.push_back(3); // Airfield Assault
-        if (hasTown)    pool.push_back(4); // Town / Industrial Strongpoint
-        if (IsEuroOrGulfWorld(world)) pool.push_back(5); // Coalition Armor Task Force
-        pool.push_back(0); // Classic maneuver battle
-
-        std::vector<int> filtered;
-        for (int k : pool) if (k != g_lastOpKind) filtered.push_back(k);
-        if (filtered.empty()) filtered = pool;
-        opKind = filtered[seed % filtered.size()];
+    if (airPolicy == AIR_POLICY_FULL) {
+        if (svc == 1) return "FULL AIR (AV-8B Harrier + AH-1W Cobra)";
+        if (svc == 3) return hasAirbase ? "FULL AIR (A-10 CAS + RAH-66 Comanche)" : "FULL AIR (A-10 CAS + OH-58D/AH-64)";
+        return hasAirbase ? "FULL AIR (A-10 CAS + AH-64D Longbow)" : "FULL AIR (A-10 CAS + AH-64A Apache)";
     }
-    g_lastOpKind = opKind;
+    return "Standard Support Package";
+}
 
-    if (opKind == 0) {
-        g_activeOp = DirectorOpInfo{};
-        g_activeOp.active = true;
-        g_activeOp.opKind = 0;
-        std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", isBlueDefense ? "DEFENSE" : "MANEUVER");
-        std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "MANEUVER ENGAGEMENT");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s",
-                      hasTown ? TownTypeLabel(nearTown.type) : "Open Corridor");
-        std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "OPFOR Armor & Mech Forces");
-        std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "Organic Task Force");
-        std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary,
-                      "Classic dynamic combined-arms clash%s.", hasTown ? " near populated terrain" : "");
-        std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", world.c_str());
-        g_activeOp.objGridX = objX;
-        g_activeOp.objGridZ = objZ;
-        g_cachedRedirect.clear();
-        g_battleDirty = false;
-        LogPrintf("[DIRECTOR] Classic maneuver battle on %s (%d,%d)\n", world.c_str(), bx, bz);
+static void ClampShiftForBattle(const ParsedBattle& pb, int objX, int objZ, int& sx, int& sz) {
+    int minX = std::min(pb.bx, std::min(pb.blueX, objX));
+    int maxX = std::max(pb.bx, std::max(pb.blueX, objX));
+    int minZ = std::min(pb.bz, std::min(pb.blueZ, objZ));
+    int maxZ = std::max(pb.bz, std::max(pb.blueZ, objZ));
+    sx = std::clamp(sx, 80 - minX, 1840 - maxX);
+    sz = std::clamp(sz, 80 - minZ, 1840 - maxZ);
+}
+
+// ==================== Phase A: Prepare 3-4 Selectable Offers for the Pre-Battle Briefing ====================
+
+static bool PrepareBoardLocked(const std::string& battlePath, const std::string& gameRoot) {
+    EnsureTheaterLoadedLocked();
+
+    if (!ParseStockBattle(battlePath, g_parsed)) {
+        g_board = DirectorBoardState{};
         return false;
     }
 
-    // Compute smart coordinate shift onto the chosen landmark
-    int shiftX = 0, shiftZ = 0;
-    if (opKind == 1 && hasSamSite) {
-        shiftX = nearSam.gx - objX;
-        shiftZ = nearSam.gz - objZ;
-    } else if (opKind == 2 && hasFobSite) {
-        shiftX = nearFob.gx - objX;
-        shiftZ = nearFob.gz - objZ;
-    } else if (opKind == 3 && hasAirbase) {
-        shiftX = nearAirbase.gx - objX;
-        shiftZ = nearAirbase.gz - objZ;
-    } else if (opKind == 4 && hasTown) {
-        shiftX = nearTown.gx - objX;
-        shiftZ = nearTown.gz - objZ;
-    } else if (opKind == 6 && hasBlueTown) {
-        shiftX = nearBlueTown.gx - blueX;
-        shiftZ = nearBlueTown.gz - blueZ;
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
+    g_theaterStore.Save();
+
+    // Anchor objective near battlefield center (bx, bz) rather than far off-map delayed rear-echelon units
+    // so the target town/SAM/airfield and 1 km objective ring always sit comfortably inside the 10 km map!
+    int objX = g_parsed.hasBlueObj ? g_parsed.blueObjX : g_parsed.bx;
+    int objZ = g_parsed.hasBlueObj ? g_parsed.blueObjZ : g_parsed.bz;
+    if (!g_parsed.hasBlueObj && g_parsed.redCount > 0) {
+        // Nudge slightly (up to 1.6 km) toward OPFOR from battlefield center, keeping >=3.4 km margin from map edge
+        int dRx = std::clamp(g_parsed.redX - g_parsed.bx, -16, 16);
+        int dRz = std::clamp(g_parsed.redZ - g_parsed.bz, -16, 16);
+        objX = ClampGrid(g_parsed.bx + dRx);
+        objZ = ClampGrid(g_parsed.bz + dRz);
+    }
+    const bool lateCampaign = (snap.wins >= 4);
+    const int shapeDur = ts.ShapingDuration();
+    const bool hasAirbaseCtrl = (ts.airbaseControlTurns > 0);
+    const int hardAirPol = HardAirPolicyFromTheater(ts);
+
+    uint32_t seed = static_cast<uint32_t>(snap.wins * 31 + snap.losses * 17 + snap.elapsedHours * 7 +
+                                          g_parsed.bx * 13 + g_parsed.bz * 29 + (++g_seqCounter) * 53);
+
+    auto towns = LoadWorldTowns(gameRoot, g_parsed.world);
+    auto worldTerr = LoadWorldTerrain(gameRoot, g_parsed.world);
+    TownSite nearAirbase{}, nearSam{}, nearFob{}, nearInd{}, nearTown{}, nearMajorTown{}, nearBlueTown{};
+    constexpr uint32_t kMajorTownMask = (1u << 1) | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 9);
+    constexpr uint32_t kAllTownMask   = kMajorTownMask | (1u << 3);
+    bool hasAirbase    = FindNearestTownByMask(towns, &ts, objX, objZ, 130, 1u << 4, nearAirbase);
+    bool hasSamSite    = FindNearestTownByMask(towns, &ts, objX, objZ, 110, 1u << 6, nearSam);
+    bool hasFobSite    = FindNearestTownByMask(towns, &ts, objX, objZ, 110, 1u << 7, nearFob);
+    bool hasIndSite    = FindNearestTownByMask(towns, &ts, objX, objZ, 110, 1u << 8, nearInd);
+    bool hasMajorTown  = FindNearestTownByMask(towns, &ts, objX, objZ, 120, kMajorTownMask, nearMajorTown);
+    bool hasTown       = hasMajorTown ? true : FindNearestTownByMask(towns, &ts, objX, objZ, 90, kAllTownMask, nearTown);
+    if (hasMajorTown) nearTown = nearMajorTown;
+    bool hasBlueTown   = FindNearestTownByMask(towns, &ts, g_parsed.blueX, g_parsed.blueZ, 95,
+                                               kAllTownMask | (1u << 4) | (1u << 7), nearBlueTown);
+
+    const char* resTankName = (ts.fuelDegradedTurns > 0)
+        ? "T-72M1 (Degraded)"
+        : (lateCampaign ? (IsDesertWorld(g_parsed.world) ? "T-80U" : "T-90E") : "T-72M1");
+    const char* mlrsName = (lateCampaign || !IsDesertWorld(g_parsed.world)) ? "BM9A52 Smerch" : "BM-24 MLRS";
+
+    g_board = DirectorBoardState{};
+    g_board.ready = true;
+    g_board.isDefense = g_parsed.isBlueDefense;
+    g_board.serviceBranch = snap.serviceBranch;
+    std::snprintf(g_board.world, sizeof g_board.world, "%s", g_parsed.world.c_str());
+    FillTheaterSummary(ts, g_board.theater);
+
+    auto addOffer = [&](DirectorOpOffer o) {
+        // Never drop mission objectives, SAM sites, FOBs or strongpoints inside dense forest (6/14) or lakes (7)!
+        if (worldTerr.valid() && o.landmarkType != 4 && !worldTerr.isOpenSite(o.objGridX, o.objGridZ, 220.f)) {
+            int baseX = (o.opKind == 6 || o.opKind == 9) ? g_parsed.blueX : objX;
+            int baseZ = (o.opKind == 6 || o.opKind == 9) ? g_parsed.blueZ : objZ;
+            int origGx = o.objGridX, origGz = o.objGridZ;
+            bool moved = false;
+            for (float radM : {220.f, 120.f}) {
+                for (int r = 1; r <= 24 && !moved; ++r) {
+                    for (int dz = -r; dz <= r && !moved; ++dz) {
+                        for (int dx = -r; dx <= r && !moved; ++dx) {
+                            if (std::abs(dx) != r && std::abs(dz) != r) continue;
+                            int sx = (origGx + dx) - baseX;
+                            int sz = (origGz + dz) - baseZ;
+                            ClampShiftForBattle(g_parsed, baseX, baseZ, sx, sz);
+                            int ngx = ClampGrid(baseX + sx), ngz = ClampGrid(baseZ + sz);
+                            if (worldTerr.isOpenSite(ngx, ngz, radM)) {
+                                o.shiftX = sx; o.shiftZ = sz;
+                                o.objGridX = ngx; o.objGridZ = ngz;
+                                o.landmarkGx = ngx; o.landmarkGz = ngz;
+                                moved = true;
+                            }
+                        }
+                    }
+                }
+                if (moved) break;
+            }
+            if (moved) {
+                char oldTag[32], newTag[32];
+                std::snprintf(oldTag, sizeof oldTag, "grid %d %d", origGx, origGz);
+                std::snprintf(newTag, sizeof newTag, "grid %d %d", o.objGridX, o.objGridZ);
+                std::string s(o.summary);
+                size_t p = s.find(oldTag);
+                if (p != std::string::npos) {
+                    s.replace(p, std::strlen(oldTag), newTag);
+                    std::snprintf(o.summary, sizeof o.summary, "%s", s.c_str());
+                }
+                LogPrintf("[DIRECTOR] Relocated %s objective off forest/water: (%d,%d) -> (%d,%d)\n",
+                          o.posture, origGx, origGz, o.objGridX, o.objGridZ);
+            }
+        }
+        if (g_board.offerCount < 4) g_board.offers[g_board.offerCount++] = o;
+    };
+
+    // Helper: construct SEAD offer (used on both Attack and Defense spoiling raid)
+    auto makeSeadOffer = [&]() -> DirectorOpOffer {
+        DirectorOpOffer o{};
+        o.opKind = 1;
+        o.difficulty = OP_DIFF_MEDIUM;
+        o.airPolicy = AIR_POLICY_STOCK;
+        int sx = hasSamSite ? (nearSam.gx - objX) : 0;
+        int sz = hasSamSite ? (nearSam.gz - objZ) : 0;
+        ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+        o.shiftX = sx; o.shiftZ = sz;
+        o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+        o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 6;
+        o.needsLiveSite = !hasSamSite; o.liveSiteType = 6;
+        std::snprintf(o.posture, sizeof o.posture, "SEAD STRIKE");
+        std::snprintf(o.title, sizeof o.title, "SEAD: SA-3 SAM SITE STRIKE");
+        std::snprintf(o.landmark, sizeof o.landmark, "Fortified SA-3 Compound (5x Berms)");
+        std::snprintf(o.hvts, sizeof o.hvts, "5x SA-3, P15 Radar, ZPU-23, BMP-2 Guard, %s Res.", resTankName);
+        std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Organic Fire Support" : "M109A6 155mm Arty");
+        std::snprintf(o.supportNote, sizeof o.supportNote, "Stock Support + M109A6 Arty");
+        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Full Air CAS (%dt) | >=60%% HVT -> Heli-Only", shapeDur);
+        std::snprintf(o.summary, sizeof o.summary,
+                      "Knock out fortified SA-3 battery & P15 radar at grid %d %d to open the skies for Hard assaults.",
+                      o.objGridX, o.objGridZ);
+        return o;
+    };
+
+    // Helper: construct Deep Strike (SRBM/MLRS) offer
+    auto makeDeepStrikeOffer = [&]() -> DirectorOpOffer {
+        DirectorOpOffer o{};
+        o.opKind = 2;
+        o.difficulty = OP_DIFF_MEDIUM;
+        o.airPolicy = AIR_POLICY_STOCK;
+        int sx = hasFobSite ? (nearFob.gx - objX) : 0;
+        int sz = hasFobSite ? (nearFob.gz - objZ) : 0;
+        ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+        o.shiftX = sx; o.shiftZ = sz;
+        o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+        o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 7;
+        o.needsLiveSite = !hasFobSite; o.liveSiteType = 7;
+        std::snprintf(o.posture, sizeof o.posture, "DEEP STRIKE");
+        std::snprintf(o.title, sizeof o.title, "DEEP STRIKE: SRBM & MLRS DEPOT");
+        std::snprintf(o.landmark, sizeof o.landmark, "FOB / Missile Supply Depot");
+        std::snprintf(o.hvts, sizeof o.hvts, "4x SRBM TEL, 5x %s, BMP-2 Escort, ZPU-23, Inf", mlrsName);
+        std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Organic Fire Support" : "M270 MLRS Battery");
+        std::snprintf(o.supportNote, sizeof o.supportNote, "Stock Support + M270 MLRS");
+        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Strips OPFOR Arty & Delays Reserves (%dt)", shapeDur);
+        std::snprintf(o.summary, sizeof o.summary,
+                      "Raid enemy missile & artillery depot at grid %d %d to silence enemy barrages & counterattacks.",
+                      o.objGridX, o.objGridZ);
+        return o;
+    };
+
+    // Helper: construct Fuel & Industrial Interdiction offer
+    auto makeFuelRaidOffer = [&]() -> DirectorOpOffer {
+        DirectorOpOffer o{};
+        o.opKind = 7;
+        o.difficulty = OP_DIFF_MEDIUM;
+        o.airPolicy = AIR_POLICY_STOCK;
+        int sx = hasIndSite ? (nearInd.gx - objX) : 0;
+        int sz = hasIndSite ? (nearInd.gz - objZ) : 0;
+        ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+        o.shiftX = sx; o.shiftZ = sz;
+        o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+        o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 8;
+        o.needsLiveSite = !hasIndSite; o.liveSiteType = 8;
+        std::snprintf(o.posture, sizeof o.posture, "INTERDICTION");
+        std::snprintf(o.title, sizeof o.title, "FUEL & INDUSTRIAL HUB RAID");
+        std::snprintf(o.landmark, sizeof o.landmark, "Industrial / Fuel Complex");
+        std::snprintf(o.hvts, sizeof o.hvts, "5x ZIL Fuelers, 5x ZIL Trucks, ZPU-23, Inf");
+        std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Organic Fire Support" : "M109A6 DPICM");
+        std::snprintf(o.supportNote, sizeof o.supportNote, "Stock Support + DPICM Arty");
+        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Downgrades OPFOR MBTs & Trims Armor (%dt)", shapeDur);
+        std::snprintf(o.summary, sizeof o.summary,
+                      "Destroy fuel tankers and supply depot at grid %d %d to starve OPFOR heavy armor units.",
+                      o.objGridX, o.objGridZ);
+        return o;
+    };
+
+    if (!g_parsed.isBlueDefense) {
+        // ---- ATTACK / MANEUVER TURN: 4 Offers (Easy, SEAD, Depot/Fuel, Hard Breakthrough) ----
+
+        // Slot 0: [EASY] Recon Probe / Convoy Ambush
+        {
+            DirectorOpOffer o{};
+            o.opKind = 8;
+            o.difficulty = OP_DIFF_EASY;
+            o.airPolicy = AIR_POLICY_STOCK;
+            bool snapEasyTown = hasTown && (std::abs(nearTown.gx - objX) <= 65 && std::abs(nearTown.gz - objZ) <= 65);
+            int sx = snapEasyTown ? (nearTown.gx - objX) : 0;
+            int sz = snapEasyTown ? (nearTown.gz - objZ) : 0;
+            ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+            o.shiftX = sx; o.shiftZ = sz;
+            o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+            o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ;
+            o.landmarkType = snapEasyTown ? nearTown.type : 0;
+            std::snprintf(o.posture, sizeof o.posture, "RECON AMBUSH");
+            std::snprintf(o.title, sizeof o.title, "CONVOY AMBUSH & RECON PROBE");
+            std::snprintf(o.landmark, sizeof o.landmark, "%s", snapEasyTown ? TownTypeLabel(nearTown.type) : "Forward Supply Route");
+            std::snprintf(o.hvts, sizeof o.hvts, "Moving ZIL Supply/Fuel Convoy, BRDM Recon, Light Escort");
+            std::snprintf(o.allies, sizeof o.allies, "Organic Task Force");
+            std::snprintf(o.supportNote, sizeof o.supportNote, "Lighter Opposition | No Enemy CAS/MLRS");
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Recon Intel (1t): UAV Scout + Lighter Garrison");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Low-intensity sweep at grid %d %d. Preserve crews while ambushing enemy supply columns.",
+                          o.objGridX, o.objGridZ);
+            addOffer(o);
+        }
+
+        // Slot 1: [MEDIUM] SEAD: SA-3 SAM Site Strike
+        addOffer(makeSeadOffer());
+
+        // Slot 2: [MEDIUM] Deep Strike (Arty/MLRS) OR Fuel/Industrial Interdiction
+        bool pickFuel = (ts.artyDisruptedTurns > 0 && ts.fuelDegradedTurns == 0) ||
+                        (ts.artyDisruptedTurns == 0 && ts.fuelDegradedTurns == 0 && (seed % 3u == 0u));
+        addOffer(pickFuel ? makeFuelRaidOffer() : makeDeepStrikeOffer());
+
+        // Slot 3: [HARD] Decisive Breakthrough (Airfield Seizure / Coalition Spearhead / Urban Strongpoint)
+        {
+            DirectorOpOffer o{};
+            o.difficulty = OP_DIFF_HARD;
+            o.airPolicy = hardAirPol;
+            o.bonusFrontAdvance = true;
+
+            bool pickCoalition = !hasAirbase && IsEuroOrGulfWorld(g_parsed.world) && ((seed & 1u) != 0);
+            if (hasAirbase) {
+                o.opKind = 3;
+                int sx = nearAirbase.gx - objX, sz = nearAirbase.gz - objZ;
+                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+                o.shiftX = sx; o.shiftZ = sz;
+                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+                o.landmarkGx = nearAirbase.gx; o.landmarkGz = nearAirbase.gz; o.landmarkType = 4;
+                std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
+                std::snprintf(o.title, sizeof o.title, "AIRFIELD ASSAULT & SEIZURE");
+                std::snprintf(o.landmark, sizeof o.landmark, "Forward Airbase (Twin Runways)");
+                std::snprintf(o.hvts, sizeof o.hvts, "Dug-in MBTs, SA-3, ZSU-23/SA-13, Inf, %s Counterattack", resTankName);
+                std::snprintf(o.allies, sizeof o.allies, "%s",
+                              hasAirbaseCtrl ? "M270 MLRS + Forward CAS" : "Organic Task Force");
+                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> +1 Front Advance + Airbase Control (3t: +1t Shaping)");
+                std::snprintf(o.summary, sizeof o.summary,
+                              "High-intensity assault on airbase at grid %d %d. Brace for entrenched AA & %s reserve.",
+                              o.objGridX, o.objGridZ, resTankName);
+            } else if (pickCoalition) {
+                o.opKind = 5;
+                o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold") && ((seed & 2u) != 0);
+                int sx = hasSamSite ? (nearSam.gx - objX) : 0;
+                int sz = hasSamSite ? (nearSam.gz - objZ) : 0;
+                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+                o.shiftX = sx; o.shiftZ = sz;
+                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+                o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 6;
+                o.needsLiveSite = !hasSamSite; o.liveSiteType = 6;
+                std::snprintf(o.posture, sizeof o.posture, "COALITION");
+                std::snprintf(o.title, sizeof o.title, "COALITION ARMOR SPEARHEAD");
+                std::snprintf(o.landmark, sizeof o.landmark, "Fortified Armor & SAM Sector");
+                std::snprintf(o.hvts, sizeof o.hvts, "Heavy OPFOR Armor, 5x SA-3, P15 Radar, %s Res.", resTankName);
+                std::snprintf(o.allies, sizeof o.allies, "%s",
+                              o.useGermanCoalition ? "Leopard 2A5 + Marder II" : "Challenger II + Warrior II");
+                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> +1 Front Advance + Suppresses Sector IADS (2t)");
+                std::snprintf(o.summary, sizeof o.summary,
+                              "Joint NATO breakthrough with %s at grid %d %d against fortified OPFOR line.",
+                              o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II",
+                              o.objGridX, o.objGridZ);
+            } else {
+                o.opKind = 4;
+                int sx = hasTown ? (nearTown.gx - objX) : 0;
+                int sz = hasTown ? (nearTown.gz - objZ) : 0;
+                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+                o.shiftX = sx; o.shiftZ = sz;
+                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+                o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ;
+                o.landmarkType = hasTown ? nearTown.type : 7;
+                // If no large city/town/oasis is nearby (only a tiny rural village or open ground),
+                // fortify the objective with a live TOWN 7 FOB/Strongpoint complex so it's unmistakably fortified in 3D & map!
+                if (!hasMajorTown) {
+                    o.needsLiveSite = true;
+                    o.liveSiteType = 7;
+                }
+                std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
+                std::snprintf(o.title, sizeof o.title, "STRONGPOINT ASSAULT");
+                std::snprintf(o.landmark, sizeof o.landmark, "%s",
+                              hasMajorTown ? TownTypeLabel(nearTown.type) : "Fortified Strongpoint & Depot");
+                std::snprintf(o.hvts, sizeof o.hvts, "Dug-in MBTs, BMP-3, 2x Inf, ZSU-23/SA-13, %s Res.", resTankName);
+                std::snprintf(o.allies, sizeof o.allies, "%s", hasAirbaseCtrl ? "M270 MLRS Support" : "Organic Task Force");
+                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> +1 Front Advance + Clears Strongpoint");
+                std::snprintf(o.summary, sizeof o.summary,
+                              "Storm heavily defended %s at grid %d %d; expect dug-in infantry and %s counterattack.",
+                              o.landmark, o.objGridX, o.objGridZ, resTankName);
+            }
+            std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
+            addOffer(o);
+        }
+
+        // Smart default selection: SEAD if IADS is Active; Hard Breakthrough if IADS is Suppressed/Degraded!
+        if (ts.iadsStatus == IADS_ACTIVE) {
+            g_board.selectedIdx = 1; // SEAD
+        } else {
+            g_board.selectedIdx = g_board.offerCount - 1; // Hard Breakthrough!
+        }
+    } else {
+        // ---- DEFENSE TURN: 3 Offers (Easy/Delay, Medium Spoiling Raid, Hard Fortified Defense) ----
+
+        // Slot 0: [EASY] Fighting Delay / Recon Screen
+        {
+            DirectorOpOffer o{};
+            o.opKind = 9;
+            o.difficulty = OP_DIFF_EASY;
+            o.airPolicy = AIR_POLICY_STOCK;
+            o.objGridX = g_parsed.blueX; o.objGridZ = g_parsed.blueZ;
+            std::snprintf(o.posture, sizeof o.posture, "DELAY SCREEN");
+            std::snprintf(o.title, sizeof o.title, "FIGHTING DELAY & SCREEN");
+            std::snprintf(o.landmark, sizeof o.landmark, "%s", hasBlueTown ? TownTypeLabel(nearBlueTown.type) : "Defensive Screen Line");
+            std::snprintf(o.hvts, sizeof o.hvts, "OPFOR Recon Vanguard & Light Mech");
+            std::snprintf(o.allies, sizeof o.allies, "Organic Task Force");
+            std::snprintf(o.supportNote, sizeof o.supportNote, "Lighter Vanguard | No OPFOR MLRS/CAS");
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Recon Intel (1t) + Preserves Platoon");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Screen the enemy advance guard around grid %d %d to blunt OPFOR momentum safely.",
+                          o.objGridX, o.objGridZ);
+            addOffer(o);
+        }
+
+        // Slot 1: [MEDIUM] Spoiling Raid (SEAD if IADS Active, else SRBM/MLRS Depot)
+        addOffer((ts.iadsStatus == IADS_ACTIVE) ? makeSeadOffer() : makeDeepStrikeOffer());
+
+        // Slot 2: [HARD] Fortified Berm Line Defense
+        {
+            DirectorOpOffer o{};
+            o.opKind = 6;
+            o.difficulty = OP_DIFF_HARD;
+            o.airPolicy = hardAirPol;
+            o.bonusFrontAdvance = true;
+            int sx = hasBlueTown ? (nearBlueTown.gx - g_parsed.blueX) : 0;
+            int sz = hasBlueTown ? (nearBlueTown.gz - g_parsed.blueZ) : 0;
+            ClampShiftForBattle(g_parsed, g_parsed.blueX, g_parsed.blueZ, sx, sz);
+            o.shiftX = sx; o.shiftZ = sz;
+            o.objGridX = ClampGrid(g_parsed.blueX + sx); o.objGridZ = ClampGrid(g_parsed.blueZ + sz);
+            o.needsLiveSite = true; o.liveSiteType = 10;
+            o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold");
+            std::snprintf(o.posture, sizeof o.posture, "DEFENSE");
+            std::snprintf(o.title, sizeof o.title, "FORTIFIED POSITION DEFENSE");
+            std::snprintf(o.landmark, sizeof o.landmark, "%s",
+                          hasBlueTown ? TownTypeLabel(nearBlueTown.type) : "Hull-Down Berm Line (5x emp_1)");
+            std::snprintf(o.hvts, sizeof o.hvts, "OPFOR %s Breakthrough + %s", resTankName, mlrsName);
+            std::snprintf(o.allies, sizeof o.allies, "%s",
+                          IsEuroOrGulfWorld(g_parsed.world)
+                              ? (o.useGermanCoalition ? "Leopard 2A5 + M109A6" : "Challenger II + M109A6")
+                              : "M2A3 IFV + M109A6");
+            std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Repels Offensive (+1 Counter-Push)");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Hold fortified berms at grid %d %d against OPFOR %s breakthrough & %s barrage.",
+                          o.objGridX, o.objGridZ, resTankName, mlrsName);
+            addOffer(o);
+        }
+
+        g_board.selectedIdx = 2; // Default to Fortified Defense
     }
 
-    shiftX = std::clamp(shiftX, 80 - std::min(bx, std::min(blueX, objX)), 1840 - std::max(bx, std::max(blueX, objX)));
-    shiftZ = std::clamp(shiftZ, 80 - std::min(bz, std::min(blueZ, objZ)), 1840 - std::max(bz, std::max(blueZ, objZ)));
+    // Populate preview g_activeOp with currently selected offer so sidebar reflects it immediately
+    if (g_board.offerCount > 0) {
+        const DirectorOpOffer& sel = g_board.offers[g_board.selectedIdx];
+        g_activeOp = DirectorOpInfo{};
+        g_activeOp.active = true;
+        g_activeOp.opKind = sel.opKind;
+        g_activeOp.difficulty = sel.difficulty;
+        g_activeOp.airPolicy = sel.airPolicy;
+        std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", sel.posture);
+        std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s", sel.title);
+        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s", sel.landmark);
+        std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", sel.hvts);
+        std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
+    SyncRequisitionSummaryLocked();
+        std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s", sel.supportNote);
+        std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", sel.rewardNote);
+        std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", sel.summary);
+        std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", g_parsed.world.c_str());
+        g_activeOp.objGridX = sel.objGridX;
+        g_activeOp.objGridZ = sel.objGridZ;
 
+        // Initialize weighted Task Force Requisition budget & default balanced preset for the selected offer
+        g_board.useStockAllies = false;
+        g_board.reqBudget = (sel.opKind == 5) ? 8
+                          : (sel.difficulty == OP_DIFF_EASY) ? 3
+                          : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7;
+        // Default balanced preset applied cleanly via helper below
+    }
+
+    // Apply default balanced Task Force preset (0) now that board & activeOp are populated
+    if (g_board.offerCount > 0) {
+        LeaveCriticalSection(&g_dirLock);
+        CampaignDirectorApplyRequisitionPreset(0);
+        EnterCriticalSection(&g_dirLock);
+    }
+
+    LogPrintf("[DIRECTOR] Prepared %d ops on %s (%s) | IADS=%d(%dt) ARTY=%dt FUEL=%dt AB=%dt | default=#%d (%s)\n",
+              g_board.offerCount, g_parsed.world.c_str(), g_parsed.isBlueDefense ? "DEFEND" : "ATTACK",
+              ts.iadsStatus, ts.iadsTurns, ts.artyDisruptedTurns, ts.fuelDegradedTurns, ts.airbaseControlTurns,
+              g_board.selectedIdx, g_board.offers[g_board.selectedIdx].title);
+    return true;
+}
+
+// ==================== Phase B: Synthesize Final battle.txt from Selected Offer + Theater State ====================
+
+static uint64_t HvtMaskForOp(int opKind, char* labelOut, size_t labelCap) {
+    if (opKind == 1 || opKind == 5) {
+        std::snprintf(labelOut, labelCap, "SA-3 SAM & P15 Radar");
+        return (1ULL << 24) | (1ULL << 25);
+    }
+    if (opKind == 2) {
+        std::snprintf(labelOut, labelCap, "SRBM TEL & MLRS Launchers");
+        return (1ULL << 46) | (1ULL << 47) | (1ULL << 48);
+    }
+    if (opKind == 7 || opKind == 8) {
+        std::snprintf(labelOut, labelCap, "OPFOR Fuel & Supply Convoy");
+        return (1ULL << 42) | (1ULL << 43);
+    }
+    labelOut[0] = '\0';
+    return 0ULL;
+}
+
+static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std::string& gameRoot) {
+    g_pendingSite = DynamicSiteReq{};
+    g_hvtUnitMask = 0;
+    g_hvtStatus = DirectorHvtStatus{};
+    g_loggedHvtAudit = false;
+    g_hasActiveOffer = false;
+
+    if (!g_board.ready || !g_parsed.valid) {
+        std::string srcPath = origPath;
+        if (!FileExistsA(srcPath)) srcPath = gameRoot + "\\Game\\battle.txt";
+        if (!PrepareBoardLocked(srcPath, gameRoot)) return false;
+    }
+    if (!g_board.ready || g_board.offerCount <= 0) return false;
+
+    int selIdx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
+    const DirectorOpOffer sel = g_board.offers[selIdx];
+    g_activeOffer = sel;
+    g_hasActiveOffer = true;
+
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
+    const bool lateCampaign = (snap.wins >= 4);
+    const bool fuelDegraded = (ts.fuelDegradedTurns > 0);
+    const bool artyDisrupted = (ts.artyDisruptedTurns > 0);
+    const bool hasAirbaseCtrl = (ts.airbaseControlTurns > 0);
+    const bool hasReconIntel = (ts.reconIntelTurns > 0);
+
+    const int shiftX = sel.shiftX;
+    const int shiftZ = sel.shiftZ;
+    int objX = g_parsed.hasBlueObj ? g_parsed.blueObjX : g_parsed.bx;
+    int objZ = g_parsed.hasBlueObj ? g_parsed.blueObjZ : g_parsed.bz;
+    if (!g_parsed.hasBlueObj && g_parsed.redCount > 0) {
+        objX = ClampGrid(g_parsed.bx + std::clamp(g_parsed.redX - g_parsed.bx, -16, 16));
+        objZ = ClampGrid(g_parsed.bz + std::clamp(g_parsed.redZ - g_parsed.bz, -16, 16));
+    }
     const int finalObjX  = ClampGrid(objX + shiftX);
     const int finalObjZ  = ClampGrid(objZ + shiftZ);
-    const int finalBlueX = ClampGrid(blueX + shiftX);
-    const int finalBlueZ = ClampGrid(blueZ + shiftZ);
-    const int finalRedX  = ClampGrid(redX + shiftX);
-    const int finalRedZ  = ClampGrid(redZ + shiftZ);
+    const int finalBlueX = ClampGrid(g_parsed.blueX + shiftX);
+    const int finalBlueZ = ClampGrid(g_parsed.blueZ + shiftZ);
+    const int finalRedX  = ClampGrid(g_parsed.redX + shiftX);
+    const int finalRedZ  = ClampGrid(g_parsed.redZ + shiftZ);
+    // Keep BATTLEFIELD center balanced between BLUFOR and Objective so both + landmark stay well inside the 10 km map!
+    const int finalBfX   = ClampGrid((finalBlueX + finalObjX) / 2);
+    const int finalBfZ   = ClampGrid((finalBlueZ + finalObjZ) / 2);
 
-    // Direction vector from BLUFOR toward OPFOR (used for counterattack approaches & defense berms)
     float dirX = float(finalObjX - finalBlueX);
     float dirZ = float(finalObjZ - finalBlueZ);
     float dirL = std::sqrt(dirX * dirX + dirZ * dirZ);
     if (dirL < 1.0f) { dirX = 0.0f; dirZ = -1.0f; dirL = 1.0f; }
     dirX /= dirL; dirZ /= dirL;
 
-    // Reserve MBT escalation: early campaign = T-72M1 (41), late campaign = T-80U (37) or T-90E (35)
-    int reserveTankPid = lateCampaign ? (IsDesertWorld(world) ? 37 : 35) : 41;
-    const char* reserveTankName = (reserveTankPid == 35) ? "T-90E" : (reserveTankPid == 37 ? "T-80U" : "T-72M1");
-    int mlrsPid = (lateCampaign || !IsDesertWorld(world)) ? 74 : 75;
-    const char* mlrsName = (mlrsPid == 74) ? "BM9A52 Smerch" : "BM-24 MLRS";
+    int reserveTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 37 : 35) : 41;
+    int garrisonTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 39 : 37) : 41;
+    if (fuelDegraded) {
+        reserveTankPid  = DowngradeRedMbt(reserveTankPid);
+        garrisonTankPid = DowngradeRedMbt(garrisonTankPid);
+    }
+    int mlrsPid = (lateCampaign || !IsDesertWorld(g_parsed.world)) ? 74 : 75;
 
-    std::vector<std::string> injectLines;
+    // When Weighted Task Force Requisition is active, we strip stock's random extra Blue platoons
+    // (keeping only player slot 0) so slots 6/12/18 are cleanly available for the chosen attachments!
+    const bool useCustomRequisition = g_board.ready && !g_board.useStockAllies;
+    uint32_t usedBlueSlots = useCustomRequisition ? 1u : g_parsed.usedBlueSlots;
+    uint32_t usedBlueSupSlots = g_parsed.usedBlueSupSlots;
+
     auto allocBlueSlot = [&]() -> int {
         static const int kPref[] = {12, 18, 6, 3, 9, 15, 21, 10, 14, 16, 20, 22};
         for (int s : kPref) {
@@ -622,6 +1548,17 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         }
         return 12;
     };
+    auto allocBlueSupSlot = [&]() -> int {
+        for (int s = 0; s < 10; ++s) {
+            if ((usedBlueSupSlots & (1u << s)) == 0) {
+                usedBlueSupSlots |= (1u << s);
+                return s;
+            }
+        }
+        return 7;
+    };
+
+    std::vector<std::string> injectLines;
     auto addPlt = [&](int pid, int x, int z, int hdg, int form, int tx, int tz, int c7, int c8,
                       const char* order1 = nullptr, const char* order2 = nullptr, const char* order3 = nullptr) {
         char buf[160];
@@ -632,162 +1569,314 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (order2 && order2[0]) injectLines.push_back(order2);
         if (order3 && order3[0]) injectLines.push_back(order3);
     };
-    auto addSupport = [&](int pid, int c7, int c8) {
+    auto addOffMapSupport = [&](int pid, int c7) {
         char buf[128];
-        std::snprintf(buf, sizeof buf, "SUPPORT: %d 0 0 0 0 0 0 %d %d", pid, c7, c8);
+        std::snprintf(buf, sizeof buf, "SUPPORT: %d 0 0 0 0 0 0 %d %d", pid, c7, allocBlueSupSlot());
+        injectLines.push_back(buf);
+    };
+    auto addAirSupport = [&](int pid, int c7) {
+        int ax = ClampGrid(finalBlueX - int(std::lround(dirX * 14.0f)));
+        int az = ClampGrid(finalBlueZ - int(std::lround(dirZ * 14.0f)));
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d %d 0 %d %d %d %d",
+                      pid, ax, az, g_parsed.blueHdg, ax, az, c7, allocBlueSupSlot());
+        injectLines.push_back(buf);
+    };
+    auto addRedAirSupport = [&](int pid) {
+        int rx = ClampGrid(finalRedX + int(std::lround(dirX * 18.0f)));
+        int rz = ClampGrid(finalRedZ + int(std::lround(dirZ * 18.0f)));
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d 180 0 %d %d 3 0",
+                      pid, rx, rz, finalBlueX, finalBlueZ);
         injectLines.push_back(buf);
     };
 
-    g_activeOp = DirectorOpInfo{};
-    g_activeOp.active = true;
-    g_activeOp.opKind = opKind;
-    std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", world.c_str());
-    g_activeOp.objGridX = (opKind == 6) ? finalBlueX : finalObjX;
-    g_activeOp.objGridZ = (opKind == 6) ? finalBlueZ : finalObjZ;
+    const int delaySec = artyDisrupted ? 420 : (sel.difficulty == OP_DIFF_HARD ? 150 : 210);
+    char delayCmd[64];
+    std::snprintf(delayCmd, sizeof delayCmd, "ORDER_WPT_SETDELAYTIME: %d", delaySec);
+    auto clampInMapX = [&](int x) { return ClampGrid(std::clamp(x, finalBfX - 36, finalBfX + 36)); };
+    auto clampInMapZ = [&](int z) { return ClampGrid(std::clamp(z, finalBfZ - 36, finalBfZ + 36)); };
 
-    bool addBlueObjLine = !hasBlueObj;
-    int objLineX = g_activeOp.objGridX;
-    int objLineZ = g_activeOp.objGridZ;
-
-    if (opKind == 1) {
-        // SEAD: SA-3 SAM Site Strike + Live TOWN 6 Fortification + Delayed Armor Counterattack + Off-map Arty
-        if (!hasSamSite) {
-            g_pendingSite = {true, 6, finalObjX * 25600, finalObjZ * 25600, 0.0f};
+    // Live custom site request (built in Hook_PostObjectsLoad)
+    if (sel.needsLiveSite && sel.liveSiteType > 0) {
+        if (sel.liveSiteType == 10) {
+            float facing = std::atan2(dirZ, dirX);
+            g_pendingSite = {true, 10, finalBlueX * 25600, finalBlueZ * 25600, facing};
+        } else {
+            g_pendingSite = {true, sel.liveSiteType, finalObjX * 25600, finalObjZ * 25600, 0.0f};
         }
+    }
+
+    // ---- Inject Operation-Specific Forces ----
+    bool hasInjectedRedCas = false;
+    if (sel.opKind == 1) {
+        // SEAD: SA-3 SAM Site Strike
         addPlt(70,  finalObjX,     finalObjZ,     180, 8, finalObjX,     finalObjZ,     2, 21);
         addPlt(71,  finalObjX - 1, finalObjZ + 1, 180, 9, finalObjX - 1, finalObjZ + 1, 2, 20);
         addPlt(105, finalObjX + 3, finalObjZ + 3, 180, 9, finalObjX + 3, finalObjZ + 3, 2, 19);
+        addPlt(45,  finalObjX - 3, finalObjZ + 2, 180, 6, finalObjX - 3, finalObjZ + 2, 2, 18, "LOGIC: LOGIC_MAIN_DEFENSE");
         if (lateCampaign) {
-            addPlt(56, finalObjX - 3, finalObjZ - 2, 180, 8, finalObjX - 3, finalObjZ - 2, 2, 18, "LOGIC: LOGIC_OUTPOST");
+            addPlt(56, finalObjX - 3, finalObjZ - 2, 180, 8, finalObjX - 3, finalObjZ - 2, 2, 16, "LOGIC: LOGIC_OUTPOST");
         }
-        // Delayed armored counterattack reserve from behind the SAM site (4 min delay)
-        int resX = ClampGrid(finalObjX + int(std::lround(dirX * 14.0f)));
-        int resZ = ClampGrid(finalObjZ + int(std::lround(dirZ * 14.0f)));
-        addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 17,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 240");
-        if (!hasBlueSupport) addSupport(85, 3, 0); // M109A6 155mm SPG battery
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "SEAD STRIKE");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "SEAD: SA-3 SAM SITE STRIKE");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "Fortified SA-3 Compound (5x Berms)");
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "5x SA-3, P15 Flat Face, ZPU-23, %s Res.", reserveTankName);
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "%s", hasBlueSupport ? "Organic Fire Support" : "M109A6 155mm Arty Attached");
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Destroy fortified SA-3 battery & P15 radar at grid %d %d; expect %s counterattack.",
-                      finalObjX, finalObjZ, reserveTankName);
-    } else if (opKind == 2) {
-        // Deep Strike: SRBM TEL & MLRS Depot Raid + Live TOWN 7 FOB/Missile Depot
-        if (!hasFobSite) {
-            g_pendingSite = {true, 7, finalObjX * 25600, finalObjZ * 25600, 0.0f};
+        if (!artyDisrupted) {
+            int resX = clampInMapX(finalObjX + int(std::lround(dirX * 11.0f)));
+            int resZ = clampInMapZ(finalObjZ + int(std::lround(dirZ * 11.0f)));
+            addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 17,
+                   "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
         }
+        if (!g_parsed.hasBlueArty) addOffMapSupport(85, 2); // M109A6 HE
+    } else if (sel.opKind == 2) {
+        // Deep Strike: SRBM TEL & MLRS Depot Raid
         addPlt(67,      finalObjX - 2, finalObjZ - 2, 180, 9, finalObjX - 2, finalObjZ - 2, 2, 21);
         addPlt(mlrsPid, finalObjX + 2, finalObjZ - 2, 180, 9, finalObjX + 2, finalObjZ - 2, 2, 20);
         addPlt(105,     finalObjX,     finalObjZ + 3, 180, 9, finalObjX,     finalObjZ + 3, 2, 19);
         addPlt(98,      finalObjX - 2, finalObjZ + 2, 180, 9, finalObjX - 2, finalObjZ + 2, 2, 18, "LOGIC: LOGIC_MAIN_DEFENSE");
-        if (!hasBlueSupport) addSupport(86, 3, 7); // M270 MLRS fire support
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "DEEP STRIKE");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "DEEP STRIKE: SRBM & MLRS RAID");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "FOB / Missile Supply Depot");
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "SRBM TELs, %s, ZPU-23, Inf Garrison", mlrsName);
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "%s", hasBlueSupport ? "Organic Fire Support" : "M270 MLRS Support Attached");
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Raid enemy missile depot at grid %d %d before SRBM & %s launchers relocate.",
-                      finalObjX, finalObjZ, mlrsName);
-    } else if (opKind == 3) {
-        // Airfield Assault: TOWN 4 Airbase + SA-3 + ZPU-23 + Infantry + Delayed Counterattack Reserve
+        addPlt(45,      finalObjX + 3, finalObjZ + 1, 180, 6, finalObjX + 3, finalObjZ + 1, 2, 17, "LOGIC: LOGIC_OUTPOST");
+        if (!g_parsed.hasBlueArty) addOffMapSupport(87, 2); // M270 MLRS (verified P[87])
+    } else if (sel.opKind == 7) {
+        // Fuel & Industrial Hub Raid
+        addPlt(69,  finalObjX - 2, finalObjZ - 1, 180, 9, finalObjX - 2, finalObjZ - 1, 2, 21); // ZIL Fuelers
+        addPlt(68,  finalObjX + 2, finalObjZ - 1, 180, 9, finalObjX + 2, finalObjZ - 1, 2, 20); // ZIL Trucks
+        addPlt(105, finalObjX,     finalObjZ + 3, 180, 9, finalObjX,     finalObjZ + 3, 2, 19);
+        addPlt(98,  finalObjX - 1, finalObjZ + 2, 180, 9, finalObjX - 1, finalObjZ + 2, 2, 18, "LOGIC: LOGIC_MAIN_DEFENSE");
+        addPlt(45,  finalObjX + 4, finalObjZ - 2, 180, 6, finalObjX + 4, finalObjZ - 2, 2, 17, "LOGIC: LOGIC_OUTPOST");
+        if (!g_parsed.hasBlueArty) addOffMapSupport(86, 2); // M109A6 DPICM
+    } else if (sel.opKind == 8) {
+        // Easy: Convoy Ambush & Recon Probe (moving convoy along perpendicular/flank vector!)
+        int destX = clampInMapX(finalObjX - int(std::lround(dirZ * 14.0f)));
+        int destZ = clampInMapZ(finalObjZ + int(std::lround(dirX * 14.0f)));
+        addPlt(69, finalObjX - 1, finalObjZ,     180, 0, destX, destZ, 2, 21); // ZIL Fuelers moving across sector
+        addPlt(68, finalObjX + 2, finalObjZ + 1, 180, 0, destX, destZ, 2, 20); // ZIL Trucks
+        addPlt(60, finalObjX + 3, finalObjZ - 2, 180, 6, finalObjX, finalObjZ, 2, 19, "LOGIC: LOGIC_OUTPOST");
+    } else if (sel.opKind == 3) {
+        // Hard: Airfield Assault & Seizure — Dug-in tanks + SA-3 + 2S6/ZPU-23 + Infantry + Counterattack
+        addPlt(garrisonTankPid, finalObjX - 2, finalObjZ - 2, 180, 6, finalObjX - 2, finalObjZ - 2, 2, 22, "LOGIC: LOGIC_MAIN_DEFENSE");
         addPlt(70,  finalObjX + 3, finalObjZ - 3, 180, 8, finalObjX + 3, finalObjZ - 3, 2, 21);
-        addPlt(105, finalObjX - 3, finalObjZ + 2, 180, 9, finalObjX - 3, finalObjZ + 2, 2, 20);
+        addPlt(56,  finalObjX - 3, finalObjZ + 2, 180, 8, finalObjX - 3, finalObjZ + 2, 2, 20, "LOGIC: LOGIC_MAIN_DEFENSE");
         addPlt(98,  finalObjX + 1, finalObjZ + 1, 180, 9, finalObjX + 1, finalObjZ + 1, 2, 19, "LOGIC: LOGIC_MAIN_DEFENSE");
-        int resX = ClampGrid(finalObjX + int(std::lround(dirX * 15.0f)));
-        int resZ = ClampGrid(finalObjZ + int(std::lround(dirZ * 15.0f)));
+        int resX = clampInMapX(finalObjX + int(std::lround(dirX * 11.0f)));
+        int resZ = clampInMapZ(finalObjZ + int(std::lround(dirZ * 11.0f)));
         addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 18,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 240");
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "ASSAULT");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "AIRFIELD ASSAULT & SEIZURE");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "Forward Airbase (Twin Runways)");
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "SA-3, ZPU-23, Inf Garrison, %s Res.", reserveTankName);
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "Organic Task Force");
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Seize runways & hangars at grid %d %d; brace for delayed %s counterattack.",
-                      finalObjX, finalObjZ, reserveTankName);
-    } else if (opKind == 4) {
-        // Urban / Industrial / Oasis Strongpoint
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
+        if (hasAirbaseCtrl && !g_parsed.hasBlueArty) addOffMapSupport(87, 2);
+    } else if (sel.opKind == 4) {
+        // Hard: Urban / Strongpoint Assault — Dug-in Tank + BMP-3 + 2x Inf + AD right on the town + Counterattack
+        addPlt(garrisonTankPid, finalObjX - 2, finalObjZ - 2, 180, 6, finalObjX - 2, finalObjZ - 2, 2, 21, "LOGIC: LOGIC_MAIN_DEFENSE");
         addPlt(98,  finalObjX - 2, finalObjZ + 1, 180, 9, finalObjX - 2, finalObjZ + 1, 2, 20, "LOGIC: LOGIC_MAIN_DEFENSE");
         addPlt(98,  finalObjX + 2, finalObjZ - 1, 180, 9, finalObjX + 2, finalObjZ - 1, 2, 19, "LOGIC: LOGIC_MAIN_DEFENSE");
-        addPlt(105, finalObjX + 3, finalObjZ + 3, 180, 9, finalObjX + 3, finalObjZ + 3, 2, 18);
-        addPlt(43,  finalObjX - 4, finalObjZ - 2, 180, 6, finalObjX - 4, finalObjZ - 2, 2, 17, "LOGIC: LOGIC_OUTPOST");
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "ASSAULT");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "STRONGPOINT CLEARANCE");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s", TownTypeLabel(nearTown.type));
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "2x OPFOR Inf, Mech Outpost, ZPU-23");
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "Organic Task Force");
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Clear entrenched infantry, mech outpost, and AAA holding %s at grid %d %d.",
-                      TownTypeLabel(nearTown.type), finalObjX, finalObjZ);
-    } else if (opKind == 5) {
-        // NATO Coalition Armor Task Force + Live TOWN 6 SAM Compound at objective
-        bool useGerman = (ToLowerStr(world) == "poland" || ToLowerStr(world) == "mold") && ((seed & 1u) != 0);
-        int allyTank = useGerman ? 33 : 31; // Leopard 2A5 or Challenger II
-        int allyIfv  = useGerman ? 34 : 32; // Marder II or Warrior II
-        addPlt(allyTank, finalBlueX + 4, finalBlueZ - 3, blueHdg, 0, finalBlueX + 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
-        addPlt(allyIfv,  finalBlueX - 4, finalBlueZ - 3, blueHdg, 0, finalBlueX - 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
-        if (!hasSamSite) {
-            g_pendingSite = {true, 6, finalObjX * 25600, finalObjZ * 25600, 0.0f};
+        addPlt(56,  finalObjX + 3, finalObjZ + 2, 180, 8, finalObjX + 3, finalObjZ + 2, 2, 18, "LOGIC: LOGIC_MAIN_DEFENSE");
+        addPlt(43,  finalObjX - 3, finalObjZ + 3, 180, 6, finalObjX - 3, finalObjZ + 3, 2, 17, "LOGIC: LOGIC_OUTPOST");
+        int resX = clampInMapX(finalObjX + int(std::lround(dirX * 11.0f)));
+        int resZ = clampInMapZ(finalObjZ + int(std::lround(dirZ * 11.0f)));
+        addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 16,
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
+        if (hasAirbaseCtrl && !g_parsed.hasBlueArty) addOffMapSupport(87, 2);
+    } else if (sel.opKind == 5) {
+        // Hard: Coalition Armor Spearhead
+        if (!useCustomRequisition) {
+            int allyTank = sel.useGermanCoalition ? 33 : 31;
+            int allyIfv  = sel.useGermanCoalition ? 34 : 32;
+            addPlt(allyTank, finalBlueX + 4, finalBlueZ - 3, g_parsed.blueHdg, 0, finalBlueX + 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+            addPlt(allyIfv,  finalBlueX - 4, finalBlueZ - 3, g_parsed.blueHdg, 0, finalBlueX - 4, finalBlueZ - 3, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         }
+        addPlt(garrisonTankPid, finalObjX - 2, finalObjZ - 2, 180, 6, finalObjX - 2, finalObjZ - 2, 2, 22, "LOGIC: LOGIC_MAIN_DEFENSE");
         addPlt(70, finalObjX + 2, finalObjZ - 2, 180, 8, finalObjX + 2, finalObjZ - 2, 2, 21);
         addPlt(71, finalObjX - 2, finalObjZ + 1, 180, 9, finalObjX - 2, finalObjZ + 1, 2, 20);
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "COALITION");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "COALITION ARMOR TASK FORCE");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "Fortified SAM & Armor Sector");
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "OPFOR Armor, 5x SA-3, P15 Flat Face");
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "%s",
-                      useGerman ? "Leopard 2A5 + Marder II" : "Challenger II + Warrior II");
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Allied %s attached to IVIS; smash OPFOR armor & SA-3 site at grid %d %d.",
-                      useGerman ? "Leopard 2A5/Marder II" : "Challenger II/Warrior II", finalObjX, finalObjZ);
-    } else if (opKind == 6) {
-        // Fortified Defense Op: Live TOWN 10 Hull-Down Berm Line on BLUFOR's side + Allied Flank + OPFOR Breakthrough Wave!
-        float facing = std::atan2(dirZ, dirX);
-        g_pendingSite = {true, 10, finalBlueX * 25600, finalBlueZ * 25600, facing};
-
-        bool useGerman = (ToLowerStr(world) == "poland" || ToLowerStr(world) == "mold");
-        int allyPid = IsEuroOrGulfWorld(world) ? (useGerman ? 33 : 31) : 1; // Coalition MBT or US M2A3
-        addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, blueHdg, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
-        // Delayed OPFOR breakthrough armor + MLRS barrage wave
-        addPlt(reserveTankPid, finalRedX + 3, finalRedZ, 180, 7, finalBlueX, finalBlueZ, 2, 20,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", "ORDER_WPT_SETDELAYTIME: 210");
-        addPlt(mlrsPid, finalRedX - 4, finalRedZ - 4, 180, 9, finalRedX - 4, finalRedZ - 4, 2, 21);
-        if (!hasBlueSupport) addSupport(85, 3, 0);
-
-        std::snprintf(g_activeOp.posture,  sizeof g_activeOp.posture,  "DEFENSE");
-        std::snprintf(g_activeOp.title,    sizeof g_activeOp.title,    "FORTIFIED POSITION DEFENSE");
-        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s",
-                      hasBlueTown ? TownTypeLabel(nearBlueTown.type) : "Hull-Down Berm Line (5x emp_1)");
-        std::snprintf(g_activeOp.hvts,     sizeof g_activeOp.hvts,     "OPFOR %s Breakthrough + %s", reserveTankName, mlrsName);
-        std::snprintf(g_activeOp.allies,   sizeof g_activeOp.allies,   "%s",
-                      allyPid == 33 ? "Leopard 2A5 + M109A6" : (allyPid == 31 ? "Challenger II + M109A6" : "M2A3 IFV + M109A6"));
-        std::snprintf(g_activeOp.summary,  sizeof g_activeOp.summary,
-                      "Hold fortified berms at grid %d %d against OPFOR %s breakthrough & %s fire.",
-                      finalBlueX, finalBlueZ, reserveTankName, mlrsName);
+        int resX = clampInMapX(finalObjX + int(std::lround(dirX * 11.0f)));
+        int resZ = clampInMapZ(finalObjZ + int(std::lround(dirZ * 11.0f)));
+        addPlt(reserveTankPid, resX, resZ, 180, 6, finalObjX, finalObjZ, 2, 19,
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
+    } else if (sel.opKind == 6) {
+        // Hard: Fortified Position Defense — Clamp OPFOR breakthrough & MLRS cleanly inside map bounds
+        if (!useCustomRequisition) {
+            int allyPid = IsEuroOrGulfWorld(g_parsed.world) ? (sel.useGermanCoalition ? 33 : 31) : 2;
+            addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, g_parsed.blueHdg, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+        }
+        int atkX = clampInMapX(finalRedX + 3);
+        int atkZ = clampInMapZ(finalRedZ);
+        addPlt(reserveTankPid, atkX, atkZ, 180, 7, finalBlueX, finalBlueZ, 2, 20,
+               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
+        if (!artyDisrupted) {
+            int mlrsX = clampInMapX(finalRedX - 4);
+            int mlrsZ = clampInMapZ(finalRedZ - 4);
+            addPlt(mlrsPid, mlrsX, mlrsZ, 180, 9, mlrsX, mlrsZ, 2, 21);
+        }
+        if (!g_parsed.hasBlueArty) addOffMapSupport(85, 2);
     }
 
-    // Reassemble enhanced battle.txt
+    // Inject Weighted Requisition Blue Attachments (replacing stock's random Blue platoon rolls cleanly!)
+    if (useCustomRequisition && g_board.reqCount > 0) {
+        static constexpr int kFlankOff[3][2] = {{4, -2}, {-4, -2}, {0, -4}};
+        int form = (sel.opKind == 6 || sel.opKind == 9) ? 6 : 0; // line/defense vs column/wedge
+        for (int ri = 0; ri < g_board.reqCount && ri < 3; ++ri) {
+            int pid = g_board.reqPids[ri];
+            if (pid <= 0) continue;
+            int ax = clampInMapX(finalBlueX + kFlankOff[ri][0]);
+            int az = clampInMapZ(finalBlueZ + kFlankOff[ri][1]);
+            addPlt(pid, ax, az, g_parsed.blueHdg, form, ax, az, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+        }
+    }
+
+    // ---- Apply Interconnected Theater Support Modifiers ----
+    if (sel.difficulty == OP_DIFF_HARD) {
+        int fwPid   = ServiceFixedWingPid(snap.serviceBranch);
+        int heliPid = ServiceHeliPid(snap.serviceBranch, hasAirbaseCtrl);
+        if (sel.airPolicy == AIR_POLICY_FULL) {
+            // Full Air Superiority: service-matched Fixed-Wing CAS + Attack Helos
+            if (!g_parsed.hasBlueFixedWing) addAirSupport(fwPid, 2);
+            if (!g_parsed.hasBlueHeli)      addAirSupport(heliPid, 1);
+        } else if (sel.airPolicy == AIR_POLICY_HELI_ONLY) {
+            // Partial SEAD (>=60% HVT kills): Attack Helos ONLY (fixed-wing stripped below)
+            if (!g_parsed.hasBlueHeli) addAirSupport(heliPid, 1);
+        } else if (sel.airPolicy == AIR_POLICY_DENIED) {
+            // IADS Active: enemy Su-25 CAS threatens un-suppressed Hard assaults!
+            hasInjectedRedCas = true;
+            addRedAirSupport(96);
+        }
+    }
+    if (hasReconIntel && !g_parsed.hasBlueUav) {
+        addOffMapSupport(91, 2); // Friendly Recon UAV
+    }
+
+    // ---- Reassemble battle.txt with Difficulty & Theater Filters ----
     std::string out;
-    out.reserve(raw.size() + 1536);
+    out.reserve(g_parsed.raw.size() + 2048);
     bool injectedObj = false;
     bool injectedPlt = false;
+    const bool replaceBlueObj = (sel.opKind >= 1 && sel.opKind <= 8); // All targeted ops get a crisp 1 km objective right on target!
 
-    for (const auto& origLine : lines) {
-        std::string line = ShiftLineCoords(origLine, shiftX, shiftZ);
+    int keptRedPlatoons = 0;
+    int trimmedRedTanks = 0;
+    // Cap stock OPFOR maneuver platoons by difficulty so injected HVT/garrison forces + stock waves stay balanced
+    // and keep the 512-object engine pool healthy (avoids 54+ OPFOR death-balls on Medium shaping raids).
+    const int maxStockRedPlt = (sel.difficulty == OP_DIFF_EASY)   ? ((sel.opKind == 9) ? 5 : 4)
+                             : (sel.difficulty == OP_DIFF_MEDIUM) ? 5
+                             : 7; // OP_DIFF_HARD
+    const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
+    int reconTrimQuota = hasReconIntel ? 1 : 0;
+    bool skippingOrderLines = false;
+    bool sawRedCas = hasInjectedRedCas;
 
-        if (addBlueObjLine && !injectedObj && line.rfind("ENGAGEMENT: BLUE", 0) == 0) {
+    for (const auto& origLine : g_parsed.lines) {
+        // Replace any stock OBJECTIVE: BLUE line on targeted ops so the 1 km objective always matches the chosen landmark
+        if (replaceBlueObj && origLine.rfind("OBJECTIVE: BLUE", 0) == 0) {
+            continue;
+        }
+        // Check if this line is a follow-up LOGIC:/ORDER_* directive for a skipped platoon
+        bool isFollowUp = (origLine.rfind("LOGIC:", 0) == 0 || origLine.rfind("ORDER_", 0) == 0);
+        if (isFollowUp) {
+            if (skippingOrderLines) continue;
+            // Preserve two distinct staggered waves instead of collapsing Wave 1 & Wave 2 to the same timestamp!
+            int stockDelay = 0;
+            if (sel.difficulty >= OP_DIFF_MEDIUM && !artyDisrupted &&
+                std::sscanf(origLine.c_str(), "ORDER_WPT_SETDELAYTIME: %d", &stockDelay) == 1) {
+                const int wave1Cap = (sel.difficulty == OP_DIFF_HARD) ? 150 : 210;
+                const int wave2Cap = (sel.difficulty == OP_DIFF_HARD) ? 300 : 360;
+                const int lateThresh = (sel.difficulty == OP_DIFF_HARD) ? 360 : 420;
+                int newDelay = stockDelay;
+                if (stockDelay > lateThresh) {
+                    newDelay = wave2Cap;
+                } else if (stockDelay > wave1Cap) {
+                    newDelay = wave1Cap;
+                }
+                if (newDelay != stockDelay) {
+                    char dbuf[64];
+                    std::snprintf(dbuf, sizeof dbuf, "ORDER_WPT_SETDELAYTIME: %d\r\n", newDelay);
+                    out += dbuf;
+                    continue;
+                }
+            }
+            out += origLine + "\r\n";
+            continue;
+        }
+        skippingOrderLines = false;
+
+        // Filter SUPPORT: lines according to Difficulty & Theater State
+        if (origLine.rfind("SUPPORT:", 0) == 0) {
+            int spid = 0;
+            if (std::sscanf(origLine.c_str(), "SUPPORT: %d", &spid) == 1) {
+                // 3-tier IADS Air Lockout (Hard missions only!)
+                if (sel.difficulty == OP_DIFF_HARD) {
+                    if (sel.airPolicy == AIR_POLICY_DENIED && (IsBlueHeliSupport(spid) || IsBlueFixedWingSupport(spid))) {
+                        continue; // Strip ALL friendly air on Hard when IADS is ACTIVE
+                    }
+                    if (sel.airPolicy == AIR_POLICY_HELI_ONLY && IsBlueFixedWingSupport(spid)) {
+                        continue; // Strip Fixed-Wing CAS on Hard when IADS is only DEGRADED (Heli-Only)
+                    }
+                    if (sel.airPolicy == AIR_POLICY_FULL && IsRedAirSupport(spid)) {
+                        continue; // Friendly air superiority suppresses OPFOR CAS
+                    }
+                }
+                if (IsRedAirSupport(spid)) {
+                    // Keep Easy and offensive Medium shaping raids focused on ground/HVT combat (no surprise Mi-28 wipe)
+                    bool stripMedShapingAir = (sel.difficulty == OP_DIFF_MEDIUM &&
+                                               (sel.opKind == 1 || sel.opKind == 2 || sel.opKind == 7));
+                    if (sel.difficulty == OP_DIFF_EASY || stripMedShapingAir || sawRedCas) continue;
+                    sawRedCas = true;
+                }
+                if (IsRedArtySupport(spid)) {
+                    if (sel.difficulty == OP_DIFF_EASY || artyDisrupted) continue;
+                }
+            }
+        }
+
+        // Filter/Scale PLATOON: lines (strip stock random extra Blue platoons when requisition is active)
+        int overridePid = -1;
+        if (origLine.rfind("PLATOON:", 0) == 0) {
+            int pid = 0, px = 0, pz = 0, phdg = 0, pform = 0, ptx = 0, ptz = 0, pc7 = 0, pslot = 0;
+            int nRead = std::sscanf(origLine.c_str(), "PLATOON: %d %d %d %d %d %d %d %d %d",
+                                    &pid, &px, &pz, &phdg, &pform, &ptx, &ptz, &pc7, &pslot);
+            if (nRead >= 1 && IsBluePlatoonId(pid)) {
+                // Keep player's own platoon (pid==0 or slot==0); strip stock random attached Blue platoons
+                if (useCustomRequisition && pid != 0 && pslot != 0) {
+                    skippingOrderLines = true;
+                    continue;
+                }
+            } else if (nRead >= 1 && !IsBluePlatoonId(pid)) {
+                if (keptRedPlatoons >= maxStockRedPlt) {
+                    skippingOrderLines = true;
+                    continue;
+                }
+                if (sel.difficulty == OP_DIFF_EASY) {
+                    overridePid = LightenRedForEasy(pid);
+                    keptRedPlatoons++;
+                } else {
+                    if (reconTrimQuota > 0 && (pid == 43 || pid == 45 || pid == 58 || pid == 59 || pid == 60)) {
+                        --reconTrimQuota;
+                        skippingOrderLines = true;
+                        continue;
+                    }
+                    if (fuelDegraded) {
+                        bool isRedTank = (pid >= 35 && pid <= 42);
+                        if (isRedTank && trimmedRedTanks < fuelTrimQuota) {
+                            ++trimmedRedTanks;
+                            skippingOrderLines = true;
+                            continue;
+                        }
+                        overridePid = DowngradeRedMbt(pid);
+                    }
+                    keptRedPlatoons++;
+                }
+            }
+        }
+
+        std::string line = ShiftLineCoords(origLine, shiftX, shiftZ, overridePid, finalBfX, finalBfZ);
+
+        if (replaceBlueObj && !injectedObj && line.rfind("ENGAGEMENT: BLUE", 0) == 0) {
+            // For targeted offensive site-clearing raids (SEAD/Deep Strike/Fuel/Airfield/Strongpoint),
+            // upgrade MISSION_BLUE_CONTACT -> MISSION_BLUE_DELIBERATE so M1TP2's victory check (0x40EDDB)
+            // enforces redInObj == 0 (cannot declare early victory while SA-3s/HVTs are still alive inside the 1km objective!).
+            bool requireClearObj = (sel.opKind == 1 || sel.opKind == 2 || sel.opKind == 3 ||
+                                    sel.opKind == 4 || sel.opKind == 7);
+            if (requireClearObj) {
+                size_t p = line.find("MISSION_BLUE_CONTACT");
+                if (p != std::string::npos) {
+                    line.replace(p, std::strlen("MISSION_BLUE_CONTACT"), "MISSION_BLUE_DELIBERATE");
+                }
+            }
             out += line + "\r\n";
             char obuf[128];
-            std::snprintf(obuf, sizeof obuf, "OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS %d %d\r\n", objLineX, objLineZ);
+            std::snprintf(obuf, sizeof obuf, "OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS %d %d\r\n", sel.objGridX, sel.objGridZ);
             out += obuf;
             injectedObj = true;
             continue;
@@ -806,15 +1895,71 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     std::string outPath = gameRoot + "\\Game\\m1tp2_director_battle.txt";
     if (!WriteTextFile(outPath, out)) return false;
 
+    // Update active operation info & HVT tracking mask
+    g_activeOp = DirectorOpInfo{};
+    g_activeOp.active = true;
+    g_activeOp.opKind = sel.opKind;
+    g_activeOp.difficulty = sel.difficulty;
+    g_activeOp.airPolicy = sel.airPolicy;
+    std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", sel.posture);
+    std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s", sel.title);
+    std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s", sel.landmark);
+    std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", sel.hvts);
+    std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
+    SyncRequisitionSummaryLocked();
+    std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s", sel.supportNote);
+    std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", sel.rewardNote);
+    std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", sel.summary);
+    std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", g_parsed.world.c_str());
+    g_activeOp.objGridX = sel.objGridX;
+    g_activeOp.objGridZ = sel.objGridZ;
+
+    g_hvtStatus = DirectorHvtStatus{};
+    g_hvtUnitMask = HvtMaskForOp(sel.opKind, g_hvtStatus.label, sizeof g_hvtStatus.label);
+    g_hvtStatus.active = (g_hvtUnitMask != 0);
+
     g_cachedRedirect = outPath;
     g_battleDirty = false;
-    LogPrintf("[DIRECTOR] Op #%d [%s] (%s) on %s grid (%d,%d) [shift %+d,%+d] liveSite=%d -> %s\n",
-              opKind, g_activeOp.posture, g_activeOp.title, world.c_str(),
-              objLineX, objLineZ, shiftX, shiftZ, g_pendingSite.valid ? g_pendingSite.type : 0, outPath.c_str());
+    LogPrintf("[DIRECTOR] Built Op #%d [%s] (%s) diff=%d airPol=%d on %s grid(%d,%d) [shift %+d,%+d] liveSite=%d -> %s\n",
+              sel.opKind, sel.posture, sel.title, sel.difficulty, sel.airPolicy,
+              g_parsed.world.c_str(), sel.objGridX, sel.objGridZ, shiftX, shiftZ,
+              g_pendingSite.valid ? g_pendingSite.type : 0, outPath.c_str());
     return true;
 }
 
+static bool ValidObjPtr(const void* p) {
+    uintptr_t v = reinterpret_cast<uintptr_t>(p);
+    return v >= 0x10000u && v < 0x80000000u;
+}
+
+static char g_customOpsOrdersBuf[4096] = {};
+
+static void* __cdecl Hook_RenderOpsOrdersSurface(const char* stockText) {
+    const char* textToUse = stockText;
+    if (g_cfg.enhancedCampaignMissions && CampaignIsActive()) {
+        const char* custom = CampaignDirectorBuildOpsOrdersText(stockText);
+        if (custom && custom[0]) {
+            size_t len = std::strlen(custom) + 1;
+            char* heapCopy = reinterpret_cast<char*>(reinterpret_cast<TrackedAllocFn>(addr::TrackedAlloc)(len));
+            if (heapCopy) {
+                std::memcpy(heapCopy, custom, len);
+                char* oldPtr = mem<char*>(kVaOpsOrdersTextPtr);
+                if (oldPtr) {
+                    reinterpret_cast<CrtFreeFn>(addr::CrtFree)(oldPtr);
+                }
+                mem<char*>(kVaOpsOrdersTextPtr) = heapCopy;
+                textToUse = heapCopy;
+            } else {
+                textToUse = custom;
+            }
+        }
+    }
+    return reinterpret_cast<RenderOpsOrdersFn>(addr::RenderOpsOrdersSurface)(textToUse);
+}
+
 } // namespace
+
+// ==================== Public API ====================
 
 void CampaignDirectorInstallHooks() {
     if (g_hooksInstalled) return;
@@ -822,9 +1967,11 @@ void CampaignDirectorInstallHooks() {
     static const uint8_t kExpPostLoad[5]  = {0xE8, 0xC9, 0x98, 0x03, 0x00};
     bool ok1 = PatchRelCall(kVaCallAddTown, kExpAddTown, reinterpret_cast<void*>(&Hook_AddTown));
     bool ok2 = PatchRelCall(kVaCallPostObjectsLoad, kExpPostLoad, reinterpret_cast<void*>(&Hook_PostObjectsLoad));
+    bool ok3 = InstallCallVerified(addr::CallRenderOpsOrders, addr::RenderOpsOrdersSurface,
+                                   reinterpret_cast<void*>(&Hook_RenderOpsOrdersSurface));
     g_hooksInstalled = ok1 && ok2;
-    LogPrintf("[DIRECTOR] Custom landmark hooks (AddTown=%s, PostObjectsLoad=%s) installed.\n",
-              ok1 ? "OK" : "SKIP", ok2 ? "OK" : "SKIP");
+    LogPrintf("[DIRECTOR] Custom landmark & briefing hooks (AddTown=%s, PostObjectsLoad=%s, OpsOrders=%s) installed.\n",
+              ok1 ? "OK" : "SKIP", ok2 ? "OK" : "SKIP", ok3 ? "OK" : "SKIP");
 }
 
 void CampaignDirectorOnBattleWrite() {
@@ -832,8 +1979,23 @@ void CampaignDirectorOnBattleWrite() {
     EnterCriticalSection(&g_dirLock);
     g_battleDirty = true;
     g_cachedRedirect.clear();
+    g_parsed = ParsedBattle{};
+    g_board = DirectorBoardState{};
     g_activeOp = DirectorOpInfo{};
     g_pendingSite = DynamicSiteReq{};
+    g_hvtUnitMask = 0;
+    g_hvtStatus = DirectorHvtStatus{};
+    LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorOnBriefingEnter() {
+    if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return;
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    const std::string& root = GetGameRoot();
+    std::string bpath = root + "\\Game\\battle.txt";
+    if (!FileExistsA(bpath)) bpath = "Game\\battle.txt";
+    PrepareBoardLocked(bpath, root);
     LeaveCriticalSection(&g_dirLock);
 }
 
@@ -853,6 +2015,489 @@ std::string CampaignDirectorMaybeRedirectRead(const std::string& origPath, const
     return res;
 }
 
+int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
+    if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return 0;
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    EnsureTheaterLoadedLocked();
+
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
+
+    int bonusAdvance = 0;
+    if (g_hasActiveOffer) {
+        const DirectorOpOffer op = g_activeOffer;
+        const bool hvtCleared = (g_hvtStatus.total > 0 && g_hvtStatus.destroyed * 100 >= g_hvtStatus.total * 60);
+        const int shapeDur = ts.ShapingDuration();
+
+        // Decay existing timers before applying this battle's new outcomes
+        ts.TickDecay();
+
+        if (op.opKind == 1) {
+            // SEAD: Full win -> Full Air (A-10 + Helis); Partial >=60% HVT kills -> Heli-Only!
+            if (won && !playerKia) {
+                ts.iadsStatus = IADS_SUPPRESSED;
+                ts.iadsTurns = shapeDur;
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 6, 4);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "SEAD VICTORY: Sector IADS SUPPRESSED (%dt) - Full Air CAS UNLOCKED on Hard ops!",
+                              shapeDur);
+            } else if (hvtCleared) {
+                ts.iadsStatus = IADS_DEGRADED;
+                ts.iadsTurns = 2;
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 6, 3);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "PARTIAL SEAD (%d/%d HVTs): IADS DEGRADED (2t) - Attack Helos UNLOCKED (Fixed-Wing locked)!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "SEAD FAILED: OPFOR SA-3 umbrella remains ACTIVE - Hard air support still locked.");
+            }
+        } else if (op.opKind == 2) {
+            // Deep Strike: SRBM & MLRS Depot
+            if (won && !playerKia) {
+                ts.artyDisruptedTurns = shapeDur;
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 7, 4);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "DEEP STRIKE VICTORY: OPFOR Artillery & Reserves DISRUPTED (%dt)!", shapeDur);
+            } else if (hvtCleared) {
+                ts.artyDisruptedTurns = 1;
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "PARTIAL RAID (%d/%d HVTs): OPFOR Artillery DISRUPTED (1t)!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "DEEP STRIKE REPELLED: OPFOR rocket & artillery batteries remain operational.");
+            }
+        } else if (op.opKind == 7) {
+            // Fuel & Industrial Interdiction
+            if (won && !playerKia) {
+                ts.fuelDegradedTurns = shapeDur;
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 8, 4);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "FUEL RAID VICTORY: OPFOR Armor Supply DEGRADED (%dt - MBTs downgraded)!", shapeDur);
+            } else if (hvtCleared) {
+                ts.fuelDegradedTurns = 1;
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "PARTIAL FUEL RAID (%d/%d HVTs): OPFOR Armor Supply DEGRADED (1t)!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "FUEL RAID REPELLED: OPFOR armored logistics intact.");
+            }
+        } else if (op.opKind == 8 || op.opKind == 9) {
+            // Easy Recon / Delay Screen
+            if (won && !playerKia) {
+                ts.reconIntelTurns = 1;
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "RECON SUCCESS: Intel Gathered (1t) - Friendly UAV Scout & trimmed OPFOR outpost next op!");
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "RECON DISENGAGED: No theater intel bonus gained.");
+            }
+        } else if (op.opKind == 3) {
+            // Hard: Airfield Assault & Seizure
+            if (won && !playerKia) {
+                ts.airbaseControlTurns = 3;
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 4, 6);
+                bonusAdvance = 1;
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "AIRFIELD SEIZED! +1 Front Advance & Airbase Control (3t: +1t Shaping Bonus + AH-64D)!");
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "AIRFIELD ASSAULT REPULSED: OPFOR still holds the forward runways.");
+            }
+        } else if (op.opKind == 5) {
+            // Hard: Coalition Armor Spearhead
+            if (won && !playerKia) {
+                bonusAdvance = 1;
+                if (ts.iadsStatus < IADS_SUPPRESSED) {
+                    ts.iadsStatus = IADS_SUPPRESSED;
+                    ts.iadsTurns = 2;
+                }
+                ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 6, 4);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "COALITION BREAKTHROUGH! +1 Front Advance & Sector IADS suppressed!");
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "COALITION ASSAULT STALLED: OPFOR line held.");
+            }
+        } else if (op.opKind == 4 || op.opKind == 6) {
+            // Hard: Strongpoint Assault or Fortified Defense
+            if (won && !playerKia) {
+                bonusAdvance = 1;
+                if (op.landmarkType > 0) ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, op.landmarkType, 4);
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "%s VICTORY! +1 Bonus Front Momentum earned!",
+                              op.opKind == 6 ? "FORTIFIED DEFENSE" : "STRONGPOINT");
+            } else {
+                std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
+                              "%s FAILED: OPFOR maintains pressure on the front.",
+                              op.opKind == 6 ? "DEFENSE" : "ASSAULT");
+            }
+        }
+
+        g_theaterStore.Save();
+        LogPrintf("[DIRECTOR] PostBattle won=%d kia=%d hvt=%d/%d -> bonusAdv=%d | %s\n",
+                  won ? 1 : 0, playerKia ? 1 : 0, g_hvtStatus.destroyed, g_hvtStatus.total,
+                  bonusAdvance, ts.lastAfterAction);
+    }
+
+    g_hasActiveOffer = false;
+    g_hvtUnitMask = 0;
+    LeaveCriticalSection(&g_dirLock);
+    return bonusAdvance;
+}
+
+void CampaignDirectorTick3D() {
+    if (!g_cfg.enhancedCampaignMissions || !g_stats.inGlide3D || !CampaignIsActive()) return;
+    uint32_t nowMs = GetTickCount();
+    if (nowMs - g_lastHvtTickMs < 500u) return;
+    g_lastHvtTickMs = nowMs;
+
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    if (g_hvtUnitMask == 0) {
+        LeaveCriticalSection(&g_dirLock);
+        return;
+    }
+
+    int count = mem<int32_t>(addr::g_ObjectCount);
+    if (count < 0 || count > 512) count = 512;
+    const uint32_t playerSide = mem<uint32_t>(addr::g_PlayerSide);
+    const uint32_t* slots = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(addr::g_ObjectSlots));
+
+    int foundTotal = 0;
+    int foundAlive = 0;
+    for (int i = 0; i < count; ++i) {
+        const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(slots[i]));
+        if (!ValidObjPtr(obj)) continue;
+        int32_t objType = *reinterpret_cast<const int32_t*>(obj + 0x38);
+        if (objType != 1) continue; // vehicle only
+        int32_t unitType = *reinterpret_cast<const int32_t*>(obj + 0x74);
+        if (unitType < 0 || unitType >= 64) continue;
+        if ((g_hvtUnitMask & (1ULL << static_cast<uint32_t>(unitType))) == 0) continue;
+
+        const uint8_t* td = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
+        if (!ValidObjPtr(td)) continue;
+        uint32_t sideBits = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
+        if (sideBits == playerSide) continue; // enemy HVTs only
+
+        ++foundTotal;
+        bool isAlive = (*reinterpret_cast<const uint8_t*>(td + 0x30) != 0);
+        if (isAlive) {
+            ++foundAlive;
+        }
+        if (!g_loggedHvtAudit) {
+            float hx = *reinterpret_cast<const int32_t*>(obj + 0x40) / 256.0f;
+            float hy = *reinterpret_cast<const int32_t*>(obj + 0x44) / 256.0f;
+            float hz = *reinterpret_cast<const int32_t*>(obj + 0x48) / 256.0f;
+            int32_t modelId = *reinterpret_cast<const int32_t*>(obj + 0x3C);
+            uint32_t flags = *reinterpret_cast<const uint32_t*>(td + 0x30);
+            LogPrintf("[DIRECTOR] HVT #%d: unit=%d pos=(%.0f,%.1f,%.0f)m grid(%.1f,%.1f) model=%d flags=0x%08X alive=%d\n",
+                      foundTotal, unitType, hx, hy, hz, hx / 100.0f, hz / 100.0f, modelId, flags, isAlive ? 1 : 0);
+        }
+    }
+    if (!g_loggedHvtAudit && foundTotal > 0) {
+        g_loggedHvtAudit = true;
+        int32_t objType = mem<int32_t>(0x87AAA4u);
+        float ox = mem<int32_t>(0x87AAA8u) / 256.0f;
+        float oz = mem<int32_t>(0x87AAACu) / 256.0f;
+        LogPrintf("[DIRECTOR] HVT Audit complete: %d/%d alive | BLUE objType=%d at (%.0f,%.0f)m grid(%.1f,%.1f)\n",
+                  foundAlive, foundTotal, objType, ox, oz, ox / 100.0f, oz / 100.0f);
+    }
+
+    if (foundTotal > g_hvtStatus.total) g_hvtStatus.total = foundTotal;
+    if (g_hvtStatus.total > 0) {
+        g_hvtStatus.alive = foundAlive;
+        g_hvtStatus.destroyed = std::max(0, g_hvtStatus.total - foundAlive);
+        if (!g_hvtStatus.thresholdMet && (g_hvtStatus.destroyed * 100 >= g_hvtStatus.total * 60)) {
+            g_hvtStatus.thresholdMet = true;
+            g_hvtStatus.justMetThreshold = true;
+            if (g_activeOp.opKind == 1 || g_activeOp.opKind == 5) {
+                std::snprintf(g_hvtStatus.bannerText, sizeof g_hvtStatus.bannerText,
+                              "HVT THRESHOLD MET (%d/%d): Sector IADS crippled - Air Support unlocked next op!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            } else if (g_activeOp.opKind == 2) {
+                std::snprintf(g_hvtStatus.bannerText, sizeof g_hvtStatus.bannerText,
+                              "HVT THRESHOLD MET (%d/%d): OPFOR Missile/MLRS Depot crippled!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            } else {
+                std::snprintf(g_hvtStatus.bannerText, sizeof g_hvtStatus.bannerText,
+                              "HVT THRESHOLD MET (%d/%d): OPFOR Supply Convoy crippled!",
+                              g_hvtStatus.destroyed, g_hvtStatus.total);
+            }
+            LogPrintf("[DIRECTOR] %s\n", g_hvtStatus.bannerText);
+        }
+    }
+    LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorGetBoard(DirectorBoardState& out) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    out = g_board;
+    LeaveCriticalSection(&g_dirLock);
+}
+
+static const char* RequisitionUnitLabel(int pid) {
+    switch (pid) {
+        case 1:  return "M1A2 Abrams (4x)";
+        case 2:  return "M2A3 Bradley (4x)";
+        case 3:  return "M-113A3 APC (4x)";
+        case 4:  return "HMMWV TOW (2x)";
+        case 5:  return "M-901 ITOW (2x)";
+        case 6:  return "Avenger AA (2x)";
+        case 7:  return "M5 ADV AA (2x)";
+        case 8:  return "M-106 Mortar (2x)";
+        case 9:  return "M3A3 CFV (3x)";
+        case 10: return "HMMWV Recon (4x)";
+        case 11: return "LAV-25 (4x)";
+        case 12: return "LAV-AT (2x)";
+        case 13: return "HMMWV TOW (3x)";
+        case 14: return "AAV-7A1 APC (4x)";
+        case 15: return "LAV-ADV AA (2x)";
+        case 16: return "LAV-M Mortar (2x)";
+        case 31: return "Challenger II (4x)";
+        case 32: return "Warrior II (4x)";
+        case 33: return "Leopard 2A5 (4x)";
+        case 34: return "Marder II (4x)";
+        case 80: return "Challenger II (2x)";
+        case 81: return "Leopard 2A5 (2x)";
+        default: return "Attached Plt";
+    }
+}
+
+static int RequisitionUnitCost(int pid) {
+    switch (pid) {
+        case 1: case 31: case 33: return 6;
+        case 2: case 9: case 32: case 34: case 80: case 81: return 4;
+        case 5: case 7: case 11: case 12: case 13: case 15: return 3;
+        default: return 2;
+    }
+}
+
+int CampaignDirectorGetRequisitionCatalog(int serviceBranch, const char* world, bool isCoalition,
+                                          RequisitionUnit* out, int maxOut) {
+    if (!out || maxOut <= 0) return 0;
+    int n = 0;
+    auto push = [&](int pid, const char* role) {
+        if (n < maxOut) out[n++] = {pid, RequisitionUnitCost(pid), RequisitionUnitLabel(pid), role};
+    };
+    std::string w = world ? ToLowerStr(world) : std::string();
+    const bool euroCoal = (w == "poland" || w == "mold");
+    const bool gulfCoal = (w == "iraq" || w == "egypt");
+
+    if (isCoalition && euroCoal) {
+        push(33, "MBT"); push(81, "MBT"); push(34, "IFV");
+        push(80, "MBT"); push(32, "IFV");
+    } else if (isCoalition && gulfCoal) {
+        push(31, "MBT"); push(80, "MBT"); push(32, "IFV");
+    }
+
+    if (serviceBranch == 1) { // USMC
+        push(1,  "MBT");
+        push(11, "Recon");
+        push(12, "ATGM");
+        push(15, "AA");
+        push(13, "ATGM");
+        push(14, "APC");
+        push(16, "Mortar");
+        push(4,  "ATGM");
+    } else { // US Army (2=Army, 3=Army Future)
+        push(1,  "MBT");
+        push(2,  "IFV");
+        push(9,  "Cav");
+        push(5,  "ATGM");
+        push(7,  "AA");
+        push(13, "ATGM");
+        push(6,  "AA");
+        push(10, "Scout");
+        push(8,  "Mortar");
+        push(3,  "APC");
+    }
+    if (!isCoalition && euroCoal) {
+        push(81, "MBT"); push(34, "IFV");
+    } else if (!isCoalition && gulfCoal) {
+        push(80, "MBT"); push(32, "IFV");
+    }
+    return n;
+}
+
+void SyncRequisitionSummaryLocked() {
+    if (!g_board.ready || g_board.offerCount <= 0) return;
+    int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
+    if (g_board.useStockAllies) {
+        std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", g_board.offers[idx].allies);
+        return;
+    }
+    if (g_board.reqCount <= 0) {
+        std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "Organic Platoon Only (0/%d pts)", g_board.reqBudget);
+        return;
+    }
+    std::string s;
+    for (int i = 0; i < g_board.reqCount && i < 3; ++i) {
+        if (i > 0) s += " + ";
+        s += RequisitionUnitLabel(g_board.reqPids[i]);
+    }
+    std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", s.c_str());
+}
+
+static void ApplyRequisitionPresetLocked(int presetIdx) {
+    if (!g_board.ready || g_board.offerCount <= 0) return;
+    int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
+    const DirectorOpOffer& sel = g_board.offers[idx];
+    g_board.reqBudget = (sel.opKind == 5) ? 8
+                      : (sel.difficulty == OP_DIFF_EASY) ? 3
+                      : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7;
+    g_board.reqPresetIdx = presetIdx;
+    g_board.reqCount = 0;
+    g_board.reqSpent = 0;
+    g_battleDirty = true;
+
+    if (presetIdx == 3) {
+        g_board.useStockAllies = true;
+        SyncRequisitionSummaryLocked();
+        return;
+    }
+    g_board.useStockAllies = false;
+
+    auto addUnit = [&](int pid) {
+        int c = RequisitionUnitCost(pid);
+        if (g_board.reqCount < 3 && g_board.reqSpent + c <= g_board.reqBudget) {
+            g_board.reqPids[g_board.reqCount++] = pid;
+            g_board.reqSpent += c;
+        }
+    };
+
+    const bool usmc = (g_board.serviceBranch == 1);
+    const bool isCoal = (sel.opKind == 5);
+    const bool euroCoal = (ToLowerStr(g_board.world) == "poland" || ToLowerStr(g_board.world) == "mold");
+    const int b = g_board.reqBudget;
+
+    if (presetIdx == 0) { // Balanced Combined Arms
+        if (isCoal && b >= 8) {
+            if (euroCoal) { addUnit(81); addUnit(34); } // 2x Leopard 2A5 (4) + Marder II (4)
+            else          { addUnit(80); addUnit(32); } // 2x Challenger II (4) + Warrior II (4)
+        } else if (usmc) {
+            if (b >= 7)      { addUnit(11); addUnit(15); } // LAV-25 (3) + LAV-ADV (3)
+            else if (b >= 5) { addUnit(11); addUnit(14); } // LAV-25 (3) + AAV-7A1 (2)
+            else             { addUnit(11); }              // LAV-25 (3)
+        } else {
+            if (b >= 7)      { addUnit(2); addUnit(7); }   // M2A3 Bradley (4) + M5 ADV (3)
+            else if (b >= 5) { addUnit(2); }               // M2A3 Bradley (4)
+            else             { addUnit(5); }               // M-901 ITOW (3)
+        }
+    } else if (presetIdx == 1) { // Heavy Armor / Firepower
+        if (isCoal && b >= 8) {
+            addUnit(euroCoal ? 33 : 31); // 4x Leopard 2A5 / Challenger II (6)
+            addUnit(usmc ? 4 : 6);       // HMMWV TOW / Avenger (2)
+        } else if (b >= 7) {
+            addUnit(1);                  // 4x M1A2 Abrams (6)
+        } else if (b >= 5) {
+            if (usmc) { addUnit(12); addUnit(4); }         // LAV-AT (3) + HMMWV TOW (2)
+            else      { addUnit(9); }                      // M3A3 CFV (4)
+        } else {
+            addUnit(usmc ? 12 : 5);                        // LAV-AT / M-901 ITOW (3)
+        }
+    } else if (presetIdx == 2) { // Anti-Air / ATGM Screen
+        if (usmc) {
+            if (b >= 7)      { addUnit(15); addUnit(12); addUnit(4); } // LAV-ADV (3) + LAV-AT (3) + TOW (2 if 8)
+            else if (b >= 5) { addUnit(15); addUnit(4); }              // LAV-ADV (3) + TOW (2)
+            else             { addUnit(15); }                          // LAV-ADV (3)
+        } else {
+            if (b >= 7)      { addUnit(7); addUnit(5); }   // M5 ADV (3) + M-901 ITOW (3)
+            else if (b >= 5) { addUnit(7); addUnit(6); }   // M5 ADV (3) + Avenger (2)
+            else             { addUnit(7); }               // M5 ADV (3)
+        }
+    }
+    SyncRequisitionSummaryLocked();
+}
+
+void CampaignDirectorApplyRequisitionPreset(int presetIdx) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    ApplyRequisitionPresetLocked(presetIdx);
+    LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorAdjustRequisitionUnit(int pid, int delta) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    if (g_board.ready && g_board.offerCount > 0 && pid > 0) {
+        g_board.useStockAllies = false;
+        g_board.reqPresetIdx = -1; // Custom
+        int cost = RequisitionUnitCost(pid);
+        if (delta > 0) {
+            if (g_board.reqCount < 3 && g_board.reqSpent + cost <= g_board.reqBudget) {
+                g_board.reqPids[g_board.reqCount++] = pid;
+                g_board.reqSpent += cost;
+                g_battleDirty = true;
+            }
+        } else if (delta < 0) {
+            for (int i = g_board.reqCount - 1; i >= 0; --i) {
+                if (g_board.reqPids[i] == pid) {
+                    for (int j = i; j + 1 < g_board.reqCount; ++j) g_board.reqPids[j] = g_board.reqPids[j + 1];
+                    --g_board.reqCount;
+                    g_board.reqSpent = std::max(0, g_board.reqSpent - cost);
+                    g_battleDirty = true;
+                    break;
+                }
+            }
+        }
+        SyncRequisitionSummaryLocked();
+    }
+    LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorSelectOffer(int idx) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    if (g_board.ready && idx >= 0 && idx < g_board.offerCount && idx != g_board.selectedIdx) {
+        g_board.selectedIdx = idx;
+        g_battleDirty = true; // Re-synthesize battle.txt on next read for new selection
+        const DirectorOpOffer& sel = g_board.offers[idx];
+        g_activeOp = DirectorOpInfo{};
+        g_activeOp.active = true;
+        g_activeOp.opKind = sel.opKind;
+        g_activeOp.difficulty = sel.difficulty;
+        g_activeOp.airPolicy = sel.airPolicy;
+        std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", sel.posture);
+        std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s", sel.title);
+        std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s", sel.landmark);
+        std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", sel.hvts);
+        std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
+    SyncRequisitionSummaryLocked();
+        std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s", sel.supportNote);
+        std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", sel.rewardNote);
+        std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", sel.summary);
+        std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", g_board.world);
+        g_activeOp.objGridX = sel.objGridX;
+        g_activeOp.objGridZ = sel.objGridZ;
+        // Refresh requisition budget & preset for the newly selected mission difficulty
+        ApplyRequisitionPresetLocked(g_board.useStockAllies ? 3 : 0);
+        LogPrintf("[DIRECTOR] Player selected Offer #%d: [%s] %s (req budget=%d pts)\n",
+                  idx, sel.posture, sel.title, g_board.reqBudget);
+    }
+    LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorGetTheaterSummary(DirectorTheaterSummary& out) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    EnsureTheaterLoadedLocked();
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (snap.valid) {
+        TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
+        FillTheaterSummary(ts, out);
+    } else {
+        out = DirectorTheaterSummary{};
+    }
+    LeaveCriticalSection(&g_dirLock);
+}
+
 void CampaignDirectorGetOp(DirectorOpInfo& out) {
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
@@ -860,14 +2505,133 @@ void CampaignDirectorGetOp(DirectorOpInfo& out) {
     LeaveCriticalSection(&g_dirLock);
 }
 
+void CampaignDirectorGetHvtStatus(DirectorHvtStatus& out, bool consumeJustMet) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    out = g_hvtStatus;
+    if (consumeJustMet) g_hvtStatus.justMetThreshold = false;
+    LeaveCriticalSection(&g_dirLock);
+}
+
+static std::string SanitizeOpordFont(const char* src) {
+    // M1TP2's yellow OPORD bitmap font omits '+', '&', '[', ']', '>' glyphs — convert to clean font-safe ASCII
+    std::string out;
+    if (!src) return out;
+    out.reserve(std::strlen(src) + 16);
+    for (const char* p = src; *p; ++p) {
+        if (p[0] == '-' && p[1] == '>') { out += "to"; ++p; }
+        else if (*p == '+')             { out += "plus "; }
+        else if (*p == '&')             { out += "and"; }
+        else if (*p == '[')             { out += "("; }
+        else if (*p == ']')             { out += ")"; }
+        else if (*p == '|')             { out += "/"; }
+        else                            { out.push_back(*p); }
+    }
+    return out;
+}
+
+const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    if (!g_board.ready || g_board.offerCount <= 0) {
+        LeaveCriticalSection(&g_dirLock);
+        return stockText;
+    }
+
+    int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
+    const DirectorOpOffer& sel = g_board.offers[idx];
+    const DirectorTheaterSummary& th = g_board.theater;
+
+    // Preserve authentic DTG header from line 1 of stockText if present
+    char dtgLine[96] = "DTG DYNAMIC OPS ORDER";
+    if (stockText && stockText[0]) {
+        const char* nl = std::strpbrk(stockText, "\r\n");
+        size_t n = nl ? static_cast<size_t>(nl - stockText) : std::strlen(stockText);
+        if (n > 4 && n < sizeof(dtgLine) - 1) {
+            std::memcpy(dtgLine, stockText, n);
+            dtgLine[n] = '\0';
+        }
+    }
+
+    static const char* kDiffStr[3] = { "EASY - ROUTINE", "MEDIUM - SHAPING", "HARD - BREAKTHROUGH" };
+    const char* diffLabel = kDiffStr[std::clamp(sel.difficulty, 0, 2)];
+
+    const char* iadsLine = (th.iadsStatus == 2 && th.iadsTurns > 0) ? "SUPPRESSED (Full Air Superiority)"
+                         : (th.iadsStatus == 1 && th.iadsTurns > 0) ? "DEGRADED (Heli-Only Window)"
+                         : "ACTIVE (OPFOR SA-3 Umbrella Intact)";
+
+    const char* artyStatus = (th.artyDisruptedTurns > 0)
+        ? "OPFOR off-map artillery DISRUPTED; enemy counterattack reserves delayed."
+        : "OPFOR off-map artillery and reserve units are operational.";
+
+    const char* fuelStatus = (th.fuelDegradedTurns > 0)
+        ? " OPFOR fuel shortages have downgraded enemy MBT units."
+        : "";
+
+    const char* reconStatus = (th.reconIntelTurns > 0)
+        ? " Friendly Recon UAV is on station."
+        : "";
+
+    std::string titleClean   = SanitizeOpordFont(sel.title);
+    std::string siteClean    = SanitizeOpordFont(sel.landmark);
+    std::string hvtsClean    = SanitizeOpordFont(sel.hvts);
+    std::string alliesClean  = SanitizeOpordFont(sel.allies[0] ? sel.allies : "Organic Task Force");
+    std::string supClean     = SanitizeOpordFont(sel.supportNote);
+    std::string sumClean     = SanitizeOpordFont(sel.summary);
+    std::string rewardClean  = SanitizeOpordFont(sel.rewardNote);
+
+    std::snprintf(g_customOpsOrdersBuf, sizeof g_customOpsOrdersBuf,
+        "%s\n"
+        "OPERATION - %s (%s)\n\n"
+        "1. SITUATION.\n"
+        "   A. ENEMY FORCES\n"
+        "   Target Site - %s at Grid %d %d (%s).\n"
+        "   High-Value Targets - %s.\n"
+        "   Enemy IADS - %s.\n"
+        "   %s%s\n\n"
+        "   B. FRIENDLY FORCES\n"
+        "   Your M1A2 Abrams platoon leads this task force.\n"
+        "   Attachments - %s.%s\n\n"
+        "   C. SUPPORT UNITS\n"
+        "   1. Air and Fire Support - %s.\n\n"
+        "2. MISSION.\n"
+        "   %s\n\n"
+        "3. EXECUTION.\n"
+        "   Review the 1 km Objective and attached assets in the Battleplanner.\n"
+        "   %s\n\n"
+        "4. THEATER IMPACT.\n"
+        "   %s\n",
+        dtgLine,
+        titleClean.c_str(), diffLabel,
+        siteClean.c_str(), sel.objGridX, sel.objGridZ, g_board.world,
+        hvtsClean.c_str(),
+        iadsLine,
+        artyStatus, fuelStatus,
+        alliesClean.c_str(), reconStatus,
+        supClean.c_str(),
+        sumClean.c_str(),
+        (sel.difficulty == OP_DIFF_HARD && sel.airPolicy == AIR_POLICY_DENIED)
+            ? "WARNING - Friendly air support is LOCKED OUT by enemy SAMs. Expect OPFOR Su-25 CAS!"
+            : "Coordinate fire support, smoke, and maneuver elements to neutralize all primary targets.",
+        rewardClean.c_str());
+
+    LeaveCriticalSection(&g_dirLock);
+    return g_customOpsOrdersBuf;
+}
+
 void CampaignDirectorReset() {
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     g_battleDirty = true;
-    g_lastOpKind = 0;
     g_cachedRedirect.clear();
+    g_parsed = ParsedBattle{};
+    g_board = DirectorBoardState{};
+    g_activeOffer = DirectorOpOffer{};
+    g_hasActiveOffer = false;
     g_activeOp = DirectorOpInfo{};
     g_pendingSite = DynamicSiteReq{};
+    g_hvtUnitMask = 0;
+    g_hvtStatus = DirectorHvtStatus{};
     LeaveCriticalSection(&g_dirLock);
 }
 

@@ -1,4 +1,5 @@
 #include "gunnery.h"
+#include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
 #include <algorithm>
@@ -317,12 +318,16 @@ int32_t PickAmmoToKeep(uint8_t* td, int32_t firedType) {
 
 extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
     auto fire = reinterpret_cast<FireWeaponFn>(addr::FireWeapon);
-    if (!g_cfg.keepAmmoAfterAiFire || !vehicle) {
+    if (!vehicle) {
         return fire(vehicle);
     }
     uint8_t* veh = static_cast<uint8_t*>(vehicle);
     if (*reinterpret_cast<int32_t*>(veh) != mem<int32_t>(addr::g_PlayerVehicleId)) {
-        return fire(vehicle); // other vehicles keep stock AI behavior
+        // Non-player AI vehicles: apply OPFOR night/low-visibility gunnery degradation when active.
+        return CombatAIWrapAiFireWeapon(vehicle, fire);
+    }
+    if (!g_cfg.keepAmmoAfterAiFire) {
+        return fire(vehicle);
     }
     uint8_t* td = *reinterpret_cast<uint8_t**>(veh + 0x288);
     if (!td) {

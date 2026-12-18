@@ -1,0 +1,236 @@
+#include "realistic_sight.h"
+#include "common.h"
+#include "patch.h"
+#include "glide_gl.h"
+#include "hit_feedback.h"
+#include "video_sdl.h"
+#include <imgui.h>
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace m1 {
+namespace {
+
+using FindObjFn   = uint8_t*(__cdecl*)(int32_t);
+using SetCameraFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+
+constexpr uint32_t kGpsSetCameraSite = 0x435B72; // GPS view: SetCamera(..., zoom = 10x ? 0x2800 : 0xC00)
+constexpr uint32_t kSetCamera        = 0x43F6F0; // zoom clamped to [0x100, 0x4000], 0x200 = 1x
+
+// Projection: screen offset (640x480 units) = 512 * zoom * tan(angle). True field across the
+// realistic eyepiece radius: zoom = R / (512 * tan(field / 2)), stored as zoom * 512.
+constexpr float kWideFieldDeg   = 18.0f; // GPS 3x
+constexpr float kNarrowFieldDeg = 6.0f;  // GPS 10x
+constexpr float kGasFieldDeg    = 8.0f;  // GAS (F5) backup telescope 8x
+
+int32_t ZoomForField(float fieldDeg) {
+    float halfRad = fieldDeg * .5f * 3.14159265f / 180.f;
+    return static_cast<int32_t>(std::lround(kSightRadius / std::tan(halfRad)));
+}
+
+bool ValidPtr(const void* p) {
+    uintptr_t v = reinterpret_cast<uintptr_t>(p);
+    return v >= 0x10000u && v < 0x80000000u;
+}
+
+const uint8_t* PlayerObject() {
+    int32_t id = mem<int32_t>(addr::g_PlayerVehicleId);
+    if (!id) return nullptr;
+    const uint8_t* o = reinterpret_cast<FindObjFn>(addr::FindObjectById)(id);
+    return ValidPtr(o) ? o : nullptr;
+}
+
+int32_t __cdecl Hook_GpsSetCamera(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5,
+                                  int32_t zoom) {
+    int32_t view = mem<int32_t>(addr::g_CurrentView);
+    if (g_cfg.realisticSight && view == 3)
+        zoom = ZoomForField(zoom >= 0x2000 ? kNarrowFieldDeg : kWideFieldDeg);
+    else if (g_cfg.realisticSight && view == 4)
+        zoom = ZoomForField(kGasFieldDeg);
+    return reinterpret_cast<SetCameraFn>(kSetCamera)(a0, a1, a2, a3, a4, a5, zoom);
+}
+
+// Eye vs exit pupil: a damped spring (the gunner's brow on the pad) driven by hull pitch/roll rates,
+// main-gun recoil and hit jolts.
+struct EyeState {
+    float x = 0, y = 0, vx = 0, vy = 0;
+    float lastPitch = 0, lastRoll = 0, ratePitch = 0, rateRoll = 0;
+    uint64_t lastMs = 0;
+    int32_t lastShot = -1;
+    bool init = false;
+};
+EyeState g_eye;
+SightEye g_sightEye;
+SightGeometry g_geom;
+
+float AngleDeg(int32_t a) { return static_cast<float>(a) * (360.f / 4294967296.f); }
+
+} // namespace
+
+bool RealisticSightActive() {
+    int32_t view = mem<int32_t>(addr::g_CurrentView);
+    return g_cfg.realisticSight && g_stats.inGlide3D && (view == 3 || view == 4);
+}
+
+int RealisticSightBlankState() {
+    const uint8_t* player = PlayerObject();
+    const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
+    if (!ValidPtr(td)) return 0;
+    if (*reinterpret_cast<const uint8_t*>(td + 0x30) == 0) return 1; // destroyed (0x435B7A)
+    uint32_t dmg = *reinterpret_cast<const uint32_t*>(td + 0xB4);
+    uint32_t tis = *reinterpret_cast<const uint32_t*>(td + 0x104);
+    if ((dmg & 8u) != 0 && (tis & 1u) != 0) return 2; // thermal out in thermal mode (0x435B9C)
+    return 0;
+}
+
+SightEye RealisticSightEye() { return g_sightEye; }
+void RealisticSightSetGeometry(const SightGeometry& g) { g_geom = g; }
+SightGeometry RealisticSightGetGeometry() { return g_geom; }
+
+void RealisticSightKickEye(float vx, float vy) {
+    if (!RealisticSightActive()) return;
+    g_eye.vx = std::clamp(g_eye.vx + vx, -7.f, 7.f);
+    g_eye.vy = std::clamp(g_eye.vy + vy, -7.f, 7.f);
+}
+
+void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
+    uint64_t now = SDL_GetTicks();
+    const uint8_t* player = PlayerObject();
+    if (!RealisticSightActive() || !player) {
+        g_eye = EyeState{};
+        g_sightEye = SightEye{};
+        return;
+    }
+    if (mem<uint32_t>(addr::g_GamePaused) != 0) {
+        g_eye.lastMs = now;
+        return;
+    }
+    float pitch = AngleDeg(*reinterpret_cast<const int32_t*>(player + 0x50));
+    float roll  = AngleDeg(*reinterpret_cast<const int32_t*>(player + 0x54));
+    if (!g_eye.init) {
+        g_eye.init = true;
+        g_eye.lastMs = now;
+        g_eye.lastPitch = pitch;
+        g_eye.lastRoll = roll;
+        g_eye.lastShot = lastPlayerShotTick;
+        return;
+    }
+    float dt = std::clamp(static_cast<float>(now - g_eye.lastMs) * .001f, 0.f, .05f);
+    g_eye.lastMs = now;
+    if (dt <= 0.f) return;
+
+    auto wrap = [](float d) { return d - 360.f * std::floor((d + 180.f) / 360.f); };
+    float rp = wrap(pitch - g_eye.lastPitch) / dt, rr = wrap(roll - g_eye.lastRoll) / dt;
+    g_eye.lastPitch = pitch;
+    g_eye.lastRoll = roll;
+    // Smooth the rates a little (the stock sim steps at 100 Hz, frames may be faster).
+    float k = 1.f - std::exp(-dt / .05f);
+    g_eye.ratePitch += k * (std::clamp(rp, -60.f, 60.f) - g_eye.ratePitch);
+    g_eye.rateRoll  += k * (std::clamp(rr, -60.f, 60.f) - g_eye.rateRoll);
+
+    // Main-gun recoil: the head is thrown off the brow pad, then comes back.
+    if (lastPlayerShotTick != g_eye.lastShot) {
+        g_eye.lastShot = lastPlayerShotTick;
+        g_eye.vy += 2.6f;
+        g_eye.vx += (static_cast<float>(SDL_GetTicks() % 7) - 3.f) * .12f;
+    }
+
+    // Hull rates push the eye; hit jolts too (the picture already moves, the eye lags behind it).
+    float jx = 0.f, jy = 0.f;
+    HitFeedbackGetViewShake(jx, jy);
+    float targetX = std::clamp(-.010f * g_eye.rateRoll - jx / kSightRadius * 2.5f, -.45f, .45f);
+    float targetY = std::clamp(.012f * g_eye.ratePitch + jy / kSightRadius * 2.5f, -.45f, .45f);
+
+    // Damped spring toward the target offset (~2.2 Hz, slightly underdamped).
+    const float w = 2.f * 3.14159265f * 2.2f, zeta = .55f;
+    g_eye.vx += (w * w * (targetX - g_eye.x) - 2.f * zeta * w * g_eye.vx) * dt;
+    g_eye.vy += (w * w * (targetY - g_eye.y) - 2.f * zeta * w * g_eye.vy) * dt;
+    g_eye.x = std::clamp(g_eye.x + g_eye.vx * dt, -.6f, .6f);
+    g_eye.y = std::clamp(g_eye.y + g_eye.vy * dt, -.6f, .6f);
+
+    float off = std::sqrt(g_eye.x * g_eye.x + g_eye.y * g_eye.y);
+    g_sightEye = SightEye{ g_eye.x, g_eye.y, std::clamp((off - .03f) / .32f, 0.f, 1.f) };
+}
+
+void RealisticSightInstallHooks() {
+    bool ok = InstallCallVerified(kGpsSetCameraSite, kSetCamera, reinterpret_cast<void*>(&Hook_GpsSetCamera));
+    LogPrintf("[SIGHT] Realistic GPS/GAS hook %s (GPS %.0f/%.0f deg, GAS %.0f deg -> zoom %d/%d/%d, stock 3072/10240)\n",
+              ok ? "OK" : "FAILED", kWideFieldDeg, kNarrowFieldDeg, kGasFieldDeg,
+              ZoomForField(kWideFieldDeg), ZoomForField(kNarrowFieldDeg), ZoomForField(kGasFieldDeg));
+}
+
+// GPS data line along the bottom of the field, red LED style: ammo, 4-digit range, ready.
+// GAS (view 4, F5) is a pure mechanical optical backup telescope and has no electronic LED line.
+void RealisticSightDrawOverlay(int winW, int winH) {
+    if (!RealisticSightActive() || mem<int32_t>(addr::g_CurrentView) != 3 || RealisticSightBlankState() == 1) return;
+    const uint8_t* player = PlayerObject();
+    const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
+    if (!ValidPtr(td)) return;
+
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    if (GlideIsHorPlusView()) VideoGet43Viewport(vx, vy, vw, vh);
+    else VideoGetViewport(true, vx, vy, vw, vh);
+    if (vw <= 0 || vh <= 0) return;
+    float scale = vh / 480.f;
+    float cx = vx + g_geom.cx * vw / 640.f, cy = static_cast<float>(winH - (vy + vh)) + g_geom.cy * scale;
+    float R = kSightRadius * scale;
+
+    int32_t sel = *reinterpret_cast<const int32_t*>(td + 0x80);
+    bool coax = *reinterpret_cast<const int32_t*>(td + 0xFC) == 1;
+    int32_t rangeFp = *reinterpret_cast<const int32_t*>(td + 0x70);
+    int32_t readyTick = *reinterpret_cast<const int32_t*>(player + 0x7E0);
+    bool ready = sel >= 0 && (coax || readyTick <= mem<int32_t>(addr::g_GameTicks));
+
+    char ammo[8] = "----";
+    if (coax) {
+        std::snprintf(ammo, sizeof ammo, "COAX");
+    } else if (sel >= 0 && sel < 69) {
+        uint32_t namePtr = mem<uint32_t>(0x46AE38u + static_cast<uint32_t>(sel) * 0x70u + 100u);
+        const char* n = (namePtr >= 0x400000u && namePtr < 0x600000u)
+                            ? reinterpret_cast<const char*>(static_cast<uintptr_t>(namePtr)) : "";
+        if (std::strstr(n, "APFSDS") || std::strstr(n, "APDS")) std::snprintf(ammo, sizeof ammo, "SABOT");
+        else if (std::strstr(n, "HEAT")) std::snprintf(ammo, sizeof ammo, "HEAT");
+        else if (std::strstr(n, "MPAT")) std::snprintf(ammo, sizeof ammo, "MPAT");
+        else if (std::strstr(n, "STAFF")) std::snprintf(ammo, sizeof ammo, "STAFF");
+        else if (std::strstr(n, "COAX")) std::snprintf(ammo, sizeof ammo, "COAX");
+        else if (std::strstr(n, "50cal") || std::strstr(n, "SLAP")) std::snprintf(ammo, sizeof ammo, "50CAL");
+        else if (std::strstr(n, "AP")) std::snprintf(ammo, sizeof ammo, "AP");
+        else if (std::strstr(n, "HE") || std::strstr(n, "FRAG")) std::snprintf(ammo, sizeof ammo, "HE");
+        else {
+            std::snprintf(ammo, sizeof ammo, "MAIN");
+            static int32_t loggedSel = -2;
+            if (loggedSel != sel) {
+                loggedSel = sel;
+                LogPrintf("[SIGHT] ammo id %d not recognised, name '%.30s'\n", sel, n);
+            }
+        }
+    }
+    char range[8] = "----";
+    if (rangeFp > 0) std::snprintf(range, sizeof range, "%04d", std::clamp((rangeFp / 256 + 2) / 5 * 5, 0, 9995));
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    float size = std::max(12.f, R * .085f);
+    float baseY = cy + R * .76f;
+    const ImU32 lit  = ImGui::GetColorU32(ImVec4(1.f, .16f, .08f, .95f));
+    const ImU32 glow = ImGui::GetColorU32(ImVec4(1.f, .10f, .05f, .25f));
+    const ImU32 dim  = ImGui::GetColorU32(ImVec4(.35f, .05f, .03f, .70f));
+    auto text = [&](const char* s, float centreX, ImU32 col) {
+        ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.f, s);
+        ImVec2 p(centreX - ts.x * .5f, baseY - ts.y * .5f);
+        dl->AddText(font, size, ImVec2(p.x + 1, p.y + 1), glow, s);
+        dl->AddText(font, size, p, col, s);
+    };
+    text(ammo, cx - R * .36f, sel >= 0 || coax ? lit : dim);
+    text(range, cx, rangeFp > 0 ? lit : dim);
+    // Ready-to-fire: lit dot + RDY when a round is up and the loader is done.
+    float dotX = cx + R * .30f;
+    dl->AddCircleFilled(ImVec2(dotX, baseY), size * .22f, ready ? lit : dim, 16);
+    text("RDY", dotX + size * 1.25f, ready ? lit : dim);
+    (void)winW;
+}
+
+} // namespace m1

@@ -38,7 +38,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "0.5.0";
+constexpr const char* kLauncherVersion = "2.0.0-rc.1";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -55,6 +55,22 @@ struct LauncherCfg {
     int   texFilter3D           = 0;
     bool  linearFilter2D        = true;
     bool  linearFilterLfb       = false;
+    int  foliageMode = 2;
+    int  foliageDensity = 1;
+    int  foliageStyle = 1;
+    bool foliageWind = true;
+    bool effectLighting = true;
+    bool daylightShadows = true;
+    bool ambientOcclusion = true;
+    bool wreckLighting = true;
+    bool weatherLighting = true;
+    bool atmosphericHaze = true;
+    bool realisticSight = false;
+    int  terrainRelief = 1;
+    bool terrainDetail = true;
+    bool worldPowerlines = true;
+    bool smartRoads = true;
+    bool betterDriving = true;
     int   drawDistMode          = 1;    // 3.0 km
     int   fogMode               = 0;    // Auto
     float gamma                 = 1.0f;
@@ -67,6 +83,10 @@ struct LauncherCfg {
     bool  fixCampaignFrontBug   = true;
     bool  campaignIntelHud      = true;
     bool  enhancedCampaignMissions = true;
+    bool  interactiveOpsBoard   = true;
+    bool  treelineSpotting      = true;
+    bool  showMapLakes          = true;
+    bool  expandedTowns         = true;
     int   gunnerMouseMode       = 0;    // Precision Stick
     float gunnerMouseSens       = 1.0f;
     int   ballisticLeadMode     = 0;    // Smooth FCS
@@ -90,12 +110,14 @@ struct LauncherCfg {
     int   joyBtn3               = 2;
     int   joyBtn4               = 3;
     bool  audioMute             = false;
+    bool  spatialAudio3D        = true;
     float audioMasterVol        = 1.0f;
     float audioMusicVol         = 1.0f;
     float audioSfxVol           = 1.0f;
     float audioEngineVol        = 1.0f;
     float audioVoiceVol         = 1.0f;
     bool  showStatsHud          = false;
+    std::string lanSettings; // The game owns these entries. Keep them when saving launcher preferences.
 };
 
 struct StockGameCfg {
@@ -153,11 +175,18 @@ static bool FileExists(const std::string& p) {
 static void LoadIni(const std::string& path, LauncherCfg& c) {
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
+    c.lanSettings.clear();
     char line[256];
     while (std::fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == ';') continue;
         char k[128], v[128];
-        if (std::sscanf(line, " %127[^= \t] = %127[^\r\n]", k, v) == 2) {
+        int fields = std::sscanf(line, " %127[^= \t] = %127[^\r\n]", k, v);
+        if (fields >= 1 && (!_stricmp(k, "LanMultiplayer") || !_stricmp(k, "NetPort") ||
+                            !_stricmp(k, "NetJoinAddress") || !_stricmp(k, "NetSyncInterval"))) {
+            c.lanSettings += line;
+            continue;
+        }
+        if (fields == 2) {
             size_t vlen = std::strlen(v);
             while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) v[--vlen] = '\0';
             if (_stricmp(k, "WindowWidth") == 0)           c.windowWidth           = std::atoi(v);
@@ -176,6 +205,22 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "TexFilter3D") == 0)           c.texFilter3D           = std::atoi(v);
             if (_stricmp(k, "LinearFilter2D") == 0)        c.linearFilter2D        = (std::atoi(v) != 0);
             if (_stricmp(k, "LinearFilterLfb") == 0)       c.linearFilterLfb       = (std::atoi(v) != 0);
+            if (_stricmp(k, "Foliage3D") == 0) c.foliageMode = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "FoliageDensity") == 0) c.foliageDensity = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "FoliageStyle") == 0) c.foliageStyle = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "FoliageWind") == 0) c.foliageWind = std::atoi(v) != 0;
+            if (_stricmp(k, "EffectLighting") == 0) c.effectLighting = std::atoi(v) != 0;
+            if (_stricmp(k, "DaylightShadows") == 0) c.daylightShadows = std::atoi(v) != 0;
+            if (_stricmp(k, "AmbientOcclusion") == 0) c.ambientOcclusion = std::atoi(v) != 0;
+            if (_stricmp(k, "WreckLighting") == 0) c.wreckLighting = std::atoi(v) != 0;
+            if (_stricmp(k, "WeatherLighting") == 0) c.weatherLighting = std::atoi(v) != 0;
+            if (_stricmp(k, "AtmosphericHaze") == 0) c.atmosphericHaze = std::atoi(v) != 0;
+            if (_stricmp(k, "RealisticSight") == 0) c.realisticSight = std::atoi(v) != 0;
+            if (_stricmp(k, "TerrainRelief") == 0)   c.terrainRelief   = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "TerrainDetail") == 0)   c.terrainDetail   = std::atoi(v) != 0;
+            if (_stricmp(k, "WorldPowerlines") == 0) c.worldPowerlines = std::atoi(v) != 0;
+            if (_stricmp(k, "SmartRoads") == 0)      c.smartRoads      = std::atoi(v) != 0;
+            if (_stricmp(k, "BetterDriving") == 0) c.betterDriving = std::atoi(v) != 0;
             if (_stricmp(k, "DrawDistance") == 0)          c.drawDistMode          = std::atoi(v);
             if (_stricmp(k, "FogMode") == 0)               c.fogMode               = std::atoi(v);
             if (_stricmp(k, "Gamma") == 0)                 c.gamma                 = static_cast<float>(std::atof(v));
@@ -188,6 +233,10 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "FixCampaignFrontBug") == 0)   c.fixCampaignFrontBug   = (std::atoi(v) != 0);
             if (_stricmp(k, "CampaignIntelHud") == 0)      c.campaignIntelHud      = (std::atoi(v) != 0);
             if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
+            if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
+            if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
+            if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);
+            if (_stricmp(k, "ExpandedTowns") == 0)         c.expandedTowns         = (std::atoi(v) != 0);
             if (_stricmp(k, "GunnerMouseMode") == 0)       c.gunnerMouseMode       = std::atoi(v);
             if (_stricmp(k, "GunnerMouseSens") == 0)       c.gunnerMouseSens       = static_cast<float>(std::atof(v));
             if (_stricmp(k, "BallisticLeadMode") == 0)     c.ballisticLeadMode     = std::atoi(v);
@@ -211,6 +260,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "JoyBtn3") == 0)               c.joyBtn3               = std::atoi(v);
             if (_stricmp(k, "JoyBtn4") == 0)               c.joyBtn4               = std::atoi(v);
             if (_stricmp(k, "AudioMute") == 0)             c.audioMute             = (std::atoi(v) != 0);
+            if (_stricmp(k, "SpatialAudio3D") == 0)        c.spatialAudio3D        = (std::atoi(v) != 0);
             if (_stricmp(k, "AudioMasterVol") == 0)        c.audioMasterVol        = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
             if (_stricmp(k, "AudioMusicVol") == 0)         c.audioMusicVol         = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
             if (_stricmp(k, "AudioSfxVol") == 0)           c.audioSfxVol           = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
@@ -245,6 +295,23 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "TexFilter3D = %d\n", c.texFilter3D);
     std::fprintf(f, "LinearFilter2D = %d\n", c.linearFilter2D ? 1 : 0);
     std::fprintf(f, "LinearFilterLfb = %d\n", c.linearFilterLfb ? 1 : 0);
+    std::fprintf(f, "# FoliageStyle  0 = Faceted, 1 = Retro cutouts (default), 2 = Natural woodland\n");
+    std::fprintf(f, "FoliageStyle = %d\n", c.foliageStyle);
+    std::fprintf(f, "Foliage3D = %d\nFoliageDensity = %d\nFoliageWind = %d\n",
+                 c.foliageMode, c.foliageDensity, c.foliageWind ? 1 : 0);
+    std::fprintf(f, "EffectLighting = %d\n", c.effectLighting ? 1 : 0);
+    std::fprintf(f, "DaylightShadows = %d\n", c.daylightShadows ? 1 : 0);
+    std::fprintf(f, "AmbientOcclusion = %d\n", c.ambientOcclusion ? 1 : 0);
+    std::fprintf(f, "WreckLighting = %d\n", c.wreckLighting ? 1 : 0);
+    std::fprintf(f, "WeatherLighting = %d\n", c.weatherLighting ? 1 : 0);
+    std::fprintf(f, "AtmosphericHaze = %d\n", c.atmosphericHaze ? 1 : 0);
+    std::fprintf(f, "RealisticSight = %d\n", c.realisticSight ? 1 : 0);
+    std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
+    std::fprintf(f, "TerrainRelief = %d\n", c.terrainRelief);
+    std::fprintf(f, "TerrainDetail = %d\n", c.terrainDetail ? 1 : 0);
+    std::fprintf(f, "WorldPowerlines = %d\n", c.worldPowerlines ? 1 : 0);
+    std::fprintf(f, "SmartRoads = %d\n", c.smartRoads ? 1 : 0);
+    std::fprintf(f, "BetterDriving = %d\n", c.betterDriving ? 1 : 0);
     std::fprintf(f, "# DrawDistance: 0=2km(Default), 1=3km(Extended), 2=4km(Long), 3=6km(Max)\n");
     std::fprintf(f, "DrawDistance = %d\n", c.drawDistMode);
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
@@ -260,6 +327,13 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "FixCampaignFrontBug = %d\n", c.fixCampaignFrontBug ? 1 : 0);
     std::fprintf(f, "CampaignIntelHud = %d\n", c.campaignIntelHud ? 1 : 0);
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
+    std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
+    std::fprintf(f, "# TreelineSpotting  1 = spot through gaps in thin treelines, 0 = block spotting. Missiles always stop.\n");
+    std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
+    std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
+    std::fprintf(f, "ShowMapLakes = %d\n", c.showMapLakes ? 1 : 0);
+    std::fprintf(f, "# ExpandedTowns: 1 = procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density\n");
+    std::fprintf(f, "ExpandedTowns = %d\n", c.expandedTowns ? 1 : 0);
     std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
     std::fprintf(f, "GunnerMouseMode = %d\n", c.gunnerMouseMode);
     std::fprintf(f, "GunnerMouseSens = %.2f\n", c.gunnerMouseSens);
@@ -289,12 +363,14 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "JoyBtn3 = %d\n", c.joyBtn3);
     std::fprintf(f, "JoyBtn4 = %d\n", c.joyBtn4);
     std::fprintf(f, "AudioMute = %d\n", c.audioMute ? 1 : 0);
+    std::fprintf(f, "SpatialAudio3D = %d\n", c.spatialAudio3D ? 1 : 0);
     std::fprintf(f, "AudioMasterVol = %.2f\n", c.audioMasterVol);
     std::fprintf(f, "AudioMusicVol = %.2f\n", c.audioMusicVol);
     std::fprintf(f, "AudioSfxVol = %.2f\n", c.audioSfxVol);
     std::fprintf(f, "AudioEngineVol = %.2f\n", c.audioEngineVol);
     std::fprintf(f, "AudioVoiceVol = %.2f\n", c.audioVoiceVol);
     std::fprintf(f, "ShowStatsHud = %d\n", c.showStatsHud ? 1 : 0);
+    std::fputs(c.lanSettings.c_str(), f);
     std::fclose(f);
 }
 
@@ -483,20 +559,29 @@ static std::wstring Utf8ToWide(const std::string& s) {
     return w;
 }
 
-static bool ParseSemVer(const std::string& tag, int& maj, int& min, int& pat) {
+static bool ParseSemVer(const std::string& tag, int& maj, int& min, int& pat, std::string& pre) {
     maj = min = pat = 0;
+    pre.clear();
     const char* p = tag.c_str();
     while (*p && (*p == 'v' || *p == 'V' || *p == ' ')) ++p;
-    return std::sscanf(p, "%d.%d.%d", &maj, &min, &pat) >= 2;
+    if (std::sscanf(p, "%d.%d.%d", &maj, &min, &pat) < 2) return false;
+    const char* dash = std::strchr(p, '-');
+    if (dash && dash[1]) pre = dash + 1;
+    return true;
 }
 
 static bool IsNewerSemVer(const std::string& remoteTag, const std::string& localVer) {
     int rMaj, rMin, rPat, lMaj, lMin, lPat;
-    if (!ParseSemVer(remoteTag, rMaj, rMin, rPat)) return false;
-    if (!ParseSemVer(localVer,  lMaj, lMin, lPat)) return false;
+    std::string rPre, lPre;
+    if (!ParseSemVer(remoteTag, rMaj, rMin, rPat, rPre)) return false;
+    if (!ParseSemVer(localVer,  lMaj, lMin, lPat, lPre)) return false;
     if (rMaj != lMaj) return rMaj > lMaj;
     if (rMin != lMin) return rMin > lMin;
-    return rPat > lPat;
+    if (rPat != lPat) return rPat > lPat;
+    // SemVer pre-release ordering: 2.0.0-rc.1 < 2.0.0-rc.2 < 2.0.0 (final release)
+    if (lPre.empty()) return false;
+    if (rPre.empty()) return true;
+    return rPre > lPre;
 }
 
 static bool WinHttpFetch(const std::string& url,
@@ -1414,6 +1499,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::TextColored(ImVec4(0.45f, 0.86f, 1.00f, 1.0f), "Audio Mixer");
                         ImGui::SameLine(0.0f, S(14.0f));
                         ImGui::Checkbox("Mute All", &cfg.audioMute);
+                        ImGui::Checkbox("3D Spatial Audio (Binaural)", &cfg.spatialAudio3D);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("48 kHz 40-voice polyphonic binaural 3D audio:\n"
+                                              "ITD/ILD + rear pinna cues, live turret panning, speed-of-sound delay,\n"
+                                              "air absorption, interior armor acoustics vs open-hatch terrain echo.");
+                        }
                         if (cfg.audioMute) ImGui::BeginDisabled();
                         pctSlider("Master",      cfg.audioMasterVol, col2W);
                         pctSlider("Music",       cfg.audioMusicVol,  col2W);
@@ -1432,6 +1523,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         const char* leadModes[] = { "Smooth FCS", "Manual Lead", "Stock 1998" };
                         ImGui::SetNextItemWidth(col2W);
                         ImGui::Combo("Broadside FCS", &cfg.ballisticLeadMode, leadModes, 3);
+                        ImGui::Checkbox("Realistic Gunner Sight", &cfg.realisticSight);
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Gunner's primary sight (F4) as through the real eyepiece:\n"
+                                              "true optical field (~18 deg at 3x, ~6 deg at 10x), larger eyepiece circle,\n"
+                                              "ammo / laser range / ready line instead of the ammo list and turret dial,\n"
+                                              "and image shading when hull motion or the gun knock your eye off the eyepiece.");
+                        }
                         ImGui::EndGroup();
 
                         // Column 3: Runtime, Input & Campaign Toggles
@@ -1449,7 +1547,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Campaign Intel Sidebar", &cfg.campaignIntelHud);
                         ImGui::Checkbox("Enhanced Campaign Ops", &cfg.enhancedCampaignMissions);
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Injects SA-3 SAM strikes, SRBM/MLRS raids, airfield/town assaults,\nand coalition armor into dynamic campaign battles.");
+                            ImGui::SetTooltip("Injects SA-3 SAM strikes, SRBM/MLRS raids, airfield/town assaults,\ncoalition armor, and persistent Theater State into dynamic campaigns.");
+                        if (cfg.enhancedCampaignMissions) {
+                            ImGui::SameLine();
+                            ImGui::Checkbox("Ops Board", &cfg.interactiveOpsBoard);
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Interactive 3-4 mission Tasking Board on the Pre-Battle Briefing screen\nwith Easy/Medium/Hard choices and IADS Air Support gating.");
+                        }
                         ImGui::Checkbox("Enable mods/ VFS Loader", &cfg.enableMods);
                         ImGui::Checkbox("Disable Joystick / Gamepad", &cfg.disableJoystick);
                         ImGui::Checkbox("Show FPS / Stats HUD", &cfg.showStatsHud);
@@ -1591,6 +1695,31 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             ShellExecuteA(nullptr,"open",backups.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
                         ImGui::EndGroup();
 
+                        ImGui::EndTabItem();
+                    }
+
+                    if (ImGui::BeginTabItem("  Foliage  ")) {
+                        ImGui::Spacing();
+                        ImGui::Combo("3D Foliage", &cfg.foliageMode, "Off (stock)\0Treelines + Forests\0Rich Countryside\0");
+                        ImGui::Combo("Tree style", &cfg.foliageStyle, "A - Faceted\0B - Retro cutouts\0C - Natural woodland\0");
+                        ImGui::Combo("Density", &cfg.foliageDensity, "Low\0Medium\0High\0");
+                        ImGui::Checkbox("Wind sway", &cfg.foliageWind);
+                        ImGui::Checkbox("Allow spotting through treeline gaps", &cfg.treelineSpotting);
+                        ImGui::TextDisabled("Dense woods block movement and sight. Only thin 3D treelines are crossable in single player.");
+                        ImGui::TextDisabled("Treelines stop missiles even where spotting is possible.");
+                        ImGui::Checkbox("Flash and explosion lighting", &cfg.effectLighting);
+                        ImGui::Checkbox("Daylight shading and cast shadows", &cfg.daylightShadows);
+                        ImGui::Checkbox("Ambient occlusion", &cfg.ambientOcclusion);
+                        ImGui::Checkbox("Burning wreck light", &cfg.wreckLighting);
+                        ImGui::Checkbox("Weather-dependent sunlight", &cfg.weatherLighting);
+                        ImGui::Checkbox("Atmospheric haze", &cfg.atmosphericHaze);
+                        ImGui::Separator();
+                        ImGui::Combo("Terrain Hills & Valleys", &cfg.terrainRelief,
+                                     "Stock (1x flat)\0Enhanced (2x rolling ridges)\0Dramatic (3x hills & valleys)\0");
+                        ImGui::Checkbox("World-space terrain detail (farmland & slopes)", &cfg.terrainDetail);
+                        ImGui::Checkbox("3D powerlines, forest cuts & roadside poles", &cfg.worldPowerlines);
+                        ImGui::Checkbox("Smart road spurs & stub cleanup", &cfg.smartRoads);
+                        ImGui::Checkbox("Improved vehicle avoidance (single player)", &cfg.betterDriving);
                         ImGui::EndTabItem();
                     }
 

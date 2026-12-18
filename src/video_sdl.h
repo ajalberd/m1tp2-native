@@ -16,5 +16,6 @@ void VideoGetWindowSize(int& w, int& h);
 void VideoPresentSwap();
 void VideoPresent2DNow();
 void VideoDrawFullscreenQuad();
+void VideoRequestScreenshotToClipboard();
 
 } // namespace m1

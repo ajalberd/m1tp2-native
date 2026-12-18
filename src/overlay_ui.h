@@ -11,5 +11,9 @@ void OverlayToggle();
 bool OverlayHandleEvent(const SDL_Event& ev);
 // Renders Campaign Intel HUD, optional FPS HUD, and the F12 Dear ImGui Recomp Menu
 void OverlayRender(int winW, int winH);
+// Runs the dedicated Pre-Briefing "SELECT CAMPAIGN OPERATION" modal screen.
+// Returns true if the player accepted an operation (proceed to OPS ORDERS briefing), false if cancelled.
+bool OverlayRunMissionSelectModal();
+void OverlayShowToast(const char* msg, uint32_t durationMs = 2200);
 
 } // namespace m1

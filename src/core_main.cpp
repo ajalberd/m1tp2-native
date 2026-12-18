@@ -1,16 +1,26 @@
 #include "common.h"
+#include "patch.h"
 #include "heap_guard.h"
 #include "vfs_mod.h"
 #include "campaign_hud.h"
 #include "campaign_director.h"
 #include "gunnery.h"
+#include "combat_ai.h"
 #include "audio_mixer.h"
+#include "spatial_audio.h"
 #include "joystick_sdl.h"
 #include "video_sdl.h"
 #include "glide_gl.h"
+#include "vehicle_driving.h"
+#include "forest_cover.h"
+#include "world_dynamic.h"
 #include "diagnostics.h"
 #include "radio_chatter.h"
+#include "hit_feedback.h"
+#include "realistic_sight.h"
+#include "net_lan.h"
 #include <windows.h>
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -197,6 +207,24 @@ void LoadConfig() {
             if (_stricmp(key, "LinearFilter") == 0 ||
                 _stricmp(key, "LinearFilter2D") == 0)  g_cfg.linearFilter2D  = (std::atoi(val) != 0);
             if (_stricmp(key, "LinearFilterLfb") == 0) g_cfg.linearFilterLfb = (std::atoi(val) != 0);
+            if (_stricmp(key, "Foliage3D") == 0) g_cfg.foliageMode = std::clamp(std::atoi(val), 0, 2);
+            if (_stricmp(key, "FoliageDensity") == 0) g_cfg.foliageDensity = std::clamp(std::atoi(val), 0, 2);
+            if (_stricmp(key, "FoliageStyle") == 0) g_cfg.foliageStyle = std::clamp(std::atoi(val), 0, 2);
+            if (_stricmp(key, "FoliageWind") == 0) g_cfg.foliageWind = std::atoi(val) != 0;
+            if (_stricmp(key, "EffectLighting") == 0) g_cfg.effectLighting = std::atoi(val) != 0;
+            if (_stricmp(key, "DaylightShadows") == 0) g_cfg.daylightShadows = std::atoi(val) != 0;
+            if (_stricmp(key, "AmbientOcclusion") == 0) g_cfg.ambientOcclusion = std::atoi(val) != 0;
+            if (_stricmp(key, "WreckLighting") == 0) g_cfg.wreckLighting = std::atoi(val) != 0;
+            if (_stricmp(key, "WeatherLighting") == 0) g_cfg.weatherLighting = std::atoi(val) != 0;
+            if (_stricmp(key, "AtmosphericHaze") == 0) g_cfg.atmosphericHaze = std::atoi(val) != 0;
+            if (_stricmp(key, "RealisticThermal") == 0) g_cfg.realisticThermal = std::atoi(val) != 0;
+            if (_stricmp(key, "RealisticSight") == 0) g_cfg.realisticSight = std::atoi(val) != 0;
+            if (_stricmp(key, "RealisticCombatAI") == 0) g_cfg.realisticCombatAI = std::atoi(val) != 0;
+            if (_stricmp(key, "TerrainRelief") == 0)   g_cfg.terrainRelief   = std::clamp(std::atoi(val), 0, 2);
+            if (_stricmp(key, "TerrainDetail") == 0)   g_cfg.terrainDetail   = std::atoi(val) != 0;
+            if (_stricmp(key, "WorldPowerlines") == 0) g_cfg.worldPowerlines = std::atoi(val) != 0;
+            if (_stricmp(key, "SmartRoads") == 0)      g_cfg.smartRoads      = std::atoi(val) != 0;
+            if (_stricmp(key, "BetterDriving") == 0) g_cfg.betterDriving = std::atoi(val) != 0;
             if (_stricmp(key, "DrawDistance") == 0)    g_cfg.drawDistMode    = std::atoi(val);
             if (_stricmp(key, "FogMode") == 0)         g_cfg.fogMode         = std::atoi(val);
             if (_stricmp(key, "Gamma") == 0)           g_cfg.gamma           = static_cast<float>(std::atof(val));
@@ -209,6 +237,10 @@ void LoadConfig() {
             if (_stricmp(key, "FixCampaignFrontBug") == 0)   g_cfg.fixCampaignFrontBug   = (std::atoi(val) != 0);
             if (_stricmp(key, "CampaignIntelHud") == 0)      g_cfg.campaignIntelHud      = (std::atoi(val) != 0);
             if (_stricmp(key, "EnhancedCampaignMissions") == 0) g_cfg.enhancedCampaignMissions = (std::atoi(val) != 0);
+            if (_stricmp(key, "InteractiveOpsBoard") == 0)   g_cfg.interactiveOpsBoard   = (std::atoi(val) != 0);
+            if (_stricmp(key, "TreelineSpotting") == 0)      g_cfg.treelineSpotting      = (std::atoi(val) != 0);
+            if (_stricmp(key, "ShowMapLakes") == 0)          g_cfg.showMapLakes          = (std::atoi(val) != 0);
+            if (_stricmp(key, "ExpandedTowns") == 0)         g_cfg.expandedTowns         = (std::atoi(val) != 0);
             if (_stricmp(key, "GunnerMouseMode") == 0)       g_cfg.gunnerMouseMode       = std::atoi(val);
             if (_stricmp(key, "GunnerMouseSens") == 0)       g_cfg.gunnerMouseSens       = static_cast<float>(std::atof(val));
             if (_stricmp(key, "BallisticLeadMode") == 0)     g_cfg.ballisticLeadMode     = std::atoi(val);
@@ -235,12 +267,20 @@ void LoadConfig() {
             if (_stricmp(key, "JoyBtn3") == 0)               g_cfg.joyBtn3               = std::atoi(val);
             if (_stricmp(key, "JoyBtn4") == 0)               g_cfg.joyBtn4               = std::atoi(val);
             if (_stricmp(key, "AudioMute") == 0)             g_cfg.audioMute             = (std::atoi(val) != 0);
+            if (_stricmp(key, "SpatialAudio3D") == 0)        g_cfg.spatialAudio3D        = (std::atoi(val) != 0);
             if (_stricmp(key, "AudioMasterVol") == 0)        g_cfg.audioMasterVol        = static_cast<float>(std::atof(val));
             if (_stricmp(key, "AudioMusicVol") == 0)         g_cfg.audioMusicVol         = static_cast<float>(std::atof(val));
             if (_stricmp(key, "AudioSfxVol") == 0)           g_cfg.audioSfxVol           = static_cast<float>(std::atof(val));
             if (_stricmp(key, "AudioEngineVol") == 0)        g_cfg.audioEngineVol        = static_cast<float>(std::atof(val));
             if (_stricmp(key, "AudioVoiceVol") == 0)         g_cfg.audioVoiceVol         = static_cast<float>(std::atof(val));
             if (_stricmp(key, "ShowStatsHud") == 0)          g_cfg.showStatsHud          = (std::atoi(val) != 0);
+            if (_stricmp(key, "LanMultiplayer") == 0)        g_cfg.lanMultiplayer        = (std::atoi(val) != 0);
+            if (_stricmp(key, "NetPort") == 0)               g_cfg.netPort               = std::atoi(val);
+            if (_stricmp(key, "NetSyncInterval") == 0)       g_cfg.netSyncInterval       = std::atoi(val);
+            if (_stricmp(key, "NetJoinAddress") == 0) {
+                std::strncpy(g_cfg.netJoinAddress, val, sizeof(g_cfg.netJoinAddress) - 1);
+                g_cfg.netJoinAddress[sizeof(g_cfg.netJoinAddress) - 1] = '\0';
+            }
         }
     }
     std::fclose(f);
@@ -272,6 +312,26 @@ void SaveConfig() {
     std::fprintf(f, "TexFilter3D = %d\n", g_cfg.texFilter3D);
     std::fprintf(f, "LinearFilter2D = %d\n", g_cfg.linearFilter2D ? 1 : 0);
     std::fprintf(f, "LinearFilterLfb = %d\n", g_cfg.linearFilterLfb ? 1 : 0);
+    std::fprintf(f, "# FoliageStyle  0 = Faceted, 1 = Retro cutouts (default), 2 = Natural woodland\n");
+    std::fprintf(f, "FoliageStyle = %d\n", g_cfg.foliageStyle);
+    std::fprintf(f, "Foliage3D = %d\nFoliageDensity = %d\nFoliageWind = %d\n",
+                 g_cfg.foliageMode, g_cfg.foliageDensity, g_cfg.foliageWind ? 1 : 0);
+    std::fprintf(f, "EffectLighting = %d\n", g_cfg.effectLighting ? 1 : 0);
+    std::fprintf(f, "DaylightShadows = %d\n", g_cfg.daylightShadows ? 1 : 0);
+    std::fprintf(f, "AmbientOcclusion = %d\n", g_cfg.ambientOcclusion ? 1 : 0);
+    std::fprintf(f, "WreckLighting = %d\n", g_cfg.wreckLighting ? 1 : 0);
+    std::fprintf(f, "WeatherLighting = %d\n", g_cfg.weatherLighting ? 1 : 0);
+    std::fprintf(f, "AtmosphericHaze = %d\n", g_cfg.atmosphericHaze ? 1 : 0);
+    std::fprintf(f, "RealisticThermal = %d\n", g_cfg.realisticThermal ? 1 : 0);
+    std::fprintf(f, "# RealisticSight: gunner's primary sight with true optical field, larger eyepiece and GPS data line\n");
+    std::fprintf(f, "RealisticSight = %d\n", g_cfg.realisticSight ? 1 : 0);
+    std::fprintf(f, "RealisticCombatAI = %d\n", g_cfg.realisticCombatAI ? 1 : 0);
+    std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
+    std::fprintf(f, "TerrainRelief = %d\n", g_cfg.terrainRelief);
+    std::fprintf(f, "TerrainDetail = %d\n", g_cfg.terrainDetail ? 1 : 0);
+    std::fprintf(f, "WorldPowerlines = %d\n", g_cfg.worldPowerlines ? 1 : 0);
+    std::fprintf(f, "SmartRoads = %d\n", g_cfg.smartRoads ? 1 : 0);
+    std::fprintf(f, "BetterDriving = %d\n", g_cfg.betterDriving ? 1 : 0);
     std::fprintf(f, "# DrawDistance: 0=2km(Default), 1=3km(Extended), 2=4km(Long), 3=6km(Max)\n");
     std::fprintf(f, "DrawDistance = %d\n", g_cfg.drawDistMode);
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
@@ -287,6 +347,13 @@ void SaveConfig() {
     std::fprintf(f, "FixCampaignFrontBug = %d\n", g_cfg.fixCampaignFrontBug ? 1 : 0);
     std::fprintf(f, "CampaignIntelHud = %d\n", g_cfg.campaignIntelHud ? 1 : 0);
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", g_cfg.enhancedCampaignMissions ? 1 : 0);
+    std::fprintf(f, "InteractiveOpsBoard = %d\n", g_cfg.interactiveOpsBoard ? 1 : 0);
+    std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
+    std::fprintf(f, "TreelineSpotting = %d\n", g_cfg.treelineSpotting ? 1 : 0);
+    std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
+    std::fprintf(f, "ShowMapLakes = %d\n", g_cfg.showMapLakes ? 1 : 0);
+    std::fprintf(f, "# ExpandedTowns: 1 = procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density\n");
+    std::fprintf(f, "ExpandedTowns = %d\n", g_cfg.expandedTowns ? 1 : 0);
     std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
     std::fprintf(f, "GunnerMouseMode = %d\n", g_cfg.gunnerMouseMode);
     std::fprintf(f, "GunnerMouseSens = %.2f\n", g_cfg.gunnerMouseSens);
@@ -316,12 +383,22 @@ void SaveConfig() {
     std::fprintf(f, "JoyBtn3 = %d\n", g_cfg.joyBtn3);
     std::fprintf(f, "JoyBtn4 = %d\n", g_cfg.joyBtn4);
     std::fprintf(f, "AudioMute = %d\n", g_cfg.audioMute ? 1 : 0);
+    std::fprintf(f, "# SpatialAudio3D: 1 = 48 kHz binaural 3D audio (polyphony, ITD/head-shadow, rear pinna, speed of sound, interior armor acoustics)\n");
+    std::fprintf(f, "SpatialAudio3D = %d\n", g_cfg.spatialAudio3D ? 1 : 0);
     std::fprintf(f, "AudioMasterVol = %.2f\n", g_cfg.audioMasterVol);
     std::fprintf(f, "AudioMusicVol = %.2f\n", g_cfg.audioMusicVol);
     std::fprintf(f, "AudioSfxVol = %.2f\n", g_cfg.audioSfxVol);
     std::fprintf(f, "AudioEngineVol = %.2f\n", g_cfg.audioEngineVol);
     std::fprintf(f, "AudioVoiceVol = %.2f\n", g_cfg.audioVoiceVol);
     std::fprintf(f, "ShowStatsHud = %d\n", g_cfg.showStatsHud ? 1 : 0);
+    std::fprintf(f, "# LanMultiplayer: 1 = native LAN co-op (replaces DirectPlay; any connection type in the MP menu uses it)\n");
+    std::fprintf(f, "LanMultiplayer = %d\n", g_cfg.lanMultiplayer ? 1 : 0);
+    std::fprintf(f, "# NetPort: TCP session + UDP discovery port used by the LAN host\n");
+    std::fprintf(f, "NetPort = %d\n", g_cfg.netPort);
+    std::fprintf(f, "# NetJoinAddress: optional extra host addresses to probe when joining, e.g. 10.0.0.5, 192.168.2.20:47710\n");
+    std::fprintf(f, "NetJoinAddress = %s\n", g_cfg.netJoinAddress);
+    std::fprintf(f, "# NetSyncInterval: MP periodic vehicle position resync in seconds (0 = stock 1998 8-16 s, 2 = LAN default)\n");
+    std::fprintf(f, "NetSyncInterval = %d\n", g_cfg.netSyncInterval);
     std::fclose(f);
 }
 
@@ -336,17 +413,28 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::CampaignInstallHooks();
     m1::CampaignDirectorInstallHooks();
     m1::GunneryInstallHooks();
+    m1::CombatAIInstallHooks();
+    m1::InstallForestCoverHooks();
+    m1::WorldDynamicInstallHooks();
+    m1::InstallMapLakesHook();
+    m1::Install3dzAnglesGuardHook();
     m1::AudioMixerInstallHooks();
+    m1::SpatialAudioInstallHooks();
     m1::JoystickSDLInstallHooks();
     m1::VideoSDLInstallHooks();
     m1::GlideGLInstallHooks();
+    m1::VehicleDrivingInstallHooks();
     m1::DiagnosticsInstallHooks();
     m1::RadioInstallHooks();
+    m1::HitFeedbackInstallHooks();
+    m1::RealisticSightInstallHooks();
+    m1::NetLanInstallHooks();
     m1::LogPrintf("[CORE] All native replacement hooks installed successfully.\n");
 }
 
 BOOL WINAPI DllMain(HINSTANCE /*hInst*/, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_DETACH) {
+        m1::SpatialAudioShutdown();
         m1::GlideGLShutdown();
         m1::JoystickSDLShutdown();
         m1::VfsModShutdown();

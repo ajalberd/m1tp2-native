@@ -5,11 +5,16 @@
 #include "campaign_hud.h"
 #include "campaign_director.h"
 #include "gunnery.h"
+#include "combat_ai.h"
 #include "audio_mixer.h"
+#include "spatial_audio.h"
 #include "joystick_sdl.h"
 #include "gl_loader.h"
 #include "diagnostics.h"
 #include "radio_chatter.h"
+#include "hit_feedback.h"
+#include "realistic_sight.h"
+#include "net_lan.h"
 #include "common.h"
 
 #include <windows.h>
@@ -44,9 +49,12 @@ bool g_showGunnery  = false;
 bool g_showCampaign = false;
 bool g_showKeys     = false;
 bool g_showDebug    = false;
+bool g_showNet      = false;
 
 std::string g_statusBanner;
 uint64_t    g_statusUntilMs = 0;
+uint64_t    g_quickToastUntilMs = 0;
+char        g_quickToastText[160] = {};
 
 // Quickstart Keyboard Layout texture (loaded lazily when Quick Keys window opens)
 GLuint g_keysTex     = 0;
@@ -233,9 +241,14 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         for (int i = 0; i < 4; ++i) {
             const auto& fr = cs.fronts[i];
             bool isYou = (i == cs.playerFront);
-            const char* trend = (fr.lastDelta < 0) ? "ADV" : (fr.lastDelta > 0 ? "RET" : "HLD");
-            ImVec4 tcol = isYou ? ImVec4(1.0f, 0.95f, 0.45f, 1.0f)
-                                : (fr.active ? ImVec4(0.84f, 0.88f, 0.86f, 1.0f) : ImVec4(0.45f, 0.50f, 0.48f, 1.0f));
+            bool isFlankRow = cs.flankEventActive && (i == cs.flankEventFront);
+            const char* trend = isFlankRow
+                ? (cs.flankEventIsPullback ? "FLK" : "RDP")
+                : ((fr.lastDelta < 0) ? "ADV" : (fr.lastDelta > 0 ? "RET" : "HLD"));
+            ImVec4 tcol = (isFlankRow && cs.flankEventIsPullback)
+                ? ImVec4(1.0f, 0.52f, 0.34f, 1.0f)
+                : (isYou ? ImVec4(1.0f, 0.95f, 0.45f, 1.0f)
+                         : (fr.active ? ImVec4(0.84f, 0.88f, 0.86f, 1.0f) : ImVec4(0.45f, 0.50f, 0.48f, 1.0f)));
             if (fr.maxNodes<=1 || !fr.active)
                 ImGui::TextColored(tcol, "%s%s    --   %s", isYou ? "> " : "  ", kFrontNames[i], fr.active ? "N/A" : "OFF");
             else ImGui::TextColored(tcol, "%s%s  %3d%%  %s",
@@ -254,24 +267,63 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             }
             ImGui::Dummy(ImVec2(fw, fh + 3.0f));
         }
+        if (cs.flankEventActive && cs.flankEventText[0]) {
+            ImVec4 fcol = cs.flankEventIsPullback ? ImVec4(1.0f, 0.52f, 0.34f, 1.0f)
+                                                  : ImVec4(0.48f, 0.90f, 1.0f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, fcol);
+            ImGui::TextWrapped("%s", cs.flankEventText);
+            ImGui::PopStyleColor();
+        }
 
         ImGui::Separator();
+        DirectorTheaterSummary th{};
+        CampaignDirectorGetTheaterSummary(th);
+        if (th.valid && g_cfg.enhancedCampaignMissions) {
+            ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater Operations Status");
+            if (th.iadsStatus == 2 && th.iadsTurns > 0) {
+                ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "IADS: SUPPRESSED (%dt) - Full Air", th.iadsTurns);
+            } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
+                ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "IADS: DEGRADED (%dt) - Heli Only", th.iadsTurns);
+            } else {
+                ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE (Hard Air Locked)");
+            }
+            if (th.artyDisruptedTurns > 0)
+                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "OPFOR Arty: DISRUPTED (%dt)", th.artyDisruptedTurns);
+            else
+                ImGui::TextDisabled("OPFOR Arty: Operational");
+            if (th.fuelDegradedTurns > 0)
+                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "OPFOR Armor: DEGRADED (%dt)", th.fuelDegradedTurns);
+            if (th.airbaseControlTurns > 0)
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Forward Airbase: HELD (%dt, +1t)", th.airbaseControlTurns);
+            if (th.reconIntelTurns > 0)
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Recon Intel: UAV Ready (%dt)", th.reconIntelTurns);
+            ImGui::Separator();
+        }
         DirectorOpInfo op{};
         CampaignDirectorGetOp(op);
         if (op.active && op.opKind > 0) {
-            ImVec4 postCol = (op.opKind == 6) ? ImVec4(0.42f, 0.82f, 1.0f, 1.0f)
-                           : (op.opKind == 1 || op.opKind == 2) ? ImVec4(1.0f, 0.56f, 0.44f, 1.0f)
+            static const char* kDiffNames[3] = { "EASY", "MEDIUM", "HARD" };
+            int dIdx = std::clamp(op.difficulty, 0, 2);
+            ImVec4 postCol = (dIdx == 2) ? ImVec4(1.0f, 0.46f, 0.38f, 1.0f)
+                           : (dIdx == 0) ? ImVec4(0.40f, 0.94f, 0.56f, 1.0f)
                            : ImVec4(0.98f, 0.82f, 0.42f, 1.0f);
-            ImGui::TextColored(postCol, "[%s] %s", op.posture, op.title);
-            if (op.landmark[0]) ImGui::TextColored(ImVec4(0.76f, 0.88f, 0.78f, 1.0f), "Site: %s", op.landmark);
-            if (op.hvts[0])     ImGui::TextWrapped("HVTs: %s", op.hvts);
-            if (op.allies[0])   ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
-            ImGui::TextWrapped("%s", op.summary);
+            ImGui::TextColored(postCol, "[%s | %s] %s", kDiffNames[dIdx], op.posture, op.title);
+            if (op.landmark[0])    ImGui::TextColored(ImVec4(0.76f, 0.88f, 0.78f, 1.0f), "Site: %s", op.landmark);
+            if (op.supportNote[0]) {
+                ImVec4 sCol = (op.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.0f, 0.42f, 0.36f, 1.0f)
+                            : (op.airPolicy == AIR_POLICY_HELI_ONLY) ? ImVec4(1.0f, 0.82f, 0.32f, 1.0f)
+                            : (op.airPolicy == AIR_POLICY_FULL) ? ImVec4(0.35f, 0.96f, 0.54f, 1.0f)
+                            : ImVec4(0.58f, 0.86f, 0.98f, 1.0f);
+                ImGui::TextColored(sCol, "Air/Sup: %s", op.supportNote);
+            }
+            if (op.hvts[0])        ImGui::TextWrapped("HVTs: %s", op.hvts);
+            if (op.allies[0])      ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
+            if (op.rewardNote[0])  ImGui::TextWrapped("Payoff: %s", op.rewardNote);
             ImGui::Separator();
         }
         ImGui::TextColored(g_cfg.fixCampaignFrontBug ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
                                                      : ImVec4(0.98f, 0.72f, 0.26f, 1.0f),
-                           g_cfg.fixCampaignFrontBug ? "AI Fronts: Fixed (/10)" : "AI Fronts: 1998 Stock Bug");
+                           g_cfg.fixCampaignFrontBug ? "AI Fronts: Balanced (/10)" : "AI Fronts: 1998 Stock Bug");
         ImGui::TextColored(g_cfg.enhancedCampaignMissions ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
                                                           : ImVec4(0.62f, 0.68f, 0.64f, 1.0f),
                            g_cfg.enhancedCampaignMissions ? "Campaign Director: Active" : "Campaign Director: Stock");
@@ -283,36 +335,372 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
 
 static float g_pillBottom = 0.0f;
 
-static bool     g_prevInGlide3D  = false;
-static uint64_t g_opToastUntilMs = 0;
+static bool     g_prevInGlide3D    = false;
+static uint64_t g_opToastUntilMs   = 0;
+static uint64_t g_hvtToastUntilMs  = 0;
+static char     g_hvtToastText[128] = {};
+static int      g_missionModalState = 0; // 0=idle, 1=open, 2=accepted, 3=cancelled
 
-static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
-    if (alpha <= 0.01f) return;
-    float maxW = std::min(560.0f, std::max(340.0f, winW * 0.48f));
-    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, g_open ? 36.0f : 14.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(320.0f, 0.0f), ImVec2(maxW, 240.0f));
+static void DrawSelectServiceGuide(int winW, int winH) {
+    int vx = 0, vy = 0, vw = winW, vh = winH;
+    VideoGetViewport(false, vx, vy, vw, vh);
+    int rightMargin = winW - (vx + vw);
+
+    float px, py, pw;
+    if (rightMargin >= 220) {
+        pw = std::clamp(static_cast<float>(rightMargin - 16), 220.0f, 360.0f);
+        px = static_cast<float>(vx + vw + 8);
+        py = g_open ? 38.0f : std::max(16.0f, (winH - 460.0f) * 0.5f);
+    } else {
+        pw = std::min(560.0f, static_cast<float>(winW) - 24.0f);
+        px = (static_cast<float>(winW) - pw) * 0.5f;
+        py = static_cast<float>(winH) - 185.0f;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(pw, 0.0f), ImGuiCond_Always);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoNav;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.045f, 0.072f, 0.062f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.32f, 0.78f, 0.46f, 0.95f));
+    if (ImGui::Begin("##SelectServiceGuide", nullptr, flags)) {
+        ImGui::TextColored(ImVec4(0.55f, 1.0f, 0.68f, 1.0f), "SERVICE BRANCH GUIDE");
+        ImGui::TextDisabled("Your platoon is always 4x M1A2 Abrams.\nService sets your task force & air support:");
+        ImGui::Separator();
+
+        ImGui::TextColored(ImVec4(0.98f, 0.72f, 0.36f, 1.0f), "U.S. MARINE CORPS (USMC)");
+        ImGui::TextWrapped("Ground: Fast wheeled LAV-25, LAV-AT (TOW), LAV-AD, LAV-M mortars, AAV-7A1 APCs.");
+        ImGui::TextColored(ImVec4(0.58f, 0.86f, 1.0f, 1.0f), "Air: AH-1W SuperCobra + AV-8B Harrier II");
+        ImGui::TextDisabled("Lighter, agile combined-arms; 1st-3rd Marine units.");
+
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.42f, 0.96f, 0.56f, 1.0f), "U.S. ARMY - ARMOR");
+        ImGui::TextWrapped("Ground: Heavy M2A3 Bradley IFVs (25mm+TOW), extra M1A2 tanks, M-113A3, Avenger / M5 Linebacker, M-106.");
+        ImGui::TextColored(ImVec4(0.58f, 0.86f, 1.0f, 1.0f), "Air: AH-64A / AH-64D Longbow + A-10 CAS");
+        ImGui::TextDisabled("Heaviest armored punch & tough mechanized infantry.");
+
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.98f, 0.88f, 0.36f, 1.0f), "U.S. ARMY - CAVALRY");
+        ImGui::TextWrapped("Ground: M3A3 Bradley CFVs (recon/heavy TOW), extra M1A2 tanks, M-901 ITV, Avenger / M5 Linebacker.");
+        ImGui::TextColored(ImVec4(0.58f, 0.86f, 1.0f, 1.0f), "Air: OH-58D/AH-64 Air Cav + RAH-66 Comanche + A-10");
+        ImGui::TextDisabled("Best recon optics & attack helicopter package (ACR).");
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+}
+
+static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState& board) {
+    // Fullscreen tactical dimmer backdrop
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(static_cast<float>(winW), static_cast<float>(winH)), ImGuiCond_Always);
+    ImGuiWindowFlags dimFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.025f, 0.020f, 0.78f));
+    ImGui::Begin("##MissionSelectDim", nullptr, dimFlags);
+    ImGui::End();
+    ImGui::PopStyleColor();
+
+    float modalW = std::clamp(static_cast<float>(winW) - 80.0f, 600.0f, 1080.0f);
+    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, winH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 320.0f), ImVec2(modalW, static_cast<float>(winH) - 40.0f));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_AlwaysAutoResize;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.045f, 0.072f, 0.060f, 0.97f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.36f, 0.86f, 0.52f, 0.98f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 14.0f));
+
+    if (ImGui::Begin("##SelectCampaignOperation", nullptr, flags)) {
+        ImGui::TextColored(ImVec4(0.50f, 1.0f, 0.66f, 1.0f), "TACTICAL OPERATIONS COMMAND  -  SELECT CAMPAIGN MISSION");
+        ImGui::SameLine();
+        ImGui::TextDisabled("  [Sector: %s  |  %s]", board.world, board.isDefense ? "DEFENSIVE TURN" : "OFFENSIVE TURN");
+        ImGui::Separator();
+
+        // Theater Operations Status Strip
+        const auto& th = board.theater;
+        if (th.iadsStatus == 2 && th.iadsTurns > 0) {
+            ImGui::TextColored(ImVec4(0.32f, 0.98f, 0.52f, 1.0f), "IADS: SUPPRESSED (%dt) -> FULL AIR SUPPORT UNLOCKED", th.iadsTurns);
+        } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
+            ImGui::TextColored(ImVec4(1.00f, 0.82f, 0.28f, 1.0f), "IADS: DEGRADED (%dt) -> ATTACK HELOS ONLY (Fixed-Wing Locked)", th.iadsTurns);
+        } else {
+            ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE -> Hard Mission Air Support DENIED (Run SEAD to unlock)");
+        }
+
+        if (th.artyDisruptedTurns > 0 || th.fuelDegradedTurns > 0 || th.airbaseControlTurns > 0 || th.reconIntelTurns > 0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("  |  ");
+            ImGui::SameLine();
+            char buffs[180]{};
+            int pos = 0;
+            auto appendTag = [&](const char* fmt, int val) {
+                if (pos > 0 && pos < (int)sizeof(buffs) - 4) pos += std::snprintf(buffs + pos, sizeof(buffs) - pos, "  *  ");
+                pos += std::snprintf(buffs + pos, sizeof(buffs) - pos, fmt, val);
+            };
+            if (th.artyDisruptedTurns > 0)  appendTag("OPFOR Arty Off (%dt)", th.artyDisruptedTurns);
+            if (th.fuelDegradedTurns > 0)   appendTag("OPFOR Armor -1 (%dt)", th.fuelDegradedTurns);
+            if (th.airbaseControlTurns > 0) appendTag("Airbase Held (%dt, +1t)", th.airbaseControlTurns);
+            if (th.reconIntelTurns > 0)     appendTag("Recon UAV Ready (%dt)", th.reconIntelTurns);
+            ImGui::TextColored(ImVec4(0.48f, 0.90f, 1.0f, 1.0f), "%s", buffs);
+        }
+
+        if (th.lastAfterAction[0]) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.88f, 0.74f, 0.95f));
+            ImGui::TextWrapped("%s", th.lastAfterAction);
+            ImGui::PopStyleColor();
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        static const char* kDiffTag[3] = { "EASY / ROUTINE", "MEDIUM / SHAPING", "HARD / BREAKTHROUGH" };
+        const ImVec4 kDiffCol[3] = {
+            ImVec4(0.34f, 0.94f, 0.52f, 1.0f),
+            ImVec4(1.00f, 0.82f, 0.28f, 1.0f),
+            ImVec4(1.00f, 0.42f, 0.36f, 1.0f),
+        };
+
+        int cols = (board.offerCount == 3) ? 3 : 2;
+        if (ImGui::BeginTable("##OpGrid", cols, ImGuiTableFlags_SizingStretchSame)) {
+            for (int i = 0; i < board.offerCount; ++i) {
+                ImGui::TableNextColumn();
+                const auto& o = board.offers[i];
+                bool selected = (i == board.selectedIdx);
+                int dIdx = std::clamp(o.difficulty, 0, 2);
+
+                ImGui::PushID(i);
+                ImVec4 bgCol  = selected ? ImVec4(0.10f, 0.23f, 0.15f, 0.98f) : ImVec4(0.065f, 0.100f, 0.088f, 0.92f);
+                ImVec4 brdCol = selected ? ImVec4(0.38f, 0.98f, 0.56f, 1.00f) : ImVec4(0.22f, 0.42f, 0.30f, 0.75f);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, bgCol);
+                ImGui::PushStyleColor(ImGuiCol_Border,  brdCol);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 9.0f));
+
+                ImGui::BeginChild("##ModalOpCard", ImVec2(0.0f, 186.0f),
+                                  ImGuiChildFlags_Borders,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+                ImGui::TextColored(kDiffCol[dIdx], "[%s]", kDiffTag[dIdx]);
+                if (selected) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(0.40f, 1.0f, 0.58f, 1.0f), "  [SELECTED]");
+                }
+                ImGui::TextColored(ImVec4(0.98f, 1.0f, 0.98f, 1.0f), "%s", o.title);
+                ImGui::TextDisabled("Target: %s  (Grid %d %d)", o.landmark, o.objGridX, o.objGridZ);
+                ImGui::Separator();
+
+                ImVec4 supCol = (o.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.00f, 0.42f, 0.36f, 1.0f)
+                              : (o.airPolicy == AIR_POLICY_HELI_ONLY) ? ImVec4(1.00f, 0.82f, 0.30f, 1.0f)
+                              : (o.airPolicy == AIR_POLICY_FULL) ? ImVec4(0.34f, 0.96f, 0.54f, 1.0f)
+                              : ImVec4(0.58f, 0.86f, 0.98f, 1.0f);
+                ImGui::TextColored(supCol, "Support: %s", o.supportNote);
+                ImGui::TextWrapped("HVTs: %s", o.hvts);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.94f, 0.78f, 1.0f));
+                ImGui::TextWrapped("Payoff: %s", o.rewardNote);
+                ImGui::PopStyleColor();
+
+                bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    CampaignDirectorSelectOffer(i);
+                }
+                if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    CampaignDirectorSelectOffer(i);
+                    g_missionModalState = 2;
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(2);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        // Weighted Task Force Requisition Panel (replaces stock's random Blue platoon rolls)
+        if (board.offerCount > 0) {
+            const int selIdx = std::clamp(board.selectedIdx, 0, board.offerCount - 1);
+            const DirectorOpOffer& curOffer = board.offers[selIdx];
+            const bool isCoal = (curOffer.opKind == 5);
+            const int remPts = std::max(0, board.reqBudget - board.reqSpent);
+
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.08f, 0.07f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_Border,  ImVec4(0.28f, 0.42f, 0.32f, 0.85f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
+            if (ImGui::BeginChild("##M1ReqPanel", ImVec2(0.0f, board.useStockAllies ? 58.0f : 112.0f), true)) {
+                ImGui::TextColored(ImVec4(0.68f, 0.94f, 0.72f, 1.0f), "ATTACHED TASK FORCE");
+                ImGui::SameLine();
+                if (board.useStockAllies) {
+                    ImGui::TextColored(ImVec4(0.75f, 0.78f, 0.75f, 1.0f), "(Stock Random Blue Rolls)");
+                } else {
+                    ImVec4 bCol = (remPts == 0) ? ImVec4(0.45f, 0.95f, 0.55f, 1.0f) : ImVec4(0.95f, 0.84f, 0.40f, 1.0f);
+                    ImGui::TextColored(bCol, "[%d / %d pts | %d/3 plts]", board.reqSpent, board.reqBudget, board.reqCount);
+                }
+
+                static const char* kPresets[4] = {"Balanced", "Heavy Armor", "Anti-Air / AT", "Stock Random"};
+                for (int p = 0; p < 4; ++p) {
+                    ImGui::SameLine();
+                    bool activeP = (board.reqPresetIdx == p);
+                    if (activeP) {
+                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.48f, 0.28f, 0.98f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.60f, 0.36f, 1.00f));
+                    }
+                    if (ImGui::SmallButton(kPresets[p])) {
+                        CampaignDirectorApplyRequisitionPreset(p);
+                    }
+                    if (activeP) ImGui::PopStyleColor(2);
+                }
+
+                if (!board.useStockAllies) {
+                    RequisitionUnit cat[20]{};
+                    int catN = CampaignDirectorGetRequisitionCatalog(board.serviceBranch, board.world, isCoal, cat, 20);
+                    float availW = ImGui::GetContentRegionAvail().x;
+                    float rowX = 0.0f;
+                    for (int ci = 0; ci < catN; ++ci) {
+                        const auto& u = cat[ci];
+                        int have = 0;
+                        for (int ri = 0; ri < board.reqCount && ri < 3; ++ri) {
+                            if (board.reqPids[ri] == u.pid) ++have;
+                        }
+                        bool canAdd = (board.reqCount < 3 && board.reqSpent + u.cost <= board.reqBudget);
+                        char btnLbl[80];
+                        if (have > 0) {
+                            std::snprintf(btnLbl, sizeof btnLbl, "%s [%dpt] x%d##req%d", u.label, u.cost, have, u.pid);
+                        } else {
+                            std::snprintf(btnLbl, sizeof btnLbl, "%s [%dpt]##req%d", u.label, u.cost, u.pid);
+                        }
+                        float btnW = ImGui::CalcTextSize(btnLbl, nullptr, true).x + 14.0f;
+                        if (ci > 0 && rowX + btnW < availW) {
+                            ImGui::SameLine();
+                        } else {
+                            rowX = 0.0f;
+                        }
+                        rowX += btnW + 6.0f;
+
+                        if (have > 0) {
+                            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.42f, 0.26f, 0.95f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.34f, 1.00f));
+                        } else if (!canAdd) {
+                            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.10f, 0.11f, 0.11f, 0.55f));
+                            ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.45f, 0.47f, 0.45f, 0.85f));
+                        }
+                        if (ImGui::SmallButton(btnLbl) && canAdd) {
+                            CampaignDirectorAdjustRequisitionUnit(u.pid, +1);
+                        }
+                        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && have > 0) {
+                            CampaignDirectorAdjustRequisitionUnit(u.pid, -1);
+                        }
+                        if (have > 0 || !canAdd) ImGui::PopStyleColor(2);
+                    }
+                    ImGui::TextDisabled("Left-click unit to add (+), right-click to remove (-). Your M1A2/M1A1 platoon is always free.");
+                } else {
+                    ImGui::TextDisabled("Stock M1TP2 will randomly roll 0-2 attached Blue platoons from your service branch.");
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+        }
+
+        ImGui::Spacing();
+
+        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.44f, 0.24f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.58f, 0.32f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.24f, 0.68f, 0.38f, 1.00f));
+        if (ImGui::Button("  ACCEPT OPERATION  ->  VIEW OPS ORDERS  [Enter]  ", ImVec2(0.0f, 34.0f))) {
+            g_missionModalState = 2;
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::SameLine();
+        if (ImGui::Button("  Cancel / Back  [Esc]  ", ImVec2(0.0f, 34.0f))) {
+            g_missionModalState = 3;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("   (Click a card to select, or double-click to launch)");
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+}
+
+static void DrawHvtStatusPill(int winW, const DirectorHvtStatus& hvt) {
+    if (!hvt.active || hvt.total <= 0) return;
+    float topY = g_open ? 34.0f : 10.0f;
+    ImGui::SetNextWindowPos(ImVec2(static_cast<float>(winW) - 12.0f, topY), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGuiWindowFlags pf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                           ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    ImVec4 postCol = (op.opKind == 6) ? ImVec4(0.42f, 0.82f, 1.0f, alpha)
-                   : (op.opKind == 1 || op.opKind == 2) ? ImVec4(1.0f, 0.56f, 0.44f, alpha)
+    ImVec4 col = hvt.thresholdMet ? ImVec4(0.34f, 0.98f, 0.54f, 1.0f) : ImVec4(1.00f, 0.78f, 0.34f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.04f, 0.07f, 0.06f, 0.82f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(col.x, col.y, col.z, 0.88f));
+    if (ImGui::Begin("##M1HvtPill", nullptr, pf)) {
+        ImGui::TextColored(col, "HVT: %s  [%d / %d Destroyed]%s",
+                           hvt.label, hvt.destroyed, hvt.total,
+                           hvt.thresholdMet ? " - THRESHOLD MET" : "");
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+}
+
+static void DrawHvtAchievedToast(int winW, const char* msg, float alpha) {
+    if (alpha <= 0.01f || !msg || !msg[0]) return;
+    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, g_open ? 38.0f : 16.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGuiWindowFlags pf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.14f, 0.08f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.34f, 0.98f, 0.54f, 0.95f));
+    if (ImGui::Begin("##M1HvtToast", nullptr, pf)) {
+        ImGui::TextColored(ImVec4(0.40f, 1.0f, 0.58f, 1.0f), "%s", msg);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+}
+
+static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
+    if (alpha <= 0.01f) return;
+    float maxW = std::min(580.0f, std::max(340.0f, winW * 0.50f));
+    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, g_open ? 36.0f : 14.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(320.0f, 0.0f), ImVec2(maxW, 260.0f));
+    ImGuiWindowFlags pf = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    static const char* kDiffTag[3] = { "EASY", "MEDIUM", "HARD" };
+    int dIdx = std::clamp(op.difficulty, 0, 2);
+    ImVec4 postCol = (dIdx == 2) ? ImVec4(1.0f, 0.46f, 0.38f, alpha)
+                   : (dIdx == 0) ? ImVec4(0.38f, 0.95f, 0.56f, alpha)
                    : ImVec4(0.95f, 0.81f, 0.51f, alpha);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.09f, 0.07f, 0.88f));
     ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(postCol.x, postCol.y, postCol.z, 0.85f));
     if (ImGui::Begin("##M1BattleOpToast", nullptr, pf)) {
         ImGui::PushTextWrapPos(maxW - 20.0f);
-        ImGui::TextColored(postCol, "SPECIAL OP [%s]  /  %s", op.posture, op.title);
+        ImGui::TextColored(postCol, "[%s | %s]  %s", kDiffTag[dIdx], op.posture, op.title);
         ImGui::Separator();
         if (op.landmark[0]) {
             ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.82f, 1.0f), "Target: %s   |   Grid %d %d",
                                op.landmark, op.objGridX, op.objGridZ);
         }
+        if (op.supportNote[0]) {
+            ImVec4 sCol = (op.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.0f, 0.42f, 0.36f, 1.0f)
+                        : (op.airPolicy == AIR_POLICY_HELI_ONLY) ? ImVec4(1.0f, 0.82f, 0.32f, 1.0f)
+                        : (op.airPolicy == AIR_POLICY_FULL) ? ImVec4(0.35f, 0.96f, 0.54f, 1.0f)
+                        : ImVec4(0.54f, 0.86f, 1.0f, 1.0f);
+            ImGui::TextColored(sCol, "Support: %s", op.supportNote);
+        }
         if (op.hvts[0]) {
-            ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.64f, 1.0f), "HVTs:   %s", op.hvts);
+            ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.64f, 1.0f), "HVTs:    %s", op.hvts);
         }
         if (op.allies[0]) {
-            ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
+            ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies:  %s", op.allies);
+        }
+        if (op.rewardNote[0]) {
+            ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Payoff:  %s", op.rewardNote);
         }
         ImGui::TextDisabled("Press F12 -> Campaign & Mods anytime to review this briefing");
         ImGui::PopTextWrapPos();
@@ -454,6 +842,45 @@ static void DrawDisplayWindow() {
         changed = true;
     }
 
+    changed |= ImGui::Combo("3D Foliage", &g_cfg.foliageMode, "Off (stock)\0Treelines + Forests\0Rich Countryside\0");
+    if (g_cfg.foliageMode) {
+        changed |= ImGui::Combo("Tree style", &g_cfg.foliageStyle, "A - Faceted\0B - Retro cutouts\0C - Natural woodland\0");
+        changed |= ImGui::Combo("Foliage Density", &g_cfg.foliageDensity, "Low\0Medium\0High\0");
+        ImGui::TextDisabled("Dense forests block movement. Thin treelines are crossable in single player.");
+        changed |= ImGui::Checkbox("Wind sway", &g_cfg.foliageWind);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d plants in view", g_stats.foliageVisible);
+    }
+
+    changed |= ImGui::Checkbox("Flash and explosion lighting", &g_cfg.effectLighting);
+    changed |= ImGui::Checkbox("Daylight shading and cast shadows", &g_cfg.daylightShadows);
+    changed |= ImGui::Checkbox("Ambient occlusion", &g_cfg.ambientOcclusion);
+    changed |= ImGui::Checkbox("Burning wreck light", &g_cfg.wreckLighting);
+    changed |= ImGui::Checkbox("Weather-dependent sunlight", &g_cfg.weatherLighting);
+    changed |= ImGui::Checkbox("Atmospheric haze", &g_cfg.atmosphericHaze);
+    changed |= ImGui::Checkbox("M1IP/M1A2 TIS thermal optics & muzzle blind", &g_cfg.realisticThermal);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Authentic green-phosphor TIS FLIR pixelation, scanlines & bloom.\n"
+                          "Main-gun muzzle smoke lingers longer and briefly blinds thermal optics.");
+    }
+    changed |= ImGui::Checkbox("Realistic gunner's sight (GPS / GAS)", &g_cfg.realisticSight);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Gunner's primary sight (F4) as through the real eyepiece:\n"
+                          "true optical field (~18 deg at 3x, ~6 deg at 10x), a larger eyepiece circle,\n"
+                          "ammo / laser range / ready line instead of the ammo list and turret dial,\n"
+                          "and image shading when hull motion or the gun knock your eye off the eyepiece.");
+    }
+    changed |= ImGui::Combo("Terrain Hills & Valleys (next battle)", &g_cfg.terrainRelief,
+                            "Stock (1x flat)\0Enhanced (2x rolling ridges)\0Dramatic (3x hills & valleys)\0");
+    changed |= ImGui::Checkbox("World-space terrain detail (farmland & slopes)", &g_cfg.terrainDetail);
+    changed |= ImGui::Checkbox("3D powerlines, forest cuts & roadside poles", &g_cfg.worldPowerlines);
+    if (g_cfg.worldPowerlines) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d pylons/poles in view", g_stats.infraVisible);
+    }
+    changed |= ImGui::Checkbox("Smart road spurs & stub cleanup (next battle)", &g_cfg.smartRoads);
+    changed |= ImGui::Checkbox("Improved vehicle avoidance (single player)", &g_cfg.betterDriving);
+
     const char* fogNames[] = {
         "Auto (Match Draw Distance)",
         "Extended 2x",
@@ -530,7 +957,7 @@ static void DrawDisplayWindow() {
 
 static void DrawAudioWindow() {
     ImGui::SetNextWindowPos(ImVec2(470.0f, 44.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(390.0f, 255.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(410.0f, 325.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Audio Mixer", &g_showAudio)) {
         ImGui::End();
         return;
@@ -539,6 +966,24 @@ static void DrawAudioWindow() {
     bool changed = false;
     if (ImGui::Checkbox("Mute All Audio", &g_cfg.audioMute)) {
         changed = true;
+    }
+    if (ImGui::Checkbox("Enhanced 3D Spatial Audio (Binaural)", &g_cfg.spatialAudio3D)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("48 kHz 40-voice polyphonic 3D audio engine:\n"
+                          "- Binaural ITD + head-shadow + rear pinna cues (front vs back)\n"
+                          "- Live listener tracking as you slew the turret\n"
+                          "- Inverse-distance rolloff, air absorption & speed of sound (343 m/s)\n"
+                          "- Buttoned-up interior armor muffling vs open-hatch terrain echo\n"
+                          "Uncheck to fall back to stock 1998 MPSSNDR panning.");
+    }
+    if (g_cfg.spatialAudio3D) {
+        SpatialAudioStats st = SpatialAudioGetStats();
+        ImGui::TextDisabled("  %s | %d WAVs | %d active, %d loops, %d in-flight | %s",
+                            st.active ? "48 kHz Active" : "Ready",
+                            st.loadedWavs, st.activeOneShots, st.activeLoops, st.queuedDelayed,
+                            st.buttonedUp ? "Inside Armor" : "Open Air");
     }
     ImGui::Separator();
 
@@ -571,6 +1016,7 @@ static void DrawAudioWindow() {
 
     if (changed) {
         AudioApplySettings();
+        SpatialAudioOnSettingsChanged();
         SaveConfig();
     }
     ImGui::End();
@@ -647,6 +1093,29 @@ static void DrawGunneryWindow() {
     }
     ImGui::Text("Rounds kept after AI shots this session: %u", gt.ammoKeptCount);
 
+    changed |= ImGui::Checkbox("Allow spotting through treeline gaps", &g_cfg.treelineSpotting);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Dense woods always block sight and shells.\n"
+                          "When off (recommended with 3D foliage), thin treelines block spotting and AI fire control.\n"
+                          "Shells already in flight still punch through thin treelines.");
+    }
+    if (ImGui::Checkbox("Realistic Combat AI & Ballistics (single player)", &g_cfg.realisticCombatAI)) {
+        CombatAIApplyTables();
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Fixes 1998 AI weapon-selection fallback (stops OPFOR MBTs/BMP-3s from firing 12.7mm MG\n"
+                          "at tanks), adds 30/70 ATGM/sabot MBT doctrine, realistic 125mm penetration retention\n"
+                          "(hull-down M1A2 turret stays strong), 2-shot helo bursts, and armor deflection feedback.");
+    }
+    if (ImGui::Checkbox("Show Lakes & Ponds on 2D Tactical Map", &g_cfg.showMapLakes)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Fixes a 1998 map-renderer omission where water tiles (terrain == 7, ponds/lakes)\n"
+                          "were never drawn on the 2D tactical map, leaving hidden water hazards.");
+    }
+
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.50f, 0.92f, 0.65f, 1.0f), "Live FCS Telemetry");
     ImGui::Text("Sight Control: %s  |  Zoom: %s",
@@ -676,7 +1145,7 @@ static void DrawCampaignModsWindow() {
         changed = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Original 1998 bug compared 0..1000 permille against 0..100 roll,\ncausing allied AI fronts to win 99%% of battles automatically.");
+        ImGui::SetTooltip("Fixes the 1998 /10 permille bug at 0x42A395 AND softens stock's Day 1-2 (+50)\nOPFOR opening blitz & (+20/+10) retreat snowball so allied fronts don't all collapse at 100%% win rate.");
     }
     if (ImGui::Checkbox("Show Campaign Intel HUD (Map & Briefing Sidebar)", &g_cfg.campaignIntelHud)) {
         changed = true;
@@ -685,7 +1154,22 @@ static void DrawCampaignModsWindow() {
         changed = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Dynamically injects SAM site strikes, SRBM/MLRS raids, airfield/town assaults,\nand NATO coalition armor into campaign battles.");
+        ImGui::SetTooltip("Dynamically injects SAM site strikes, SRBM/MLRS raids, airfield/town assaults,\nand NATO coalition armor into campaign battles with persistent theater effects.");
+    }
+    if (g_cfg.enhancedCampaignMissions) {
+        if (ImGui::Checkbox("Interactive Ops Tasking Board (Pre-Battle Mission Choice)", &g_cfg.interactiveOpsBoard)) {
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Displays 3-4 selectable Easy/Medium/Hard operations on the Pre-Battle Briefing screen\nwith live IADS (Air Support) & enemy logistics state.");
+        }
+    }
+    if (ImGui::Checkbox("Expanded Towns & Villages (Street Grids + Dense Urban)", &g_cfg.expandedTowns)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Replaces sparse 1998 TOWN 1/2/3 clusters with larger towns (~220-550m), paved street grids,\n"
+                          "multi-story blocks, industrial edges, and shoreline/forest terrain safety (next battle).");
     }
     DirectorOpInfo curOp{};
     CampaignDirectorGetOp(curOp);
@@ -786,6 +1270,58 @@ static void DrawQuickKeysWindow(int winW, int winH) {
         ImGui::Text("PLATOON: F=Fire at Will | H=Hold Fire | Shift+W/L/C/V=Wedge/Line/Col/Vee | Bksp=Smoke Gren | /=Smoke Gen");
     }
 
+    ImGui::End();
+}
+
+static void DrawNetWindow() {
+    ImGui::SetNextWindowPos(ImVec2(560.0f, 515.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(470.0f, 360.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("LAN Multiplayer", &g_showNet)) {
+        ImGui::End();
+        return;
+    }
+    NetLanStatus st;
+    NetLanGetStatus(st);
+    if (!st.active) {
+        ImGui::TextDisabled("No session. Main Menu -> Multiplayer -> any connection type -> HOST / JOIN.");
+    } else {
+        ImGui::Text("%s \"%s\"  |  port %d  |  %s", st.isHost ? "HOSTING" : "JOINED", st.sessionName, st.port,
+                    st.locked ? "LOCKED (battle)" : "open");
+        if (!st.isHost) ImGui::Text("Host: %s", st.hostAddr);
+        ImGui::Separator();
+        if (ImGui::BeginTable("##netplayers", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("Player");
+            ImGui::TableSetupColumn("Role");
+            ImGui::TableSetupColumn("Ping");
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < st.numPlayers; ++i) {
+                const NetLanPlayerInfo& p = st.players[i];
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::Text("%s%s", p.name, p.isLocal ? "  (you)" : "");
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(p.isHost ? "host" : "client");
+                ImGui::TableNextColumn();
+                if (p.pingMs >= 0) ImGui::Text("%d ms", p.pingMs); else ImGui::TextDisabled("-");
+            }
+            ImGui::EndTable();
+        }
+        ImGui::Separator();
+        ImGui::Text("Sent %.1f KB / %u msgs   Received %.1f KB / %u msgs",
+                    static_cast<double>(st.bytesSent) / 1024.0, st.msgsSent,
+                    static_cast<double>(st.bytesRecv) / 1024.0, st.msgsRecv);
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Settings (apply to the next session; LAN transport/sync need a restart)");
+    if (ImGui::Checkbox("Native LAN multiplayer (replaces DirectPlay)", &g_cfg.lanMultiplayer)) SaveConfig();
+    if (ImGui::InputInt("Port (TCP + UDP)", &g_cfg.netPort)) {
+        if (g_cfg.netPort < 1024) g_cfg.netPort = 1024;
+        if (g_cfg.netPort > 65535) g_cfg.netPort = 65535;
+        SaveConfig();
+    }
+    if (ImGui::InputText("Extra host addresses", g_cfg.netJoinAddress, sizeof(g_cfg.netJoinAddress))) SaveConfig();
+    ImGui::TextDisabled("e.g. 10.0.0.5, 192.168.2.20:47710  (VPN / other subnets)");
+    if (ImGui::SliderInt("Vehicle sync interval (s)", &g_cfg.netSyncInterval, 0, 8,
+                         g_cfg.netSyncInterval == 0 ? "stock 8-16 s" : "%d s")) SaveConfig();
+    ImGui::TextDisabled("F12 = lobby chat while in a session; Insert opens this overlay.");
     ImGui::End();
 }
 
@@ -917,7 +1453,11 @@ void OverlayToggle() {
 
 bool OverlayHandleEvent(const SDL_Event& ev) {
     if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
-        if (ev.key.scancode == SDL_SCANCODE_F12 || ev.key.scancode == SDL_SCANCODE_INSERT) {
+        // F12 is the stock multiplayer lobby chat key (0x40B260): leave it to the game while in a
+        // LAN session outside the 3D sim. Insert always opens the overlay.
+        bool f12ToGame = ev.key.scancode == SDL_SCANCODE_F12 && !g_open &&
+                         NetLanSessionActive() && !g_stats.inGlide3D;
+        if ((ev.key.scancode == SDL_SCANCODE_F12 && !f12ToGame) || ev.key.scancode == SDL_SCANCODE_INSERT) {
             OverlayToggle();
             return true;
         }
@@ -948,25 +1488,68 @@ bool OverlayHandleEvent(const SDL_Event& ev) {
     }
 }
 
+static void DrawQuickToast(int winW, float alpha) {
+    if (!g_quickToastText[0] || alpha <= 0.01f) return;
+    ImGui::SetNextWindowPos(ImVec2(static_cast<float>(winW) * 0.5f, g_open ? 40.0f : 18.0f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.13f, 0.08f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.32f, 0.92f, 0.50f, 0.95f));
+    if (ImGui::Begin("##QuickToast", nullptr, flags)) {
+        ImGui::TextColored(ImVec4(0.65f, 1.0f, 0.75f, 1.0f), "%s", g_quickToastText);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+}
+
+void OverlayShowToast(const char* msg, uint32_t durationMs) {
+    if (!msg || !msg[0]) return;
+    std::snprintf(g_quickToastText, sizeof(g_quickToastText), "%s", msg);
+    g_quickToastUntilMs = SDL_GetTicks() + durationMs;
+    SetStatusMsg(msg);
+}
+
 void OverlayRender(int winW, int winH) {
     if (!g_inited || winW <= 0 || winH <= 0) return;
 
     CampaignSnapshot cs;
     bool showCampHud = false;
-    if (g_cfg.campaignIntelHud && !g_stats.inGlide3D) {
-        CampaignGetSnapshot(cs);
-        showCampHud = (cs.valid && cs.inCampaignUi);
+    bool showMissionModal = false;
+    bool showSvcGuide = false;
+    DirectorBoardState board{};
+    if (!g_stats.inGlide3D) {
+        showSvcGuide = CampaignInSelectServiceDialog();
+        if (g_missionModalState == 1) {
+            CampaignDirectorGetBoard(board);
+            showMissionModal = board.ready && board.offerCount > 0;
+        }
+        if (g_cfg.campaignIntelHud) {
+            CampaignGetSnapshot(cs);
+            showCampHud = cs.valid && cs.inCampaignUi && !showMissionModal;
+        }
     }
 
-    // Detect entry into 3D battle and trigger 14-second auto-fading Special Op briefing toast
+    // Detect entry into 3D battle and trigger 14-second auto-fading Special Op briefing toast + HVT ticker
     DirectorOpInfo battleOp{};
+    DirectorHvtStatus hvtStatus{};
     if (g_stats.inGlide3D) {
+        CampaignDirectorTick3D();
         CampaignDirectorGetOp(battleOp);
+        CampaignDirectorGetHvtStatus(hvtStatus, true);
         if (!g_prevInGlide3D && battleOp.active && battleOp.opKind > 0) {
             g_opToastUntilMs = SDL_GetTicks() + 14000;
         }
+        if (hvtStatus.justMetThreshold && hvtStatus.bannerText[0]) {
+            std::snprintf(g_hvtToastText, sizeof g_hvtToastText, "%s", hvtStatus.bannerText);
+            g_hvtToastUntilMs = SDL_GetTicks() + 9000;
+        }
     } else {
         g_opToastUntilMs = 0;
+        g_hvtToastUntilMs = 0;
     }
     g_prevInGlide3D = g_stats.inGlide3D;
 
@@ -978,22 +1561,56 @@ void OverlayRender(int winW, int winH) {
             opToastAlpha = (rem < 2500) ? (static_cast<float>(rem) / 2500.0f) : 1.0f;
         }
     }
+    float hvtToastAlpha = 0.0f;
+    if (g_stats.inGlide3D && g_hvtToastUntilMs > 0 && opToastAlpha <= 0.01f) {
+        uint64_t nowMs = SDL_GetTicks();
+        if (nowMs < g_hvtToastUntilMs) {
+            uint64_t rem = g_hvtToastUntilMs - nowMs;
+            hvtToastAlpha = (rem < 2000) ? (static_cast<float>(rem) / 2000.0f) : 1.0f;
+        }
+    }
+    bool showHvtPill = g_stats.inGlide3D && hvtStatus.active && hvtStatus.total > 0;
 
     RadioSubtitle anySub[1];
     bool showRadioSubs = g_cfg.radioSubtitles && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
 
-    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showRadioSubs && opToastAlpha <= 0.01f) {
+    float quickToastAlpha = 0.0f;
+    if (g_quickToastUntilMs > 0 && g_quickToastText[0]) {
+        uint64_t nowMs = SDL_GetTicks();
+        if (nowMs < g_quickToastUntilMs) {
+            uint64_t rem = g_quickToastUntilMs - nowMs;
+            quickToastAlpha = (rem < 450) ? (static_cast<float>(rem) / 450.0f) : 1.0f;
+        }
+    }
+
+    bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals();
+    bool showSight = RealisticSightActive();
+
+    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showSvcGuide && !showRadioSubs &&
+        !showHvtPill && !showHitFx && !showSight && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
 
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, winW, winH);
 
-    ImGui::GetIO().MouseDrawCursor = g_open;
+    ImGui::GetIO().MouseDrawCursor = g_open || showMissionModal;
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 
+    if (showSight) {
+        RealisticSightDrawOverlay(winW, winH);
+    }
+    if (showHitFx) {
+        HitFeedbackDrawOverlay(winW, winH);
+    }
+    if (showMissionModal) {
+        DrawMissionSelectModal(winW, winH, board);
+    }
+    if (showSvcGuide) {
+        DrawSelectServiceGuide(winW, winH);
+    }
     if (showCampHud) {
         DrawCampaignIntelSidebar(winW, winH, cs);
     }
@@ -1004,8 +1621,16 @@ void OverlayRender(int winW, int winH) {
         float topY = g_cfg.showStatsHud ? g_pillBottom + 6.0f : (g_open ? 32.0f : 10.0f);
         DrawRadioSubtitles(winW, topY);
     }
+    if (showHvtPill) {
+        DrawHvtStatusPill(winW, hvtStatus);
+    }
     if (opToastAlpha > 0.01f) {
         DrawBattleOpToast(winW, battleOp, opToastAlpha);
+    } else if (hvtToastAlpha > 0.01f) {
+        DrawHvtAchievedToast(winW, g_hvtToastText, hvtToastAlpha);
+    }
+    if (quickToastAlpha > 0.01f) {
+        DrawQuickToast(winW, quickToastAlpha);
     }
 
     if (g_open) {
@@ -1052,12 +1677,16 @@ void OverlayRender(int winW, int winH) {
             ImGui::MenuItem("Campaign & Mods", nullptr, &g_showCampaign);
             ImGui::MenuItem("Quick Keys",      nullptr, &g_showKeys);
             ImGui::MenuItem("Stats / Debug",   nullptr, &g_showDebug);
+            ImGui::MenuItem("LAN Multiplayer", nullptr, &g_showNet);
+            if (ImGui::MenuItem("Screenshot")) {
+                VideoRequestScreenshotToClipboard();
+            }
 
             ImGui::Separator();
             if (!g_statusBanner.empty() && SDL_GetTicks() < g_statusUntilMs) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f), "%s", g_statusBanner.c_str());
             } else {
-                ImGui::TextDisabled("[F11] 2D Filter | [Alt+Enter] Fullscreen | [F12 / Esc] Close");
+                ImGui::TextDisabled("[PrtScr] Screenshot | [F11] 2D Filter | [Alt+Enter] Fullscreen | [F12 / Esc] Close");
             }
             ImGui::EndMainMenuBar();
         }
@@ -1068,10 +1697,60 @@ void OverlayRender(int winW, int winH) {
         if (g_showCampaign) DrawCampaignModsWindow();
         if (g_showKeys)     DrawQuickKeysWindow(winW, winH);
         if (g_showDebug)    DrawDebugWindow();
+        if (g_showNet)      DrawNetWindow();
     }
 
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+}
+
+bool OverlayRunMissionSelectModal() {
+    if (!g_inited || !VideoGetWindow()) return true;
+    DirectorBoardState board{};
+    CampaignDirectorGetBoard(board);
+    if (!board.ready || board.offerCount <= 0) return true;
+
+    g_missionModalState = 1;
+    ImGui::GetIO().MouseDrawCursor = true;
+    SDL_HideCursor();
+
+    using GameShutdownFn = int(__cdecl*)();
+    using CrtExitFn      = void(__cdecl*)(int);
+
+    while (g_missionModalState == 1) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_QUIT) {
+                SaveConfig();
+                reinterpret_cast<GameShutdownFn>(addr::GameShutdown)();
+                reinterpret_cast<CrtExitFn>(addr::CrtExit)(0);
+                g_missionModalState = 0;
+                return false;
+            }
+            if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_RESIZED) {
+                VideoApplyDisplaySettings();
+                continue;
+            }
+            if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
+                    g_missionModalState = 3;
+                    break;
+                }
+                if (ev.key.scancode == SDL_SCANCODE_RETURN || ev.key.scancode == SDL_SCANCODE_KP_ENTER) {
+                    g_missionModalState = 2;
+                    break;
+                }
+            }
+            ImGui_ImplSDL3_ProcessEvent(&ev);
+        }
+        VideoPresent2DNow();
+        SDL_Delay(8);
+    }
+
+    bool accepted = (g_missionModalState == 2);
+    g_missionModalState = 0;
+    ImGui::GetIO().MouseDrawCursor = g_open;
+    return accepted;
 }
 
 } // namespace m1

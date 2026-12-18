@@ -5,6 +5,7 @@ dist/
 *.lib
 *.exp
 *.obj
+!assets/foliage/*.obj
 *.o
 
 # Third-party downloaded SDKs (auto-fetched by build.ps1)
@@ -20,3 +21,6 @@ third_party/
 m1tp2_recomp.ini
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
+.ruff_cache/

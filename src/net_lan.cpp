@@ -1,0 +1,1309 @@
+// Native Winsock2 LAN transport replacing M1TP2's DirectPlay 3A layer.
+// See net_lan.h for the overview and docs/LAN_COOP_CAMPAIGN.md for the protocol.
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+
+#include "net_lan.h"
+#include "common.h"
+#include "patch.h"
+
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+namespace m1 {
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// M1TP2.exe addresses (DirectPlay wrapper layer 0x419B00..0x41ABC0)
+// ---------------------------------------------------------------------------------------------
+namespace naddr {
+    constexpr uint32_t DP_Init             = 0x419B00; // int  DP_Init(void)                 CoCreateInstance(IDirectPlay3A)
+    constexpr uint32_t DP_Close            = 0x419B50; // void DP_Close(void)
+    constexpr uint32_t DP_AppMsgDispatch   = 0x419B80; // void (msg*, len, idFrom, idTo) -> switch on msg[0] (0..10)
+    constexpr uint32_t DP_SysMsgDispatch   = 0x419C90; // void (msg*, len, idFrom, idTo) -> DPSYS_* (3 join, 5 leave, 0x101 host)
+    constexpr uint32_t DP_StartRecvThread  = 0x419F10; // bool (void)  stock: Receive() thread on a DP event
+    constexpr uint32_t DP_EnumConnections  = 0x419FC0; // int  (int* count, char*** names)
+    constexpr uint32_t DP_InitConnection   = 0x41A200; // int  (uint idx)  0=IPX 1=TCP 2=Modem 3=Serial (menu index!)
+    constexpr uint32_t DP_GetCaps          = 0x41A250; // int  (void)
+    constexpr uint32_t DP_EnumSessions     = 0x41A340; // int  (int* count, char*** names)
+    constexpr uint32_t DP_GetPlayerName    = 0x41A5E0; // char* (DPID)
+    constexpr uint32_t DP_GetPlayerIndex   = 0x41A620; // int  (DPID) -> index or -1
+    constexpr uint32_t DP_EnumPlayers      = 0x41A660; // int  (int sessIdx(-1), int* count, char*** names)
+    constexpr uint32_t DP_LeaveSession     = 0x41A8D0; // void (void)
+    constexpr uint32_t DP_HostSession      = 0x41A900; // int  (char* sessionName, char* playerName)
+    constexpr uint32_t DP_JoinSession      = 0x41A9E0; // int  (uint sessIdx, char* playerName) 0 = ok
+    constexpr uint32_t DP_LockSession      = 0x41AA50; // int  (void)
+    constexpr uint32_t DP_UnlockSession    = 0x41AAC0; // int  (void)
+    constexpr uint32_t DP_Send             = 0x41AB30; // int  (int playerIdx(-1=all), flags, void* data, int len)
+    constexpr uint32_t DP_Shutdown         = 0x41ABA0; // void (void)
+    constexpr uint32_t DP_StopRecvThread   = 0x41ABC0; // int  (void)
+
+    constexpr uint32_t g_PlayerDpidPtrs    = 0x51A778; // DPID** (one malloc'd DPID per player, snapshot of last EnumPlayers)
+    constexpr uint32_t g_PlayerCount       = 0x51A77C; // int
+    constexpr uint32_t g_PlayerNames       = 0x51A790; // char**
+    constexpr uint32_t g_LocalDpid         = 0x51A794; // DPID of our local player
+    constexpr uint32_t g_SessionLostFlag   = 0x47950C; // set by DPSYS_HOST (0x101) -> lobby shows HOST DISCONNECTED
+
+    constexpr uint32_t CallDrainNetRx      = 0x41E485; // call 0x457890 inside the 3D sim frame (0x41E1A0)
+    constexpr uint32_t DrainNetRx          = 0x457890; // drains the 128-slot sim ring buffer for g_LocalMachineId
+    constexpr uint32_t g_SimRingRead       = 0x4F2DE8;
+    constexpr uint32_t g_SimRingWrite      = 0x4F2DEC;
+}
+
+struct HookSite { uint32_t addr; uint8_t expect[5]; void* fn; const char* name; };
+
+// ---------------------------------------------------------------------------------------------
+// Protocol
+// ---------------------------------------------------------------------------------------------
+constexpr char     kMagic[8]      = { 'M','1','T','P','L','A','N','1' };
+constexpr uint32_t kProtoVersion  = 1;
+constexpr int      kMaxPlayers    = 5;      // host + 3 wingmen (tanks 2-4) + optional OPFOR, same as stock dwMaxPlayers
+constexpr int      kNameLen       = 32;
+constexpr uint32_t kDpidBase      = 0x4D540000u;
+constexpr uint32_t kMaxFrame      = 1u << 20;
+constexpr size_t   kMaxOutBuffer  = 16u << 20;
+constexpr DWORD    kPingIntervalMs   = 2000;
+constexpr DWORD    kTimeoutMs        = 60000;
+constexpr DWORD    kDiscoverWindowMs = 1200;
+
+enum UdpKind : uint8_t { UDP_DISCOVER = 1, UDP_OFFER = 2 };
+
+#pragma pack(push, 1)
+struct UdpHeader   { char magic[8]; uint32_t proto; uint8_t kind; uint8_t pad[3]; uint32_t nonce; };
+struct UdpOffer    { UdpHeader h; uint32_t sessionId; uint16_t tcpPort; uint8_t players; uint8_t maxPlayers;
+                     uint8_t locked; uint8_t pad[3]; char name[kNameLen]; };
+struct FrameHeader { uint32_t len; uint32_t kind; };
+#pragma pack(pop)
+
+enum TcpKind : uint32_t {
+    T_HELLO = 1,       // C->H  u32 proto, char name[32]
+    T_WELCOME = 2,     // H->C  u32 yourDpid, u32 hostDpid, u32 n, n x {u32 dpid, char name[32]}
+    T_REJECT = 3,      // H->C  u32 reason
+    T_PLAYER_ADD = 4,  // H->C  u32 dpid, char name[32]
+    T_PLAYER_DEL = 5,  // H->C  u32 dpid
+    T_APP = 6,         // both  u32 from, u32 to, payload (stock DirectPlay message, msg[0] = type 0..10)
+    T_PING = 7,        // both  u32 tick
+    T_PONG = 8,        // both  u32 tick (echo)
+    T_BYE = 9,
+};
+enum RejectReason : uint32_t { REJ_FULL = 1, REJ_LOCKED = 2, REJ_VERSION = 3 };
+
+// ---------------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------------
+enum class Role { None, Host, Client };
+
+struct Conn {
+    SOCKET   s = INVALID_SOCKET;
+    std::vector<uint8_t> in;
+    std::vector<uint8_t> out;
+    sockaddr_in addr{};
+    uint32_t dpid = 0;
+    char     name[kNameLen] = {};
+    bool     helloDone = false;
+    bool     closing = false;   // flush then drop (after REJECT)
+    bool     dead = false;
+    DWORD    lastRecv = 0;
+    DWORD    lastPing = 0;
+    int      pingMs = -1;
+};
+
+struct RosterEntry { uint32_t dpid; char name[kNameLen]; };
+
+struct Event {
+    enum Type { App, SysJoin, SysLeave, SysHostLost } type;
+    uint32_t from = 0, to = 0, dpid = 0;
+    char name[kNameLen] = {};
+    std::vector<uint8_t> data;
+};
+
+struct SessionOffer {
+    sockaddr_in addr{};
+    uint32_t sessionId = 0;
+    int players = 0, maxPlayers = 0;
+    bool locked = false;
+    char name[kNameLen] = {};
+};
+
+bool        g_wsaUp = false;
+Role        g_role = Role::None;
+bool        g_locked = false;
+uint32_t    g_sessionId = 0;
+char        g_sessionName[kNameLen] = {};
+uint32_t    g_localDpid = 0;
+uint32_t    g_hostDpid = 0;
+uint32_t    g_nextDpid = 0;
+SOCKET      g_listen = INVALID_SOCKET;
+SOCKET      g_udp = INVALID_SOCKET;
+Conn        g_hostConn;                 // client role: link to host
+std::vector<Conn> g_clients;            // host role
+std::vector<RosterEntry> g_netRoster;   // authoritative, updated on network events
+std::vector<RosterEntry> g_gameRoster;  // what the game has been told (updated when SYS events dispatch)
+std::deque<Event> g_events;
+std::vector<SessionOffer> g_offers;
+bool        g_inPump = false;
+DWORD       g_lastDrainTick = 0;
+
+uint64_t g_bytesSent = 0, g_bytesRecv = 0;
+uint32_t g_msgsSent = 0, g_msgsRecv = 0;
+
+// Snapshot published to game memory by DP_EnumPlayers (the stock wrapper semantics).
+constexpr int kMaxSnap = 8;
+uint32_t  g_snapDpid[kMaxSnap];
+uint32_t* g_snapDpidPtr[kMaxSnap];
+char      g_snapName[kMaxSnap][kNameLen];
+char*     g_snapNamePtr[kMaxSnap];
+int       g_snapCount = 0;
+
+// Session list published by DP_EnumSessions.
+char      g_sessName[16][48];
+char*     g_sessNamePtr[16];
+
+// Connection list published by DP_EnumConnections.
+char      g_connNames[4][16] = { "LAN", "LAN", "LAN", "LAN" };
+char*     g_connNamePtr[4] = { g_connNames[0], g_connNames[1], g_connNames[2], g_connNames[3] };
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+void CopyName(char* dst, const char* src) {
+    std::memset(dst, 0, kNameLen);
+    if (src) std::strncpy(dst, src, kNameLen - 1);
+}
+
+// Names end up in fixed 1998 lobby buffers (e.g. 48 bytes at 0x46E558, "%s has joined" into 50):
+// keep them to the length the stock name entry allows and printable.
+constexpr size_t kGameNameMax = 15;
+void SanitizeName(char* name) {
+    name[kGameNameMax] = '\0';
+    for (char* c = name; *c; ++c) {
+        if (static_cast<unsigned char>(*c) < 0x20 || static_cast<unsigned char>(*c) > 0x7E) *c = '_';
+    }
+    if (!name[0]) std::strcpy(name, "PLAYER");
+}
+
+const char* AddrStr(const sockaddr_in& a) {
+    static char buf[4][64];
+    static int idx = 0;
+    char* b = buf[idx++ & 3];
+    const uint8_t* ip = reinterpret_cast<const uint8_t*>(&a.sin_addr.s_addr);
+    std::snprintf(b, 64, "%u.%u.%u.%u:%u", ip[0], ip[1], ip[2], ip[3], ntohs(a.sin_port));
+    return b;
+}
+
+uint16_t NetPort() {
+    int p = g_cfg.netPort;
+    if (p < 1024 || p > 65535) p = 47710;
+    return static_cast<uint16_t>(p);
+}
+
+bool EnsureWsa() {
+    if (g_wsaUp) return true;
+    WSADATA wd{};
+    int rc = WSAStartup(MAKEWORD(2, 2), &wd);
+    if (rc != 0) {
+        LogPrintf("[NET] WSAStartup failed (%d)\n", rc);
+        return false;
+    }
+    g_wsaUp = true;
+    return true;
+}
+
+void SetNonBlocking(SOCKET s) {
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+}
+
+void SetTcpOpts(SOCKET s) {
+    int one = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&one), sizeof(one));
+    int buf = 512 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buf), sizeof(buf));
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buf), sizeof(buf));
+}
+
+void CloseSock(SOCKET& s) {
+    if (s != INVALID_SOCKET) {
+        closesocket(s);
+        s = INVALID_SOCKET;
+    }
+}
+
+uint32_t RandomU32() {
+    LARGE_INTEGER q{};
+    QueryPerformanceCounter(&q);
+    uint32_t x = static_cast<uint32_t>(q.QuadPart) ^ (GetCurrentProcessId() << 16) ^ GetTickCount();
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x ? x : 0x1234567u;
+}
+
+void FlushOut(Conn& c) {
+    while (!c.out.empty() && c.s != INVALID_SOCKET && !c.dead) {
+        int n = send(c.s, reinterpret_cast<const char*>(c.out.data()), static_cast<int>(c.out.size()), 0);
+        if (n > 0) {
+            g_bytesSent += static_cast<uint64_t>(n);
+            c.out.erase(c.out.begin(), c.out.begin() + n);
+            continue;
+        }
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK) break;
+        LogPrintf("[NET] send to %s failed (%d)\n", AddrStr(c.addr), err);
+        c.dead = true;
+        break;
+    }
+}
+
+void QueueFrame(Conn& c, uint32_t kind, const void* a, size_t alen, const void* b = nullptr, size_t blen = 0) {
+    if (c.s == INVALID_SOCKET || c.dead) return;
+    FrameHeader h{ static_cast<uint32_t>(alen + blen), kind };
+    const uint8_t* hp = reinterpret_cast<const uint8_t*>(&h);
+    c.out.insert(c.out.end(), hp, hp + sizeof(h));
+    if (alen) c.out.insert(c.out.end(), static_cast<const uint8_t*>(a), static_cast<const uint8_t*>(a) + alen);
+    if (blen) c.out.insert(c.out.end(), static_cast<const uint8_t*>(b), static_cast<const uint8_t*>(b) + blen);
+    if (c.out.size() > kMaxOutBuffer) {
+        LogPrintf("[NET] outbound backlog to %s exceeded %u MB - dropping link\n",
+                  AddrStr(c.addr), static_cast<unsigned>(kMaxOutBuffer >> 20));
+        c.dead = true;
+        return;
+    }
+    FlushOut(c);
+}
+
+void SendApp(Conn& c, uint32_t from, uint32_t to, const void* data, size_t len) {
+    uint32_t hdr[2] = { from, to };
+    QueueFrame(c, T_APP, hdr, sizeof(hdr), data, len);
+    g_msgsSent++;
+}
+
+void PushLocalApp(uint32_t from, uint32_t to, const void* data, size_t len) {
+    Event e;
+    e.type = Event::App;
+    e.from = from;
+    e.to = to;
+    e.data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + len);
+    g_events.push_back(std::move(e));
+}
+
+void PushSys(Event::Type t, uint32_t dpid, const char* name) {
+    Event e;
+    e.type = t;
+    e.dpid = dpid;
+    CopyName(e.name, name);
+    g_events.push_back(std::move(e));
+}
+
+RosterEntry* FindRoster(std::vector<RosterEntry>& r, uint32_t dpid) {
+    for (auto& e : r) if (e.dpid == dpid) return &e;
+    return nullptr;
+}
+
+void RemoveRoster(std::vector<RosterEntry>& r, uint32_t dpid) {
+    for (size_t i = 0; i < r.size(); ++i) {
+        if (r[i].dpid == dpid) { r.erase(r.begin() + static_cast<long>(i)); return; }
+    }
+}
+
+void PublishSnapshotPointers() {
+    mem<uint32_t**>(naddr::g_PlayerDpidPtrs) = g_snapDpidPtr;
+    mem<int>(naddr::g_PlayerCount)           = g_snapCount;
+    mem<char**>(naddr::g_PlayerNames)        = g_snapNamePtr;
+}
+
+void TakeSnapshot() {
+    g_snapCount = 0;
+    for (const auto& r : g_gameRoster) {
+        if (g_snapCount >= kMaxSnap) break;
+        g_snapDpid[g_snapCount] = r.dpid;
+        g_snapDpidPtr[g_snapCount] = &g_snapDpid[g_snapCount];
+        std::memcpy(g_snapName[g_snapCount], r.name, kNameLen);
+        g_snapNamePtr[g_snapCount] = g_snapName[g_snapCount];
+        g_snapCount++;
+    }
+    PublishSnapshotPointers();
+}
+
+void ClearSnapshot() {
+    g_snapCount = 0;
+    PublishSnapshotPointers();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session teardown
+// ---------------------------------------------------------------------------------------------
+void CloseConn(Conn& c, bool sayBye) {
+    if (c.s != INVALID_SOCKET) {
+        if (sayBye && !c.dead) {
+            QueueFrame(c, T_BYE, nullptr, 0);
+            FlushOut(c);
+        }
+        shutdown(c.s, SD_SEND);
+        CloseSock(c.s);
+    }
+    c = Conn{};
+}
+
+void EndSession(const char* why) {
+    if (g_role != Role::None) {
+        LogPrintf("[NET] Session closed (%s), sent %llu B / %u msgs, received %llu B / %u msgs\n", why,
+                  static_cast<unsigned long long>(g_bytesSent), g_msgsSent,
+                  static_cast<unsigned long long>(g_bytesRecv), g_msgsRecv);
+    }
+    for (auto& c : g_clients) CloseConn(c, true);
+    g_clients.clear();
+    CloseConn(g_hostConn, true);
+    CloseSock(g_listen);
+    CloseSock(g_udp);
+    g_role = Role::None;
+    g_locked = false;
+    g_netRoster.clear();
+    g_gameRoster.clear();
+    g_events.clear();
+    g_localDpid = g_hostDpid = 0;
+    ClearSnapshot();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Host routing
+// ---------------------------------------------------------------------------------------------
+Conn* FindClient(uint32_t dpid) {
+    for (auto& c : g_clients) if (c.helloDone && !c.dead && c.dpid == dpid) return &c;
+    return nullptr;
+}
+
+// DirectPlay semantics: idTo 0 (DPID_ALLPLAYERS) reaches everyone except the sender;
+// a message addressed to the sender itself is delivered back to it.
+void HostRoute(uint32_t from, uint32_t to, const uint8_t* data, size_t len) {
+    if (to == 0) {
+        for (auto& c : g_clients) {
+            if (c.helloDone && !c.dead && c.dpid != from) SendApp(c, from, to, data, len);
+        }
+        if (from != g_hostDpid) PushLocalApp(from, to, data, len);
+        return;
+    }
+    if (to == g_hostDpid) {
+        PushLocalApp(from, to, data, len);
+        return;
+    }
+    if (Conn* c = FindClient(to)) {
+        SendApp(*c, from, to, data, len);
+    }
+}
+
+void HostDropClient(Conn& c, const char* why) {
+    if (c.helloDone) {
+        LogPrintf("[NET] Player \"%s\" (dpid %08X, %s) left: %s\n", c.name, c.dpid, AddrStr(c.addr), why);
+        uint32_t dpid = c.dpid;
+        char name[kNameLen];
+        CopyName(name, c.name);
+        RemoveRoster(g_netRoster, dpid);
+        for (auto& o : g_clients) {
+            if (&o != &c && o.helloDone && !o.dead) QueueFrame(o, T_PLAYER_DEL, &dpid, sizeof(dpid));
+        }
+        PushSys(Event::SysLeave, dpid, name);
+    } else {
+        LogPrintf("[NET] Connection from %s closed before joining: %s\n", AddrStr(c.addr), why);
+    }
+    CloseConn(c, false);
+}
+
+void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
+    switch (kind) {
+        case T_HELLO: {
+            if (c.helloDone || len < 4 + kNameLen) return;
+            uint32_t proto = 0;
+            std::memcpy(&proto, p, 4);
+            char name[kNameLen];
+            CopyName(name, reinterpret_cast<const char*>(p + 4));
+            SanitizeName(name);
+            uint32_t reason = 0;
+            if (proto != kProtoVersion) reason = REJ_VERSION;
+            else if (g_locked) reason = REJ_LOCKED;
+            else if (static_cast<int>(g_netRoster.size()) >= kMaxPlayers) reason = REJ_FULL;
+            if (reason) {
+                LogPrintf("[NET] Rejecting \"%s\" from %s (reason %u, proto %u)\n", name, AddrStr(c.addr), reason, proto);
+                QueueFrame(c, T_REJECT, &reason, sizeof(reason));
+                c.closing = true;
+                return;
+            }
+            c.dpid = g_nextDpid++;
+            CopyName(c.name, name);
+            c.helloDone = true;
+
+            RosterEntry re{};
+            re.dpid = c.dpid;
+            CopyName(re.name, name);
+            g_netRoster.push_back(re);
+
+            std::vector<uint8_t> w;
+            uint32_t head[3] = { c.dpid, g_hostDpid, static_cast<uint32_t>(g_netRoster.size()) };
+            w.insert(w.end(), reinterpret_cast<uint8_t*>(head), reinterpret_cast<uint8_t*>(head) + sizeof(head));
+            for (const auto& r : g_netRoster) {
+                w.insert(w.end(), reinterpret_cast<const uint8_t*>(&r.dpid), reinterpret_cast<const uint8_t*>(&r.dpid) + 4);
+                w.insert(w.end(), reinterpret_cast<const uint8_t*>(r.name), reinterpret_cast<const uint8_t*>(r.name) + kNameLen);
+            }
+            QueueFrame(c, T_WELCOME, w.data(), w.size());
+
+            uint8_t add[4 + kNameLen];
+            std::memcpy(add, &re.dpid, 4);
+            std::memcpy(add + 4, re.name, kNameLen);
+            for (auto& o : g_clients) {
+                if (&o != &c && o.helloDone && !o.dead) QueueFrame(o, T_PLAYER_ADD, add, sizeof(add));
+            }
+            PushSys(Event::SysJoin, c.dpid, name);
+            LogPrintf("[NET] Player \"%s\" joined from %s as dpid %08X (%d/%d)\n",
+                      name, AddrStr(c.addr), c.dpid, static_cast<int>(g_netRoster.size()), kMaxPlayers);
+            return;
+        }
+        case T_APP: {
+            if (!c.helloDone || len < 8) return;
+            uint32_t to = 0;
+            std::memcpy(&to, p + 4, 4);
+            g_msgsRecv++;
+            HostRoute(c.dpid, to, p + 8, len - 8);
+            return;
+        }
+        case T_PING:
+            QueueFrame(c, T_PONG, p, len);
+            return;
+        case T_PONG:
+            if (len >= 4) {
+                uint32_t t = 0;
+                std::memcpy(&t, p, 4);
+                c.pingMs = static_cast<int>(GetTickCount() - t);
+            }
+            return;
+        case T_BYE:
+            c.dead = true;
+            return;
+        default:
+            return;
+    }
+}
+
+void ClientHandleFrame(uint32_t kind, const uint8_t* p, uint32_t len) {
+    switch (kind) {
+        case T_PLAYER_ADD: {
+            if (len < 4 + kNameLen) return;
+            RosterEntry re{};
+            std::memcpy(&re.dpid, p, 4);
+            CopyName(re.name, reinterpret_cast<const char*>(p + 4));
+            SanitizeName(re.name);
+            if (!FindRoster(g_netRoster, re.dpid)) g_netRoster.push_back(re);
+            PushSys(Event::SysJoin, re.dpid, re.name);
+            LogPrintf("[NET] Player \"%s\" (dpid %08X) joined the session\n", re.name, re.dpid);
+            return;
+        }
+        case T_PLAYER_DEL: {
+            if (len < 4) return;
+            uint32_t dpid = 0;
+            std::memcpy(&dpid, p, 4);
+            char name[kNameLen] = {};
+            if (RosterEntry* r = FindRoster(g_netRoster, dpid)) CopyName(name, r->name);
+            RemoveRoster(g_netRoster, dpid);
+            PushSys(Event::SysLeave, dpid, name);
+            LogPrintf("[NET] Player \"%s\" (dpid %08X) left the session\n", name, dpid);
+            return;
+        }
+        case T_APP: {
+            if (len < 8) return;
+            uint32_t from = 0, to = 0;
+            std::memcpy(&from, p, 4);
+            std::memcpy(&to, p + 4, 4);
+            g_msgsRecv++;
+            PushLocalApp(from, to, p + 8, len - 8);
+            return;
+        }
+        case T_PING:
+            QueueFrame(g_hostConn, T_PONG, p, len);
+            return;
+        case T_PONG:
+            if (len >= 4) {
+                uint32_t t = 0;
+                std::memcpy(&t, p, 4);
+                g_hostConn.pingMs = static_cast<int>(GetTickCount() - t);
+            }
+            return;
+        case T_BYE:
+            g_hostConn.dead = true;
+            return;
+        default:
+            return;
+    }
+}
+
+// Reads whatever is available. Returns false if the link died.
+bool RecvInto(Conn& c) {
+    if (c.s == INVALID_SOCKET || c.dead) return false;
+    uint8_t buf[16384];
+    for (;;) {
+        int n = recv(c.s, reinterpret_cast<char*>(buf), sizeof(buf), 0);
+        if (n > 0) {
+            c.in.insert(c.in.end(), buf, buf + n);
+            g_bytesRecv += static_cast<uint64_t>(n);
+            c.lastRecv = GetTickCount();
+            continue;
+        }
+        if (n == 0) { c.dead = true; return false; }
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK) return true;
+        c.dead = true;
+        return false;
+    }
+}
+
+// Pops one complete frame from c.in. Returns false when no complete frame is buffered.
+bool PopFrame(Conn& c, uint32_t& kind, std::vector<uint8_t>& payload) {
+    if (c.in.size() < sizeof(FrameHeader)) return false;
+    FrameHeader h;
+    std::memcpy(&h, c.in.data(), sizeof(h));
+    if (h.len > kMaxFrame) {
+        LogPrintf("[NET] Oversized frame (%u bytes) from %s - dropping link\n", h.len, AddrStr(c.addr));
+        c.dead = true;
+        return false;
+    }
+    if (c.in.size() < sizeof(FrameHeader) + h.len) return false;
+    kind = h.kind;
+    payload.assign(c.in.begin() + sizeof(FrameHeader), c.in.begin() + sizeof(FrameHeader) + h.len);
+    c.in.erase(c.in.begin(), c.in.begin() + sizeof(FrameHeader) + h.len);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Discovery
+// ---------------------------------------------------------------------------------------------
+void HostAnswerDiscovery() {
+    if (g_udp == INVALID_SOCKET) return;
+    for (;;) {
+        uint8_t buf[512];
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(g_udp, reinterpret_cast<char*>(buf), sizeof(buf), 0,
+                         reinterpret_cast<sockaddr*>(&from), &fromLen);
+        if (n < 0) break;
+        if (n < static_cast<int>(sizeof(UdpHeader))) continue;
+        UdpHeader h;
+        std::memcpy(&h, buf, sizeof(h));
+        if (std::memcmp(h.magic, kMagic, sizeof(kMagic)) != 0 || h.kind != UDP_DISCOVER) continue;
+
+        UdpOffer o{};
+        std::memcpy(o.h.magic, kMagic, sizeof(kMagic));
+        o.h.proto = kProtoVersion;
+        o.h.kind = UDP_OFFER;
+        o.h.nonce = h.nonce;
+        o.sessionId = g_sessionId;
+        o.tcpPort = NetPort();
+        o.players = static_cast<uint8_t>(g_netRoster.size());
+        o.maxPlayers = kMaxPlayers;
+        o.locked = g_locked ? 1 : 0;
+        CopyName(o.name, g_sessionName);
+        sendto(g_udp, reinterpret_cast<const char*>(&o), sizeof(o), 0,
+               reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+    }
+}
+
+void AddTarget(std::vector<sockaddr_in>& v, uint32_t ipNetOrder, uint16_t port) {
+    for (const auto& a : v) if (a.sin_addr.s_addr == ipNetOrder) return;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = ipNetOrder;
+    v.push_back(a);
+}
+
+std::vector<sockaddr_in> DiscoveryTargets() {
+    std::vector<sockaddr_in> t;
+    uint16_t port = NetPort();
+    AddTarget(t, htonl(INADDR_BROADCAST), port);
+    AddTarget(t, htonl(INADDR_LOOPBACK), port);
+
+    // Directed subnet broadcasts for every IPv4 adapter (limited broadcast only leaves via one NIC).
+    ULONG size = 0;
+    if (GetAdaptersInfo(nullptr, &size) == ERROR_BUFFER_OVERFLOW && size > 0) {
+        std::vector<uint8_t> mem(size);
+        auto* info = reinterpret_cast<IP_ADAPTER_INFO*>(mem.data());
+        if (GetAdaptersInfo(info, &size) == NO_ERROR) {
+            for (auto* a = info; a; a = a->Next) {
+                for (IP_ADDR_STRING* ip = &a->IpAddressList; ip; ip = ip->Next) {
+                    uint32_t addrv = inet_addr(ip->IpAddress.String);
+                    uint32_t mask = inet_addr(ip->IpMask.String);
+                    if (addrv == 0 || addrv == INADDR_NONE || mask == 0) continue;
+                    AddTarget(t, (addrv & mask) | ~mask, port);
+                }
+            }
+        }
+    }
+
+    // Optional direct addresses (VPN / routed subnets): NetJoinAddress = host1, host2:port, ...
+    std::string list = g_cfg.netJoinAddress;
+    size_t pos = 0;
+    while (pos < list.size()) {
+        size_t end = list.find_first_of(",; ", pos);
+        if (end == std::string::npos) end = list.size();
+        std::string item = list.substr(pos, end - pos);
+        pos = end + 1;
+        if (item.empty()) continue;
+        uint16_t p = port;
+        size_t colon = item.find(':');
+        if (colon != std::string::npos) {
+            int v = std::atoi(item.c_str() + colon + 1);
+            if (v > 0 && v < 65536) p = static_cast<uint16_t>(v);
+            item.resize(colon);
+        }
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        addrinfo* res = nullptr;
+        if (getaddrinfo(item.c_str(), nullptr, &hints, &res) == 0 && res) {
+            auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(p);
+            a.sin_addr = sin->sin_addr;
+            t.push_back(a);
+            freeaddrinfo(res);
+        } else {
+            LogPrintf("[NET] NetJoinAddress entry \"%s\" did not resolve\n", item.c_str());
+        }
+    }
+    return t;
+}
+
+int Discover() {
+    g_offers.clear();
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        LogPrintf("[NET] discovery socket failed (%d)\n", WSAGetLastError());
+        return 0;
+    }
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port = 0;
+    bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local));
+    SetNonBlocking(s);
+
+    UdpHeader req{};
+    std::memcpy(req.magic, kMagic, sizeof(kMagic));
+    req.proto = kProtoVersion;
+    req.kind = UDP_DISCOVER;
+    req.nonce = RandomU32();
+
+    std::vector<sockaddr_in> targets = DiscoveryTargets();
+    DWORD start = GetTickCount();
+    DWORD lastSend = 0;
+    int sends = 0;
+    while (GetTickCount() - start < kDiscoverWindowMs) {
+        if (sends < 3 && (sends == 0 || GetTickCount() - lastSend >= 350)) {
+            for (const auto& t : targets) {
+                sendto(s, reinterpret_cast<const char*>(&req), sizeof(req), 0,
+                       reinterpret_cast<const sockaddr*>(&t), sizeof(t));
+            }
+            lastSend = GetTickCount();
+            sends++;
+        }
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(s, &rs);
+        timeval tv{ 0, 50000 };
+        if (select(0, &rs, nullptr, nullptr, &tv) <= 0) continue;
+        for (;;) {
+            uint8_t buf[512];
+            sockaddr_in from{};
+            int fl = sizeof(from);
+            int n = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from), &fl);
+            if (n < static_cast<int>(sizeof(UdpOffer))) break;
+            UdpOffer o;
+            std::memcpy(&o, buf, sizeof(o));
+            if (std::memcmp(o.h.magic, kMagic, sizeof(kMagic)) != 0 || o.h.kind != UDP_OFFER || o.h.nonce != req.nonce) continue;
+            bool dup = false;
+            for (const auto& e : g_offers) if (e.sessionId == o.sessionId) dup = true;
+            if (dup) continue;
+            SessionOffer so;
+            so.addr = from;
+            so.addr.sin_port = htons(o.tcpPort);
+            so.sessionId = o.sessionId;
+            so.players = o.players;
+            so.maxPlayers = o.maxPlayers;
+            so.locked = o.locked != 0;
+            CopyName(so.name, o.name);
+            SanitizeName(so.name);
+            if (o.h.proto != kProtoVersion) {
+                LogPrintf("[NET] Ignoring session \"%s\" at %s (protocol %u, ours %u)\n",
+                          so.name, AddrStr(so.addr), o.h.proto, kProtoVersion);
+                continue;
+            }
+            LogPrintf("[NET] Found session \"%s\" at %s (%d/%d players%s)\n", so.name, AddrStr(so.addr),
+                      so.players, so.maxPlayers, so.locked ? ", in battle" : "");
+            g_offers.push_back(so);
+        }
+    }
+    closesocket(s);
+
+    // Stock EnumSessions used DPENUMSESSIONS_AVAILABLE: only joinable sessions are listed.
+    std::vector<SessionOffer> avail;
+    for (const auto& o : g_offers) {
+        if (!o.locked && o.players < o.maxPlayers) avail.push_back(o);
+    }
+    g_offers.swap(avail);
+    if (g_offers.size() > 16) g_offers.resize(16);
+    return static_cast<int>(g_offers.size());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pump
+// ---------------------------------------------------------------------------------------------
+void HostIo() {
+    // New connections
+    if (g_listen != INVALID_SOCKET) {
+        for (;;) {
+            sockaddr_in a{};
+            int al = sizeof(a);
+            SOCKET s = accept(g_listen, reinterpret_cast<sockaddr*>(&a), &al);
+            if (s == INVALID_SOCKET) break;
+            SetNonBlocking(s);
+            SetTcpOpts(s);
+            Conn c;
+            c.s = s;
+            c.addr = a;
+            c.lastRecv = c.lastPing = GetTickCount();
+            g_clients.push_back(std::move(c));
+            LogPrintf("[NET] Incoming connection from %s\n", AddrStr(a));
+        }
+    }
+    HostAnswerDiscovery();
+
+    DWORD now = GetTickCount();
+    std::vector<uint8_t> payload;
+    for (size_t i = 0; i < g_clients.size(); ++i) {
+        Conn& c = g_clients[i];
+        RecvInto(c);
+        uint32_t kind = 0;
+        while (!c.dead && !c.closing && PopFrame(c, kind, payload)) {
+            HostHandleFrame(g_clients[i], kind, payload.data(), static_cast<uint32_t>(payload.size()));
+        }
+        Conn& cc = g_clients[i];
+        if (!cc.dead && cc.helloDone && now - cc.lastPing >= kPingIntervalMs) {
+            cc.lastPing = now;
+            QueueFrame(cc, T_PING, &now, sizeof(now));
+        }
+        FlushOut(cc);
+        if (!cc.dead && static_cast<int32_t>(GetTickCount() - cc.lastRecv) > static_cast<int32_t>(kTimeoutMs)) {
+            LogPrintf("[NET] %s timed out\n", AddrStr(cc.addr));
+            cc.dead = true;
+        }
+    }
+    for (size_t i = 0; i < g_clients.size();) {
+        Conn& c = g_clients[i];
+        if (c.dead || (c.closing && c.out.empty())) {
+            HostDropClient(c, c.dead ? "connection lost" : "rejected");
+            g_clients.erase(g_clients.begin() + static_cast<long>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+void ClientIo() {
+    Conn& c = g_hostConn;
+    if (c.s == INVALID_SOCKET) return;
+    RecvInto(c);
+    uint32_t kind = 0;
+    std::vector<uint8_t> payload;
+    while (!c.dead && PopFrame(c, kind, payload)) {
+        ClientHandleFrame(kind, payload.data(), static_cast<uint32_t>(payload.size()));
+    }
+    DWORD now = GetTickCount();
+    if (!c.dead && now - c.lastPing >= kPingIntervalMs) {
+        c.lastPing = now;
+        QueueFrame(c, T_PING, &now, sizeof(now));
+    }
+    FlushOut(c);
+    if (!c.dead && static_cast<int32_t>(GetTickCount() - c.lastRecv) > static_cast<int32_t>(kTimeoutMs)) {
+        LogPrintf("[NET] Host timed out\n");
+        c.dead = true;
+    }
+    if (c.dead) {
+        LogPrintf("[NET] Lost connection to host %s\n", AddrStr(c.addr));
+        CloseConn(c, false);
+        // Stock behaviour: DirectPlay migrated the host and sent DPSYS_HOST, which the lobby
+        // treats as "HOST DISCONNECTED, SESSION ABORTED".
+        PushSys(Event::SysHostLost, g_hostDpid, "");
+    }
+}
+
+bool SimRingFull() {
+    uint32_t r = mem<uint32_t>(naddr::g_SimRingRead);
+    uint32_t w = mem<uint32_t>(naddr::g_SimRingWrite);
+    return ((w + 1) & 0x7F) == r;
+}
+
+using DispatchFn = void(__cdecl*)(const void* msg, uint32_t len, uint32_t from, uint32_t to);
+
+void DispatchEvents() {
+    // While the 3D sim is draining, hold sim packets (type 3) rather than letting the stock
+    // ring buffer overwrite unprocessed slots; they are delivered on the next frame.
+    bool simActive = (GetTickCount() - g_lastDrainTick) < 1000;
+    auto app = reinterpret_cast<DispatchFn>(naddr::DP_AppMsgDispatch);
+    auto sys = reinterpret_cast<DispatchFn>(naddr::DP_SysMsgDispatch);
+
+    int budget = 4096;
+    while (!g_events.empty() && budget-- > 0) {
+        Event& front = g_events.front();
+        if (front.type == Event::App && simActive && front.data.size() >= 4) {
+            uint32_t t = 0;
+            std::memcpy(&t, front.data.data(), 4);
+            if (t == 3 && SimRingFull()) break;
+        }
+        Event e = std::move(front);
+        g_events.pop_front();
+
+        switch (e.type) {
+            case Event::App:
+                if (e.data.size() >= 4) {
+                    app(e.data.data(), static_cast<uint32_t>(e.data.size()), e.from, e.to);
+                }
+                break;
+            case Event::SysJoin: {
+                if (!FindRoster(g_gameRoster, e.dpid)) {
+                    RosterEntry re{};
+                    re.dpid = e.dpid;
+                    CopyName(re.name, e.name);
+                    g_gameRoster.push_back(re);
+                }
+                // DPMSG_CREATEPLAYERORGROUP: type, playerType, dpId, currentPlayers, lpData, dwDataSize,
+                // DPNAME{dwSize, dwFlags, lpszShortNameA, lpszLongNameA}, ...
+                uint32_t msg[16] = {};
+                msg[0] = 3;
+                msg[1] = 1;
+                msg[2] = e.dpid;
+                msg[3] = static_cast<uint32_t>(g_gameRoster.size());
+                msg[6] = 0x10;
+                msg[8] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(e.name));
+                msg[9] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(e.name));
+                sys(msg, sizeof(msg), 0, g_localDpid);
+                break;
+            }
+            case Event::SysLeave: {
+                RemoveRoster(g_gameRoster, e.dpid);
+                uint32_t msg[16] = {};
+                msg[0] = 5;
+                msg[1] = 1;
+                msg[2] = e.dpid;
+                sys(msg, sizeof(msg), 0, g_localDpid);
+                break;
+            }
+            case Event::SysHostLost: {
+                uint32_t msg[4] = { 0x101, 0, 0, 0 };
+                sys(msg, sizeof(msg), 0, g_localDpid);
+                break;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DirectPlay wrapper replacements (all __cdecl, same contracts as the stock wrappers)
+// ---------------------------------------------------------------------------------------------
+int __cdecl Net_Init() {
+    return EnsureWsa() ? 0 : static_cast<int>(0x80004005);
+}
+
+void __cdecl Net_Close() {}
+
+int __cdecl Net_StartRecvThread() { return 1; }
+int __cdecl Net_StopRecvThread() { return 0; }
+
+int __cdecl Net_EnumConnections(int* count, char*** names) {
+    if (count) *count = 4;
+    if (names) *names = g_connNamePtr;
+    return 0;
+}
+
+// The stock game passes its menu index (0=IPX, 1=TCP/IP, 2=Modem, 3=Serial) straight to
+// EnumConnections order, which broke on modern Windows. Every choice now selects the LAN transport.
+int __cdecl Net_InitConnection(uint32_t idx) {
+    LogPrintf("[NET] Connection type %u selected -> native LAN (TCP/UDP port %u)\n", idx, NetPort());
+    return 0;
+}
+
+int __cdecl Net_GetCaps() { return 0; }
+
+int __cdecl Net_EnumSessions(int* count, char*** names) {
+    if (!EnsureWsa()) {
+        if (count) *count = 0;
+        return static_cast<int>(0x80004005);
+    }
+    int n = Discover();
+    for (int i = 0; i < n; ++i) {
+        // The join screen copies each entry into a ~48-byte buffer (0x479108) and upper-cases it.
+        std::snprintf(g_sessName[i], sizeof(g_sessName[i]), "%.20s (%d/%d)",
+                      g_offers[static_cast<size_t>(i)].name,
+                      g_offers[static_cast<size_t>(i)].players,
+                      g_offers[static_cast<size_t>(i)].maxPlayers);
+        g_sessNamePtr[i] = g_sessName[i];
+    }
+    if (count) *count = n;
+    if (names) *names = g_sessNamePtr;
+    LogPrintf("[NET] EnumSessions: %d joinable session(s)\n", n);
+    return 0;
+}
+
+char* __cdecl Net_GetPlayerName(uint32_t dpid) {
+    for (int i = 0; i < g_snapCount; ++i) {
+        if (g_snapDpid[i] == dpid) return g_snapName[i];
+    }
+    return nullptr;
+}
+
+int __cdecl Net_GetPlayerIndex(uint32_t dpid) {
+    for (int i = 0; i < g_snapCount; ++i) {
+        if (g_snapDpid[i] == dpid) return i;
+    }
+    return -1;
+}
+
+int __cdecl Net_EnumPlayers(int /*sessIdx*/, int* count, char*** names) {
+    TakeSnapshot();
+    if (count) *count = g_snapCount;
+    if (names) *names = g_snapNamePtr;
+    return 0;
+}
+
+void __cdecl Net_LeaveSession() {
+    EndSession("left session");
+}
+
+int __cdecl Net_HostSession(const char* sessionName, const char* playerName) {
+    if (!EnsureWsa()) return static_cast<int>(0x80004005);
+    EndSession("re-host");
+
+    uint16_t port = NetPort();
+    g_listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    g_udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (g_listen == INVALID_SOCKET || g_udp == INVALID_SOCKET) {
+        LogPrintf("[NET] Host: socket() failed (%d)\n", WSAGetLastError());
+        EndSession("socket failure");
+        return static_cast<int>(0x80004005);
+    }
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+#ifdef NETLAN_TEST
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // harness: loopback only, no firewall prompt
+#endif
+    a.sin_port = htons(port);
+    int excl = 1;
+    setsockopt(g_listen, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
+    if (bind(g_listen, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(g_listen, 8) != 0) {
+        LogPrintf("[NET] Host: cannot listen on TCP %u (%d) - is another host running on this PC?\n",
+                  port, WSAGetLastError());
+        CloseSock(g_listen);
+        CloseSock(g_udp);
+        return static_cast<int>(0x80004005);
+    }
+    if (bind(g_udp, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+        LogPrintf("[NET] Host: UDP discovery port %u unavailable (%d) - clients will not find this session\n",
+                  port, WSAGetLastError());
+        CloseSock(g_udp);
+    }
+    SetNonBlocking(g_listen);
+    if (g_udp != INVALID_SOCKET) SetNonBlocking(g_udp);
+
+    g_role = Role::Host;
+    g_locked = false;
+    g_sessionId = RandomU32();
+    CopyName(g_sessionName, (sessionName && sessionName[0]) ? sessionName : "M1TP2");
+    g_bytesSent = g_bytesRecv = 0;
+    g_msgsSent = g_msgsRecv = 0;
+    g_nextDpid = kDpidBase + 1;
+    g_hostDpid = g_localDpid = g_nextDpid++;
+    RosterEntry self{};
+    self.dpid = g_localDpid;
+    CopyName(self.name, playerName ? playerName : "HOST");
+    SanitizeName(self.name);
+    g_netRoster.push_back(self);
+    g_gameRoster.push_back(self);
+    ClearSnapshot();
+    mem<uint32_t>(naddr::g_LocalDpid) = g_localDpid;
+
+    LogPrintf("[NET] Hosting \"%s\" as \"%s\" (dpid %08X) on TCP/UDP port %u, session %08X\n",
+              g_sessionName, self.name, g_localDpid, port, g_sessionId);
+    return 0;
+}
+
+int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
+    if (!EnsureWsa()) return static_cast<int>(0x80004005);
+    if (idx >= g_offers.size()) return static_cast<int>(0x80070057);
+    EndSession("re-join");
+    const SessionOffer offer = g_offers[idx];
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return static_cast<int>(0x80004005);
+    SetNonBlocking(s);
+    SetTcpOpts(s);
+    connect(s, reinterpret_cast<const sockaddr*>(&offer.addr), sizeof(offer.addr));
+    fd_set ws, es;
+    FD_ZERO(&ws); FD_SET(s, &ws);
+    FD_ZERO(&es); FD_SET(s, &es);
+    timeval tv{ 4, 0 };
+    if (select(0, nullptr, &ws, &es, &tv) <= 0 || FD_ISSET(s, &es)) {
+        LogPrintf("[NET] Join: could not connect to %s\n", AddrStr(offer.addr));
+        closesocket(s);
+        return static_cast<int>(0x80004005);
+    }
+
+    g_hostConn = Conn{};
+    g_hostConn.s = s;
+    g_hostConn.addr = offer.addr;
+    g_hostConn.lastRecv = g_hostConn.lastPing = GetTickCount();
+
+    uint8_t hello[4 + kNameLen] = {};
+    uint32_t proto = kProtoVersion;
+    std::memcpy(hello, &proto, 4);
+    CopyName(reinterpret_cast<char*>(hello + 4), playerName ? playerName : "PLAYER");
+    QueueFrame(g_hostConn, T_HELLO, hello, sizeof(hello));
+
+    DWORD start = GetTickCount();
+    std::vector<uint8_t> payload;
+    while (GetTickCount() - start < 6000) {
+        FlushOut(g_hostConn);
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(s, &rs);
+        timeval t2{ 0, 100000 };
+        select(0, &rs, nullptr, nullptr, &t2);
+        if (!RecvInto(g_hostConn) && g_hostConn.dead) break;
+        uint32_t kind = 0;
+        if (!PopFrame(g_hostConn, kind, payload)) continue;
+        if (kind == T_REJECT) {
+            uint32_t reason = 0;
+            if (payload.size() >= 4) std::memcpy(&reason, payload.data(), 4);
+            LogPrintf("[NET] Join: host %s rejected us (reason %u: %s)\n", AddrStr(offer.addr), reason,
+                      reason == REJ_FULL ? "session full" : reason == REJ_LOCKED ? "battle in progress" :
+                      reason == REJ_VERSION ? "version mismatch" : "unknown");
+            CloseConn(g_hostConn, false);
+            return static_cast<int>(0x80004005);
+        }
+        if (kind != T_WELCOME || payload.size() < 12) continue;
+
+        uint32_t head[3];
+        std::memcpy(head, payload.data(), sizeof(head));
+        g_role = Role::Client;
+        g_localDpid = head[0];
+        g_hostDpid = head[1];
+        CopyName(g_sessionName, offer.name);
+        g_sessionId = offer.sessionId;
+        g_bytesSent = g_bytesRecv = 0;
+        g_msgsSent = g_msgsRecv = 0;
+        size_t off = 12;
+        for (uint32_t i = 0; i < head[2] && off + 4 + kNameLen <= payload.size(); ++i) {
+            RosterEntry re{};
+            std::memcpy(&re.dpid, payload.data() + off, 4);
+            CopyName(re.name, reinterpret_cast<const char*>(payload.data() + off + 4));
+            SanitizeName(re.name);
+            g_netRoster.push_back(re);
+            off += 4 + kNameLen;
+        }
+        g_gameRoster = g_netRoster;
+        ClearSnapshot();
+        mem<uint32_t>(naddr::g_LocalDpid) = g_localDpid;
+        LogPrintf("[NET] Joined \"%s\" at %s as dpid %08X (%u players)\n",
+                  g_sessionName, AddrStr(offer.addr), g_localDpid, head[2]);
+        return 0;
+    }
+    LogPrintf("[NET] Join: no answer from %s\n", AddrStr(offer.addr));
+    CloseConn(g_hostConn, false);
+    return static_cast<int>(0x80004005);
+}
+
+int __cdecl Net_LockSession() {
+    if (g_role == Role::Host && !g_locked) LogPrintf("[NET] Session locked (battle starting)\n");
+    if (g_role == Role::Host) g_locked = true;
+    return 0;
+}
+
+int __cdecl Net_UnlockSession() {
+    if (g_role == Role::Host && g_locked) LogPrintf("[NET] Session unlocked (back in lobby)\n");
+    if (g_role == Role::Host) g_locked = false;
+    return 0;
+}
+
+int __cdecl Net_Send(int idx, uint32_t /*flags*/, const void* data, int len) {
+    if (g_role == Role::None) return static_cast<int>(0x80004005);
+    if (idx != -1 && (idx < 0 || idx >= g_snapCount)) return static_cast<int>(0x80070057);
+    if (!data || len <= 0) return static_cast<int>(0x80070057);
+    uint32_t to = (idx == -1) ? 0u : g_snapDpid[idx];
+    const auto* p = static_cast<const uint8_t*>(data);
+    size_t n = static_cast<size_t>(len);
+
+    if (to != 0 && to == g_localDpid) {
+        PushLocalApp(g_localDpid, to, p, n);
+        return 0;
+    }
+    if (g_role == Role::Host) {
+        HostRoute(g_localDpid, to, p, n);
+    } else {
+        if (g_hostConn.s == INVALID_SOCKET) return static_cast<int>(0x80004005);
+        SendApp(g_hostConn, g_localDpid, to, p, n);
+    }
+    return 0;
+}
+
+void __cdecl Net_Shutdown() {
+    EndSession("game shutdown");
+    if (g_wsaUp) {
+        WSACleanup();
+        g_wsaUp = false;
+    }
+}
+
+// Periodic MP state resync: each simulated object schedules its next full/delta broadcast at
+// obj+0x14C = now + 800 + rand(800) ticks (8-16 s, sized for 28.8k modems). Control/fire events
+// already force an immediate resync; this only tightens the background correction for LAN.
+void ApplySyncIntervalPatch() {
+    int secs = g_cfg.netSyncInterval;
+    if (secs <= 0) return;
+    if (secs > 8) secs = 8;
+    const uint32_t base = static_cast<uint32_t>(secs) * 75;  // 0.75 s * N
+    const uint32_t rnd  = static_cast<uint32_t>(secs) * 50;  // + rand(0.5 s * N)
+    struct Site { uint32_t push, add; };
+    const Site sites[] = {
+        { 0x421D17, 0x421D2C },  // 0x4214B0
+        { 0x42C650, 0x42C665 },  // 0x42C0F0
+        { 0x42D3AA, 0x42D3BF },  // 0x42CC20
+        { 0x451061, 0x451076 },  // 0x451040 (vehicles with TankData)
+    };
+    int ok = 0;
+    for (const auto& st : sites) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(st.push));
+        const uint8_t* a = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(st.add));
+        uint32_t pi = 0, ai = 0;
+        std::memcpy(&pi, p + 1, 4);
+        std::memcpy(&ai, a + 2, 4);
+        if (p[0] != 0x68 || a[0] != 0x81 || a[1] != 0xC1 || pi != 0x320 || ai != 0x320) continue;
+        uint8_t pushIns[5] = { 0x68 };
+        std::memcpy(pushIns + 1, &rnd, 4);
+        uint8_t addIns[6] = { 0x81, 0xC1 };
+        std::memcpy(addIns + 2, &base, 4);
+        if (WriteBytes(st.push, pushIns, sizeof(pushIns)) && WriteBytes(st.add, addIns, sizeof(addIns))) ok++;
+    }
+    LogPrintf("[NET] MP vehicle resync interval: %.2f-%.2f s (stock 8-16 s), %d/4 sites patched\n",
+              base / 100.0, (base + rnd) / 100.0, ok);
+}
+
+using DrainFn = void(__cdecl*)();
+void __cdecl Hook_DrainNetRx() {
+    g_lastDrainTick = GetTickCount();
+    NetLanPump();
+    reinterpret_cast<DrainFn>(naddr::DrainNetRx)();
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------------------------
+void NetLanPump() {
+    if (g_role == Role::None && g_events.empty()) return;
+    if (g_inPump) return;
+    g_inPump = true;
+    if (g_role == Role::Host) HostIo();
+    else if (g_role == Role::Client) ClientIo();
+    DispatchEvents();
+    g_inPump = false;
+}
+
+bool NetLanSessionActive() {
+    return g_role != Role::None;
+}
+
+void NetLanGetStatus(NetLanStatus& out) {
+    out = NetLanStatus{};
+    out.active = g_role != Role::None;
+    out.isHost = g_role == Role::Host;
+    out.locked = g_locked;
+    out.port = NetPort();
+    CopyName(out.sessionName, g_sessionName);
+    if (g_role == Role::Client) std::snprintf(out.hostAddr, sizeof(out.hostAddr), "%s", AddrStr(g_hostConn.addr));
+    out.bytesSent = g_bytesSent;
+    out.bytesRecv = g_bytesRecv;
+    out.msgsSent = g_msgsSent;
+    out.msgsRecv = g_msgsRecv;
+    for (const auto& r : g_netRoster) {
+        if (out.numPlayers >= 8) break;
+        NetLanPlayerInfo& p = out.players[out.numPlayers++];
+        p.dpid = r.dpid;
+        CopyName(p.name, r.name);
+        p.isHost = r.dpid == g_hostDpid;
+        p.isLocal = r.dpid == g_localDpid;
+        p.pingMs = -1;
+        if (g_role == Role::Host) {
+            for (const auto& c : g_clients) if (c.dpid == r.dpid) p.pingMs = c.pingMs;
+        } else if (p.isHost) {
+            p.pingMs = g_hostConn.pingMs;
+        }
+    }
+}
+
+#ifdef NETLAN_TEST
+NetLanTestApi NetLanGetTestApi() {
+    return { &Net_Init, &Net_EnumSessions, &Net_HostSession, &Net_JoinSession, &Net_EnumPlayers,
+             &Net_GetPlayerName, &Net_GetPlayerIndex, &Net_Send, &Net_LockSession, &Net_UnlockSession,
+             &Net_LeaveSession, &Net_Shutdown, &Hook_DrainNetRx };
+}
+#endif
+
+void NetLanInstallHooks() {
+    if (!g_cfg.lanMultiplayer) {
+        LogPrintf("[NET] LanMultiplayer=0: stock DirectPlay multiplayer left in place\n");
+        return;
+    }
+    const HookSite sites[] = {
+        { naddr::DP_Init,            {0x56,0xA1,0x08,0x95,0x47}, reinterpret_cast<void*>(&Net_Init),            "Init" },
+        { naddr::DP_Close,           {0x53,0xA1,0x08,0x95,0x47}, reinterpret_cast<void*>(&Net_Close),           "Close" },
+        { naddr::DP_StartRecvThread, {0x56,0x6A,0x00,0x6A,0x00}, reinterpret_cast<void*>(&Net_StartRecvThread), "StartRecvThread" },
+        { naddr::DP_EnumConnections, {0x53,0x56,0xE8,0x59,0x00}, reinterpret_cast<void*>(&Net_EnumConnections), "EnumConnections" },
+        { naddr::DP_InitConnection,  {0x8B,0x44,0x24,0x04,0x56}, reinterpret_cast<void*>(&Net_InitConnection),  "InitConnection" },
+        { naddr::DP_GetCaps,         {0x83,0xEC,0x28,0x33,0xC0}, reinterpret_cast<void*>(&Net_GetCaps),         "GetCaps" },
+        { naddr::DP_EnumSessions,    {0x83,0xEC,0x50,0x53,0x56}, reinterpret_cast<void*>(&Net_EnumSessions),    "EnumSessions" },
+        { naddr::DP_GetPlayerName,   {0x53,0xA1,0x7C,0xA7,0x51}, reinterpret_cast<void*>(&Net_GetPlayerName),   "GetPlayerName" },
+        { naddr::DP_GetPlayerIndex,  {0x53,0x33,0xC0,0x56,0x8B}, reinterpret_cast<void*>(&Net_GetPlayerIndex),  "GetPlayerIndex" },
+        { naddr::DP_EnumPlayers,     {0x53,0x56,0xE8,0x89,0x00}, reinterpret_cast<void*>(&Net_EnumPlayers),     "EnumPlayers" },
+        { naddr::DP_LeaveSession,    {0x53,0xE8,0x1A,0xFE,0xFF}, reinterpret_cast<void*>(&Net_LeaveSession),    "LeaveSession" },
+        { naddr::DP_HostSession,     {0x83,0xEC,0x50,0x33,0xC0}, reinterpret_cast<void*>(&Net_HostSession),     "HostSession" },
+        { naddr::DP_JoinSession,     {0x8B,0x54,0x24,0x04,0x83}, reinterpret_cast<void*>(&Net_JoinSession),     "JoinSession" },
+        { naddr::DP_LockSession,     {0x83,0xEC,0x04,0x8B,0x0D}, reinterpret_cast<void*>(&Net_LockSession),     "LockSession" },
+        { naddr::DP_UnlockSession,   {0x83,0xEC,0x04,0x8B,0x0D}, reinterpret_cast<void*>(&Net_UnlockSession),   "UnlockSession" },
+        { naddr::DP_Send,            {0x8B,0x4C,0x24,0x04,0x53}, reinterpret_cast<void*>(&Net_Send),            "Send" },
+        { naddr::DP_Shutdown,        {0xE8,0x1B,0x00,0x00,0x00}, reinterpret_cast<void*>(&Net_Shutdown),        "Shutdown" },
+        { naddr::DP_StopRecvThread,  {0x53,0xA1,0x40,0x95,0x47}, reinterpret_cast<void*>(&Net_StopRecvThread),  "StopRecvThread" },
+    };
+    // Verify every prologue first so a different M1TP2.exe build is never half-patched.
+    for (const auto& h : sites) {
+        if (std::memcmp(reinterpret_cast<const void*>(static_cast<uintptr_t>(h.addr)), h.expect, 5) != 0) {
+            LogPrintf("[NET] DirectPlay wrapper %s at 0x%08X does not match - LAN transport NOT installed\n",
+                      h.name, h.addr);
+            return;
+        }
+    }
+    int ok = 0;
+    for (const auto& h : sites) ok += InstallJump(h.addr, h.fn) ? 1 : 0;
+    bool drainOk = InstallCallVerified(naddr::CallDrainNetRx, naddr::DrainNetRx,
+                                       reinterpret_cast<void*>(&Hook_DrainNetRx));
+    ClearSnapshot();
+    ApplySyncIntervalPatch();
+    LogPrintf("[NET] Native LAN transport installed: %d/%d DirectPlay wrappers replaced, sim drain hook %s, port %u\n",
+              ok, static_cast<int>(sizeof(sites) / sizeof(sites[0])), drainOk ? "OK" : "SKIP", NetPort());
+}
+
+} // namespace m1

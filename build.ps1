@@ -1,6 +1,7 @@
 param(
     [string]$GameDir = "",
-    [string]$ZigExe  = ""
+    [string]$ZigExe  = "",
+    [switch]$TestFoliage
 )
 
 $ErrorActionPreference = "Stop"
@@ -80,6 +81,22 @@ $imguiSources = @(
     "$imguiDir\backends\imgui_impl_opengl3.cpp"
 )
 
+# Keep the original cutout art inside the DLL and the standalone renderer test.
+# Escaped bytes keep paths, CWD and external file packaging out of the render path.
+$atlas = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'assets\foliage\woodland.png'))
+$atlasHeader = Join-Path $build 'foliage_png.inc'
+$encoded = '"' + '\x' + [BitConverter]::ToString($atlas).Replace('-', '\x') + '"'
+if (!(Test-Path $atlasHeader) -or [IO.File]::ReadAllText($atlasHeader) -cne $encoded) {
+    [IO.File]::WriteAllText($atlasHeader, $encoded)
+}
+
+$oilAtlas = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'assets\oilfield\oilfield.png'))
+$oilHeader = Join-Path $build 'oilfield_png.inc'
+$oilEncoded = '"' + '\x' + [BitConverter]::ToString($oilAtlas).Replace('-', '\x') + '"'
+if (!(Test-Path $oilHeader) -or [IO.File]::ReadAllText($oilHeader) -cne $oilEncoded) {
+    [IO.File]::WriteAllText($oilHeader, $oilEncoded)
+}
+
 # Precompile Dear ImGui object files once (reused by both m1tp2_recomp.dll and m1tp2_native.exe)
 $imguiObjs = @()
 foreach ($s in $imguiSources) {
@@ -96,7 +113,7 @@ foreach ($s in $imguiSources) {
 
 Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGui)..."
 & $ZigExe c++ -target x86-windows-gnu -O2 -std=c++20 -shared `
-    -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" -I"$stbDir" -I"$src" `
+    -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" -I"$stbDir" -I"$src" -I"$build" `
     "$src\core_main.cpp" `
     "$src\patch.cpp" `
     "$src\heap_guard.cpp" `
@@ -104,16 +121,24 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\campaign_hud.cpp" `
     "$src\campaign_director.cpp" `
     "$src\gunnery.cpp" `
-    "$src\audio_mixer.cpp" `
+    "$src\combat_ai.cpp" `
+    "$src\hit_feedback.cpp" "$src\ricochet_sfx.cpp" "$src\realistic_sight.cpp" `
+    "$src\audio_mixer.cpp" "$src\spatial_audio.cpp" `
     "$src\joystick_sdl.cpp" `
     "$src\gl_loader.cpp" `
     "$src\overlay_ui.cpp" `
     "$src\video_sdl.cpp" `
+    "$src\forest_cover.cpp" `
+    "$src\vehicle_driving.cpp" `
+    "$src\world_dynamic.cpp" `
+    "$src\foliage_3d.cpp" `
+    "$src\foliage_mesh.cpp" `
     "$src\glide_gl.cpp" `
     "$src\diagnostics.cpp" `
     "$src\radio_chatter.cpp" `
+    "$src\net_lan.cpp" `
     $imguiObjs `
-    "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -luser32 -lkernel32 -lshell32 `
+    "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -luser32 -lkernel32 -lshell32 -lws2_32 -liphlpapi `
     -o "$build\m1tp2_recomp.dll"
 if ($LASTEXITCODE -ne 0) { throw "Failed to build m1tp2_recomp.dll" }
 
@@ -137,6 +162,24 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to build m1tp2_native.exe" }
 
 Copy-Item -Force "$sdlRoot\bin\SDL3.dll" "$build\SDL3.dll"
 
+if ($TestFoliage) {
+    Write-Host "Testing 3D foliage in a hidden OpenGL context..."
+    & $ZigExe c++ -target x86-windows-gnu -O2 -UNDEBUG -std=c++20 `
+        -I"$src" -I"$build" -I"$stbDir" -I"$sdlRoot\include" "$repoRoot\tests\foliage_test.cpp" `
+        "$src\gl_loader.cpp" "$src\foliage_mesh.cpp" "$sdlRoot\lib\libSDL3.dll.a" `
+        -lopengl32 -o "$build\foliage_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw "Foliage test compilation failed" }
+    $testArgs = @()
+    if ($GameDir) { $testArgs += (Resolve-Path -LiteralPath (Join-Path $GameDir "World")).Path }
+    Push-Location -LiteralPath $build
+    try {
+        & "$build\foliage_test.exe" @testArgs
+        if ($LASTEXITCODE -ne 0) { throw "Foliage tests failed, skipping staging" }
+    } finally {
+        Pop-Location
+    }
+}
+
 # Stage into game root if -GameDir passed OR parent folder contains M1TP2.exe
 if ([string]::IsNullOrWhiteSpace($GameDir)) {
     $parentDir = Split-Path -Parent $repoRoot
@@ -155,6 +198,13 @@ if (-not [string]::IsNullOrWhiteSpace($GameDir) -and (Test-Path $GameDir)) {
         $docsDst = Join-Path $GameDir "docs"
         New-Item -ItemType Directory -Force -Path $docsDst | Out-Null
         Copy-Item -Force $keysSrc (Join-Path $docsDst "M1TP2_Quickstart_Keys.png")
+    }
+    $foliageSrc = Join-Path $repoRoot "assets\foliage"
+    if (Test-Path -LiteralPath $foliageSrc) {
+        $foliageDst = Join-Path $GameDir "foliage"
+        New-Item -ItemType Directory -Force -Path $foliageDst | Out-Null
+        Get-ChildItem -LiteralPath $foliageSrc -File | Where-Object { $_.Extension -in '.obj', '.mtl' } |
+            Copy-Item -Destination $foliageDst -Force
     }
     Write-Host "Staged binaries & quickstart docs to: $GameDir"
 }

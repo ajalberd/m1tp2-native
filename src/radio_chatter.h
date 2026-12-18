@@ -28,5 +28,18 @@ void RadioGetStats(RadioStats& out);
 // Radio subtitles: the last few calls as text, newest first (valid until the next RadioOnFrame).
 struct RadioSubtitle { const char* text; float ageSeconds; };
 int RadioGetSubtitles(RadioSubtitle* out, int max);
+void RadioPushSubtitle(const char* text);
+
+// Plays a stock phrase queued behind whatever the crew/radio is already saying (urgent: right after the
+// line now being spoken, ahead of waiting ones). The subtitle appears when the line starts. Returns the
+// delay in 1/100 s until it starts, or -1 when the queue is longer than maxWait (subtitle shown at once).
+int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, int nargs, int32_t maxWait,
+                         bool urgent, const char* subtitle);
+
+// Game pause (0x4810F0) entered/left: queued speech and subtitles wait out the pause.
+void RadioOnPauseChanged(bool paused);
+
+// Firing vehicle id of a shell/missile object id (0 if unknown, e.g. off-map artillery).
+int32_t RadioShooterOf(int32_t projectileId);
 
 } // namespace m1

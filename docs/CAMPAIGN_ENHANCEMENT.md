@@ -198,3 +198,31 @@ Because a single tactical battle loads only a ~6–8 km sector around the active
   - Fixed `ORDER_WPT_CURRENT: 1` preceding `ORDER_WPT_SETDELAYTIME` on delayed counterattack reserves and added collision-free BLUFOR callsign slot allocation (`allocBlueSlot()`) in `src/campaign_director.cpp`.
   - Added **14-second auto-fading In-3D Battle-Start Special Op Brief Toast** (plus manual `"Flash Op Brief Banner"` recall in `F12 -> Campaign & Mods`) in `src/overlay_ui.cpp`.
   - Verified live game boot against `D:\Games\M1 Tank Platoon II`: `[VFS] Mounted mod 'populated_worlds' (+8 keys)` and `[DIRECTOR] Custom landmark hooks (AddTown=OK, PostObjectsLoad=OK) installed.` with zero errors.
+
+---
+
+## 6. Phase 3 — Player-Choice Dynamic Campaign & Interconnected Theater State
+
+### 6.1 Additional Verified Engine Internals (`M1TP2.exe` v1.2)
+- **Campaign Screen Lifecycle (`CampaignMainLoop` `0x429260`, `CampaignPreBattle` `0x429360`)**:
+  - `0x429371` calls `GenBattleFunc` (`0x439830`) → writes stock `game\battle.txt` (`0x43D180`).
+  - `0x429381` calls `ShowBriefingScreen` (`0x4276F0`) — never reads `game\battle.txt`, giving a clean window to present selectable missions computed from the exact sector & landmarks.
+  - `0x42929C` calls `0x43E140` → Battleplanner + 3D Sim (`0x452330`), which reads `game\battle.txt` after the player picks their op and clicks Proceed.
+  - `0x4292BF` / `0x4293D9` calls `CampaignPostBattle` (`0x429CA0`), updating `wins`/`losses` and calling `UpdatePlayerFront` (`0x42A200`, `curNode` at `front+0x04`).
+- **Verified `SUPPORT:` Platoon IDs (`0x4847E0`)**:
+  - Friendly Attack Helos: `17` (`2× AH-64A`), `18` (`AH-64D + 2× AH-64A`), `21` (`OH-58D + 2× AH-64A`), `22` (`2× RAH-66`), `23` (`2× AH-1W`).
+  - Friendly Fixed-Wing CAS: `89`/`19` (`2× A-10`), `90`/`24` (`2× AV-8B`); Recon UAV: `91`/`20`.
+  - Friendly Artillery: `84` (`M-106`), `85` (`M-109A6 HE`), `86` (`M-109A6 DPICM`), `87` (`M270 MLRS`), `106` (`Smoke`).
+  - OPFOR Air & Artillery: `96`/`65` (`2× Su-25`), `61..63` (`Mi-24F`/`Mi-28`/`Ka-36`), `92`/`93` (`2S19`/`SM-240`), `94`/`95` (`BM-24`/`BM9A52 Smerch`).
+- **Live 3D HVT Detection**: `Object+0x74` directly indexes `UnitTypeTable` (`0x479A80`, stride `0x80`): `24` (`SA-3`), `25` (`P15 Flat Face`), `42`/`43` (`ZIL Truck`/`Fueler`), `46` (`SRBM TEL`), `47`/`48` (`BM9A52`/`BM-24`).
+
+### 6.2 Phase 3 Implementation & Verification
+- [x] **Persistent Theater State (`src/theater_state.h` → `m1tp2_theater_state.bin`)**:
+  - **3-Tier IADS Air Support Gate (Hard missions only)**: `ACTIVE` (no friendly air on Hard; OPFOR Su-25 active) → `DEGRADED` (partial ≥60% SEAD HVT kills unlock **Attack Helos only**, A-10/AV-8B remain locked) → `SUPPRESSED` (full SEAD victory unlocks **Full A-10 CAS + Attack Helos** and strips OPFOR Su-25).
+  - **Shaping Pacing**: 2-battle base duration for SEAD, SRBM/MLRS Deep Strike (strips OPFOR arty & delays reserves to 420s), and Fuel/Industrial Hub raids (downgrades OPFOR MBTs one tier & trims heavy armor), boosted to **3 battles (+1)** while holding a captured Forward Airbase (`airbaseControlTurns = 3`), plus 1-battle Recon Intel (`SUPPORT: 91` UAV + trimmed outpost) from Easy Recon Ambush ops.
+  - **Breakthrough Bonus**: Winning Hard Airfield / Coalition / Strongpoint / Fortified Defense ops safely awards `+1` bonus front-line advance (`curNode > 1`) via `Hook_CampaignPostBattle`.
+- [x] **Interactive Pre-Battle Ops Tasking Board (`src/overlay_ui.cpp`)**:
+  - Docks cleanly in the left widescreen margin (or collapsible drawer on 4:3) during `ShowBriefingScreen` with 3–4 clickable `EASY` / `MEDIUM` / `HARD` mission cards, live Theater Status strip, and selective ImGui mouse capture (`WantCaptureMouse`) so M1TP2 clicks pass through untouched.
+  - Live 3D HVT kill counter pill + threshold-met achievement toast (`CampaignDirectorTick3D()`).
+  - Fixed `P[87]` (`M270 MLRS`) vs `P[86]` (`M-109A6 DPICM`) and `P[2]` (`M2A3 IFV`) support/attachment IDs.
+- [x] **Verification**: Compiled clean 32-bit x86 binaries, passed all automated Director + Theater State + Heli-Only (`IADS_DEGRADED`) unit tests, and staged binaries + `mods\populated_worlds\` to `D:\GOG Games\M1 Tank Platoon II`.

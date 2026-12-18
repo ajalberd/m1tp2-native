@@ -1,4 +1,5 @@
 #include "diagnostics.h"
+#include "glide_gl.h"
 #include "common.h"
 #include "patch.h"
 #include "radio_chatter.h"
@@ -223,17 +224,20 @@ void __cdecl Guard_DrawDecalList(void* ctx, uint8_t* node) {
     auto draw = reinterpret_cast<DrawDecalPolyFn>(addr::DrawDecalPoly);
     uint8_t* prev = nullptr;
     int guard = 0;
+    GlideBeginGroundDecals();
     while (node) {
         uint32_t p = reinterpret_cast<uint32_t>(node);
         if (!IsDecalNode(p) || ++guard > static_cast<int>(addr::kDecalPoolNodes)) {
             LogBadDecalLink(prev, p);
             if (prev) *reinterpret_cast<uint32_t*>(prev) = 0;  // cut the list so later walks stay safe
-            return;
+            break;
         }
-        draw(ctx, node);
+        // Keep the validated list intact for stock mode and other views.
+        if (!GlideSkipForestDecal(*reinterpret_cast<int*>(node + 8))) draw(ctx, node);
         prev = node;
         node = *reinterpret_cast<uint8_t**>(node);
     }
+    GlideEndGroundDecals();
 }
 
 } // namespace

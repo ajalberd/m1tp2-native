@@ -23,6 +23,7 @@ enum AudioChannel : uint8_t {
 AudioChannel g_slotCat[kMaxSndSlots]     = {};
 int32_t      g_slotBaseVol[kMaxSndSlots] = {};
 bool         g_slotSeen[kMaxSndSlots]    = {};
+bool         g_audioPaused = false;
 
 using MpsLoadFn   = int(__cdecl*)(int slot, const char* path, void* params);
 using MpsPlayFn   = int(__cdecl*)(int slot, void* params);
@@ -179,7 +180,7 @@ int __cdecl Hook_SndSetVol(int slot, int32_t vol) {
 
     auto fn = reinterpret_cast<MpsSetVolFn>(mem<uintptr_t>(addr::g_SndFnSetVol));
     if (!fn) return 4;
-    return fn(slot, ScaleMpsVolume(slot, vol));
+    return fn(slot, g_audioPaused ? 0 : ScaleMpsVolume(slot, vol));
 }
 
 } // namespace
@@ -193,6 +194,25 @@ void AudioApplySettings() {
     for (int slot = 0; slot < kMaxSndSlots; ++slot) {
         if (!g_slotSeen[slot]) continue;
         fn(slot, ScaleMpsVolume(slot, g_slotBaseVol[slot]));
+    }
+}
+
+// Stock pause never touches the sound DLL, so engines, shells and crew lines carried on over the PAUSED
+// screen. MPSSNDR has no pause: crew speech (one-shots the speech queue owns) is stopped, everything else
+// is turned right down (vol 0 = -40 dB) and restored on resume, so engine loops keep running.
+void AudioSetPaused(bool paused) {
+    if (paused == g_audioPaused) return;
+    g_audioPaused = paused;
+    uint32_t state = mem<uint32_t>(addr::g_SndInitState);
+    if (state == 0 || state == 2) return;
+    if (!paused) { AudioApplySettings(); return; }
+    using MpsStopFn = int(__cdecl*)(int slot);
+    auto setVol = reinterpret_cast<MpsSetVolFn>(mem<uintptr_t>(addr::g_SndFnSetVol));
+    auto stop = reinterpret_cast<MpsStopFn>(mem<uintptr_t>(0x57148Cu)); // StopSnd (ordinal 8)
+    for (int slot = 0; slot < kMaxSndSlots; ++slot) {
+        if (!g_slotSeen[slot]) continue;
+        if (g_slotCat[slot] == AUDIO_VOICE && stop) stop(slot);
+        else if (setVol) setVol(slot, 0);
     }
 }
 
