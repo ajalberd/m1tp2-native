@@ -65,13 +65,13 @@ struct LauncherCfg {
     bool wreckLighting = true;
     bool weatherLighting = true;
     bool atmosphericHaze = true;
-    bool realisticSight = false;
+    bool realisticSight = true;
     int  terrainRelief = 1;
     bool terrainDetail = true;
     bool worldPowerlines = true;
     bool smartRoads = true;
     bool betterDriving = true;
-    int   drawDistMode          = 1;    // 3.0 km
+    int   drawDistMode          = 3;    // 6.0 km (Max)
     int   fogMode               = 0;    // Auto
     float gamma                 = 1.0f;
     float starSize              = 1.0f;
@@ -84,7 +84,7 @@ struct LauncherCfg {
     bool  campaignIntelHud      = true;
     bool  enhancedCampaignMissions = true;
     bool  interactiveOpsBoard   = true;
-    bool  treelineSpotting      = true;
+    bool  treelineSpotting      = false; // 3D treelines & groves block spotting / AI fire control
     bool  showMapLakes          = true;
     bool  expandedTowns         = true;
     int   gunnerMouseMode       = 0;    // Precision Stick
@@ -312,7 +312,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "WorldPowerlines = %d\n", c.worldPowerlines ? 1 : 0);
     std::fprintf(f, "SmartRoads = %d\n", c.smartRoads ? 1 : 0);
     std::fprintf(f, "BetterDriving = %d\n", c.betterDriving ? 1 : 0);
-    std::fprintf(f, "# DrawDistance: 0=2km(Default), 1=3km(Extended), 2=4km(Long), 3=6km(Max)\n");
+    std::fprintf(f, "# DrawDistance: 0=2km(Stock), 1=3km(Extended), 2=4km(Long), 3=6km(Max, Default)\n");
     std::fprintf(f, "DrawDistance = %d\n", c.drawDistMode);
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
     std::fprintf(f, "FogMode = %d\n", c.fogMode);
@@ -328,7 +328,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "CampaignIntelHud = %d\n", c.campaignIntelHud ? 1 : 0);
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
-    std::fprintf(f, "# TreelineSpotting  1 = spot through gaps in thin treelines, 0 = block spotting. Missiles always stop.\n");
+    std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
     std::fprintf(f, "ShowMapLakes = %d\n", c.showMapLakes ? 1 : 0);

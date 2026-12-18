@@ -379,14 +379,14 @@ struct Config {
     bool weatherLighting = true;
     bool atmosphericHaze = true;
     bool realisticThermal = true; // Authentic M1IP/M1A2 green-phosphor TIS FLIR optics + longer muzzle smoke blinding thermal
-    bool realisticSight = false;  // Gunner's primary sight: true 18/6 deg field, larger eyepiece, GPS data line, exit-pupil shading
+    bool realisticSight = true;   // Gunner's primary sight: true 18/6 deg field, larger eyepiece, GPS data line, exit-pupil shading
     bool realisticCombatAI = true; // Fix 1998 SelectBestWeapon MG-fallback bug, 30/70 OPFOR MBT doctrine, realistic 125mm pen, 2-shot helo bursts & bounce feedback
     int  terrainRelief   = 1;     // 0=Stock (1x), 1=Enhanced (2x rolling hills/valleys), 2=Dramatic (3x)
     bool terrainDetail   = true;  // World-space macro terrain detail (field patchwork, valley/ridge tint, slope variation)
     bool worldPowerlines = true;  // 3D high-voltage steel pylons (+ forest cuts) & roadside utility poles with sagging wires
     bool smartRoads      = true;  // Clean degenerate road stubs & connect isolated towns to nearest highway
     bool betterDriving   = true;
-    int  drawDistMode     = DRAWDIST_EXTENDED; // 3.0 km extended draw distance & 2x terrain LOD by default
+    int  drawDistMode     = DRAWDIST_MAX;      // 6.0 km max draw distance & 4x terrain LOD by default
     int  fogMode          = FOG_DEFAULT;
     float gamma           = 1.0f;
     bool forceGlideOnD3D       = true;

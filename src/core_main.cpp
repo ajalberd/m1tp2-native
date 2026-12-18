@@ -332,7 +332,7 @@ void SaveConfig() {
     std::fprintf(f, "WorldPowerlines = %d\n", g_cfg.worldPowerlines ? 1 : 0);
     std::fprintf(f, "SmartRoads = %d\n", g_cfg.smartRoads ? 1 : 0);
     std::fprintf(f, "BetterDriving = %d\n", g_cfg.betterDriving ? 1 : 0);
-    std::fprintf(f, "# DrawDistance: 0=2km(Default), 1=3km(Extended), 2=4km(Long), 3=6km(Max)\n");
+    std::fprintf(f, "# DrawDistance: 0=2km(Stock), 1=3km(Extended), 2=4km(Long), 3=6km(Max, Default)\n");
     std::fprintf(f, "DrawDistance = %d\n", g_cfg.drawDistMode);
     std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
     std::fprintf(f, "FogMode = %d\n", g_cfg.fogMode);
