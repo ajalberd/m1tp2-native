@@ -1,5 +1,6 @@
 #include "dynamic_campaign.h"
 #include "campaign_hud.h"
+#include "deployment.h"
 #include "common.h"
 #include "net_lan.h"
 #include "overlay_ui.h"
@@ -100,15 +101,15 @@ void drawSectorNode(ImDrawList* dl, ImVec2 c, float r, const Sector& sec, bool a
     }
 }
 
-void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
+int drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height, bool interactive = false) {
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     float w = std::max(220.0f, ImGui::GetContentRegionAvail().x);
     ImVec2 p1{p0.x + w, p0.y + height};
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, p1, IM_COL32(18, 24, 30, 235), 4.0f);
-    dl->AddRect(p0, p1, IM_COL32(70, 88, 104, 180), 4.0f);
+    dl->AddRectFilled(p0, p1, IM_COL32(14, 22, 18, 240), 4.0f);
+    dl->AddRect(p0, p1, IM_COL32(72, 148, 96, 190), 4.0f);
 
-    const float padX = 36.0f, padY = 20.0f;
+    const float padX = 42.0f, padY = 20.0f;
     auto nodePos = [&](const Sector& sec) -> ImVec2 {
         float nx = float(sec.depth) / float(kSectorsPerFront - 1);
         float ny = float(sec.front) / 3.0f;
@@ -121,12 +122,12 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
         int i0 = sectorIndex(f, 0);
         if (i0 >= 0 && s.sectors[i0].valid) {
             ImVec2 lp = nodePos(s.sectors[i0]);
-            dl->AddText({p0.x + 6.0f, lp.y - 7.0f}, IM_COL32(170, 188, 204, 210), kLabels[f]);
+            dl->AddText({p0.x + 8.0f, lp.y - 7.0f}, IM_COL32(170, 210, 182, 220), kLabels[f]);
         }
         for (int d = 0; d < kSectorsPerFront - 1; ++d) {
             int ia = sectorIndex(f, d), ib = sectorIndex(f, d + 1);
             if (ia < 0 || ib < 0 || !s.sectors[ia].valid || !s.sectors[ib].valid) continue;
-            dl->AddLine(nodePos(s.sectors[ia]), nodePos(s.sectors[ib]), IM_COL32(95, 112, 128, 170), 2.0f);
+            dl->AddLine(nodePos(s.sectors[ia]), nodePos(s.sectors[ib]), IM_COL32(84, 128, 98, 175), 2.0f);
         }
     }
 
@@ -142,14 +143,14 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
         ImVec2 c = nodePos(sec);
         float r = (sec.value >= 2) ? 7.5f : 6.0f;
         drawSectorNode(dl, c, r, sec, i == activeIdx, i == selSec);
-        if (height >= 130.0f) {
+        if (height >= 128.0f) {
             char shortLbl[12];
-            std::snprintf(shortLbl, sizeof shortLbl, "%.9s", sec.name);
+            std::snprintf(shortLbl, sizeof shortLbl, "%.10s", sec.name);
             ImVec2 ts = ImGui::CalcTextSize(shortLbl);
-            dl->AddText({c.x - ts.x * 0.5f, c.y + r + 2.0f}, IM_COL32(198, 212, 224, 200), shortLbl);
+            dl->AddText({c.x - ts.x * 0.5f, c.y + r + 2.0f}, IM_COL32(204, 226, 210, 210), shortLbl);
         }
         float dx = mouse.x - c.x, dy = mouse.y - c.y;
-        if (dx * dx + dy * dy <= (r + 6.0f) * (r + 6.0f)) hovered = i;
+        if (dx * dx + dy * dy <= (r + 8.0f) * (r + 8.0f)) hovered = i;
     }
 
     ImGui::Dummy({w, height});
@@ -165,8 +166,11 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
                                         s.formations[bi].name, s.formations[bi].totalAlive(), s.formations[bi].totalMax());
         if (ri >= 0) ImGui::TextColored({1.0f, 0.55f, 0.50f, 1.0f}, "OPFOR: %s (%d/%d)",
                                         s.formations[ri].name, s.formations[ri].totalAlive(), s.formations[ri].totalMax());
+        if (interactive) ImGui::TextDisabled("Click to select this corridor's operation");
         ImGui::EndTooltip();
+        if (interactive && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return hovered;
     }
+    return -1;
 }
 
 void drawFormationTable(const char* id, const char* heading, const Formation oob[kMaxFormations],
@@ -529,6 +533,149 @@ void draw() {
         drawFormationTable("##oob_blue", "Friendly Formations", s.formations, Side::Blue, s.lastBlueFormation);
         drawFormationTable("##oob_red",  "OPFOR Formations",    s.formations, Side::Red,  s.lastRedFormation);
     }
+}
+
+bool drawCommandModal(int offerCount, int& outSelectedOffer, bool& outLaunch) {
+    outSelectedOffer = -1;
+    outLaunch = false;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive() || NetLanSessionActive()) return false;
+    DynamicCampaignSlot s{};
+    if (!current(s) || !s.worldInitialized) return false;
+
+    int blueSec = 0, redSec = 0, contSec = 0;
+    countSectorControl(s.sectors, blueSec, redSec, contSec);
+
+    // Top strategic status strip
+    ImGui::TextColored({0.48f, 0.92f, 1.00f, 1.0f},
+                       "Day %d, %02d:00  (Tick %d, next in %dh)   |   Sectors: NATO %d / %d Contested / OPFOR %d",
+                       s.clock.day(), s.clock.hourOfDay(), s.clock.lastTick, s.clock.hoursToNextTick(),
+                       blueSec, contSec, redSec);
+    ImGui::Text("CP: %d   |   Salvage: %d   |   Intel: %d%%   |   OPFOR Threat: %d%%",
+                s.economy.commandPoints, s.economy.salvage, s.economy.intelAccuracy, s.economy.aiPressure);
+    if (s.economy.lastEventText[0]) {
+        ImGui::SameLine();
+        ImGui::TextColored({0.98f, 0.84f, 0.36f, 1.0f}, "   |   %s", s.economy.lastEventText);
+    }
+    ImGui::Spacing();
+
+    // Two-column upper pane: Strategic Map (left) + Platoon Readiness / Rest & Refit (right)
+    float totalW = ImGui::GetContentRegionAvail().x;
+    float leftW  = std::floor(totalW * 0.58f);
+    float rightW = totalW - leftW - 10.0f;
+
+    ImGui::BeginChild("##dyn_map_pane", {leftW, 182.0f}, false);
+    int clickedSec = drawStrategicMapCanvas(s, 176.0f, true);
+    ImGui::EndChild();
+    if (clickedSec >= 0) {
+        uint8_t clickedFront = s.sectors[clickedSec].front;
+        for (int i = 0; i < kMaxMissions; ++i) {
+            if (s.missions[i].valid && s.missions[i].front == clickedFront) {
+                selectMission(i);
+                if (offerCount > 0) outSelectedOffer = i % offerCount;
+                break;
+            }
+        }
+    }
+
+    ImGui::SameLine(0.0f, 10.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.088f, 0.072f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_Border,  ImVec4(0.28f, 0.58f, 0.38f, 0.85f));
+    ImGui::BeginChild("##dyn_ready_pane", {rightW, 182.0f}, ImGuiChildFlags_Borders);
+    ImGui::TextColored({0.55f, 0.98f, 0.68f, 1.0f}, "PLATOON READINESS & REST");
+    // Short-handed crew toggles
+    unsigned mask = deploy::requested();
+    for (int c = 0; c < 4; ++c) {
+        bool on = (mask & (1u << c)) != 0;
+        char lbl[16];
+        std::snprintf(lbl, sizeof lbl, "Crew %d", c + 1);
+        if (c) ImGui::SameLine();
+        ImGui::BeginDisabled(c == 0);
+        if (ImGui::Checkbox(lbl, &on)) {
+            unsigned next = on ? (mask | (1u << c)) : (mask & ~(1u << c));
+            if (deploy::validMask(next)) deploy::request(next);
+        }
+        ImGui::EndDisabled();
+    }
+    damage::Repairs rep{};
+    if (damage::campaignRepairs(rep)) {
+        int worn[4], hull[4];
+        for (int c = 0; c < 4; ++c) worn[c] = damage::hullDamage(rep.tank[c]);
+        deploy::assignHulls(worn, deploy::requested(), hull);
+        for (int c = 0; c < 4; ++c) {
+            const auto& w = rep.tank[hull[c]];
+            int steps = std::max({int(w.heat[0]), int(w.heat[1]), int(w.heat[2])});
+            if (steps) ImGui::TextColored({0.98f, 0.80f, 0.34f, 1.0f}, "Crew %d -> Tank %d (repair ~%dh)", c + 1, hull[c] + 1, steps * 12 - rep.rest[hull[c]]);
+            else if (hull[c] != c) ImGui::Text("Crew %d -> Tank %d (ready)", c + 1, hull[c] + 1);
+        }
+    } else {
+        ImGui::TextDisabled("All 4 tanks operational.");
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Rest +12h", {115.0f, 26.0f})) { restAndRefit(12); current(s); }
+    ImGui::SameLine();
+    if (ImGui::Button("Rest +24h", {115.0f, 26.0f})) { restAndRefit(24); current(s); }
+    ImGui::TextDisabled("Rest repairs tanks & advances enemy AI.");
+
+    int bi = pickEngagedFormation(s.formations, Side::Blue, s.playerFront);
+    int ri = pickEngagedFormation(s.formations, Side::Red, s.playerFront);
+    if (bi >= 0) ImGui::TextColored({0.55f, 0.82f, 1.0f, 1.0f}, "NATO: %s %d/%d", s.formations[bi].name, s.formations[bi].totalAlive(), s.formations[bi].totalMax());
+    if (ri >= 0) ImGui::TextColored({1.0f, 0.56f, 0.50f, 1.0f}, "OPFOR: %s %d/%d", s.formations[ri].name, s.formations[ri].totalAlive(), s.formations[ri].totalMax());
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::TextColored({0.55f, 0.98f, 0.68f, 1.0f}, "ACTIVE THEATER OPERATIONS  (click card to select, double-click to launch)");
+
+    // 2x2 Dynamic Mission Board cards
+    float cardW = (totalW - 10.0f) * 0.5f;
+    float cardH = 104.0f;
+    int shown = 0;
+    for (int i = 0; i < kMaxMissions; ++i) {
+        const auto& m = s.missions[i];
+        if (!m.valid) continue;
+        if (shown % 2 == 1) ImGui::SameLine(0.0f, 10.0f);
+        bool sel = (s.selectedMission == i);
+        int hoursLeft = std::max(0, (int(m.expiresAtTick) - s.clock.lastTick) * StrategicClock::kTickHours);
+        const auto& sec = s.sectors[std::min<int>(m.sectorIdx, kMaxSectors - 1)];
+        const char* redName = (m.redFormation < kMaxFormations) ? s.formations[m.redFormation].name : "OPFOR";
+
+        ImVec4 bg  = sel ? ImVec4(0.10f, 0.24f, 0.15f, 0.98f) : ImVec4(0.055f, 0.088f, 0.072f, 0.95f);
+        ImVec4 bdr = sel ? ImVec4(0.45f, 1.00f, 0.62f, 1.00f) : ImVec4(0.24f, 0.46f, 0.32f, 0.80f);
+        ImVec4 pcol = (m.priority == 2) ? ImVec4(1.0f, 0.44f, 0.38f, 1.0f)
+                    : (m.priority == 1) ? ImVec4(0.98f, 0.82f, 0.36f, 1.0f)
+                                        : ImVec4(0.46f, 0.92f, 0.58f, 1.0f);
+
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
+        ImGui::PushStyleColor(ImGuiCol_Border,  bdr);
+        char cid[32];
+        std::snprintf(cid, sizeof cid, "##dyn_card_%d", i);
+        ImGui::BeginChild(cid, {cardW, cardH}, ImGuiChildFlags_Borders);
+        ImGui::TextColored(pcol, "[%s]  %s%s",
+                           m.priority == 2 ? "CRITICAL" : m.priority == 1 ? "PRIORITY" : "OPS",
+                           m.title, sel ? "   [SELECTED]" : "");
+        ImGui::Text("Sector: %s (%s, %d%%)  |  %s (~%d veh, %d%% intel)",
+                    sec.name, sectorKindName(sec.kind), sec.control, redName, m.estimatedEnemy, m.intelConfidence);
+        ImVec4 tcol = (hoursLeft <= 6) ? ImVec4(1.0f, 0.42f, 0.36f, 1.0f)
+                    : (hoursLeft <= 12) ? ImVec4(0.98f, 0.82f, 0.36f, 1.0f)
+                                        : ImVec4(0.55f, 0.86f, 0.98f, 1.0f);
+        ImGui::TextColored(tcol, "Expires in %dh   |   Win: +%d CP, sector push", hoursLeft, m.rewardCp);
+        ImGui::TextDisabled("%s", m.consequence);
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                selectMission(i);
+                if (offerCount > 0) outSelectedOffer = i % offerCount;
+            }
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                selectMission(i);
+                if (offerCount > 0) outSelectedOffer = i % offerCount;
+                outLaunch = true;
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+        ++shown;
+    }
+    return true;
 }
 
 } // namespace m1::dynamic

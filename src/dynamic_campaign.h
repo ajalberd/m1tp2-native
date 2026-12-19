@@ -24,5 +24,8 @@ int  planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
 void draw();
 // Compact read-only strategic summary & mini-map for the campaign map sidebar.
 void drawSidebarSummary();
+// Renders the Dynamic Campaign Command Screen (map, readiness, Rest & Refit, mission board)
+// inside the pre-battle selection modal. Returns true if rendered.
+bool drawCommandModal(int offerCount, int& outSelectedOffer, bool& outLaunch);
 
 } // namespace m1::dynamic

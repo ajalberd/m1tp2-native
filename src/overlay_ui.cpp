@@ -420,7 +420,10 @@ static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState&
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 14.0f));
 
     if (ImGui::Begin("##SelectCampaignOperation", nullptr, flags)) {
-        ImGui::TextColored(ImVec4(0.50f, 1.0f, 0.66f, 1.0f), "TACTICAL OPERATIONS COMMAND  -  SELECT CAMPAIGN MISSION");
+        const bool isDynamic = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC);
+        ImGui::TextColored(ImVec4(0.50f, 1.0f, 0.66f, 1.0f),
+                           isDynamic ? "DYNAMIC CAMPAIGN COMMAND  -  SELECT OPERATION"
+                                     : "TACTICAL OPERATIONS COMMAND  -  SELECT CAMPAIGN MISSION");
         ImGui::SameLine();
         ImGui::TextDisabled("  [%s  |  %s%s%s]", board.world, board.isDefense ? "DEFENSE" : "OFFENSE",
                             board.isDefense ? "  |  " : "", board.postureReason);
@@ -462,6 +465,12 @@ static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState&
         ImGui::Separator();
         ImGui::Spacing();
 
+        int dynOffer = -1;
+        bool dynLaunch = false;
+        if (isDynamic && dynamic::drawCommandModal(board.offerCount, dynOffer, dynLaunch)) {
+            if (dynOffer >= 0 && dynOffer < board.offerCount) CampaignDirectorSelectOffer(dynOffer);
+            if (dynLaunch) g_missionModalState = 2;
+        } else {
         static const char* kDiffTag[3] = { "EASY / ROUTINE", "MEDIUM / SHAPING", "HARD / BREAKTHROUGH" };
         const ImVec4 kDiffCol[3] = {
             ImVec4(0.34f, 0.94f, 0.52f, 1.0f),
@@ -523,6 +532,7 @@ static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState&
             }
             ImGui::EndTable();
         }
+        } // end non-dynamic Enhanced board
 
         ImGui::Spacing();
         ImGui::Separator();
