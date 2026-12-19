@@ -4,6 +4,7 @@
 // runs directly in unit tests and future headless simulations.
 // See docs/DYNAMIC_CAMPAIGN.md section 5.1.
 #include "campaign_hud.h"
+#include "formations.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -110,20 +111,42 @@ struct DynamicCampaignSlot {
     int32_t  playerFront   = 0;
     StrategicClock          clock{};
     StrategicTheaterSummary theater{};
+    uint8_t                 oobInitialized    = 0;
+    uint8_t                 lastBlueFormation = kNoFormation;
+    uint8_t                 lastRedFormation  = kNoFormation;
+    uint8_t                 oobPad            = 0;
+    Formation               formations[kMaxFormations]{};
+
+    static constexpr size_t legacyV1Size() { return 84; }
+
+    void ensureOob() {
+        if (oobInitialized) return;
+        seedOrderOfBattle(formations, theaterId, difficulty);
+        oobInitialized = 1;
+    }
 
     bool validSlot() const {
         if (!valid) return true;
-        return valid == 1 &&
-               campaignKey != 0 &&
-               theaterId >= 0 && theaterId <= 16 &&
-               difficulty >= 0 && difficulty <= 2 &&
-               serviceBranch >= 1 && serviceBranch <= 3 &&
-               lastWins >= 0 && lastWins <= 10000 &&
-               lastLosses >= 0 && lastLosses <= 10000 &&
-               lastBattles == lastWins + lastLosses &&
-               playerFront >= 0 && playerFront <= 3 &&
-               clock.valid() &&
-               theater.valid();
+        if (!(valid == 1 &&
+              campaignKey != 0 &&
+              theaterId >= 0 && theaterId <= 16 &&
+              difficulty >= 0 && difficulty <= 2 &&
+              serviceBranch >= 1 && serviceBranch <= 3 &&
+              lastWins >= 0 && lastWins <= 10000 &&
+              lastLosses >= 0 && lastLosses <= 10000 &&
+              lastBattles == lastWins + lastLosses &&
+              playerFront >= 0 && playerFront <= 3 &&
+              clock.valid() &&
+              theater.valid() &&
+              oobInitialized <= 1)) {
+            return false;
+        }
+        if (oobInitialized) {
+            for (const auto& f : formations) {
+                if (!f.validFormation()) return false;
+            }
+        }
+        return true;
     }
 
     bool isNewOrRewound(const CampaignSnapshot& snap) const {
@@ -149,24 +172,25 @@ struct DynamicCampaignSlot {
         lastBattles   = lastWins + lastLosses;
         playerFront   = std::clamp(snap.playerFront, 0, 3);
         clock.advanceTo(snap.elapsedHours);
+        ensureOob();
     }
 };
 
 struct DynamicCampaignTick {
-    bool    valid        = false;
-    bool    created      = false;
-    bool    reset        = false;
-    bool    changed      = false;
-    int32_t ticksElapsed = 0;
-    int32_t fromTick     = 0;
-    int32_t toTick       = 0;
-    int32_t fromHours    = 0;
-    int32_t toHours      = 0;
+    bool                 valid        = false;
+    bool                 created      = false;
+    bool                 reset        = false;
+    bool                 changed      = false;
+    int32_t              ticksElapsed = 0;
+    int32_t              fromTick     = 0;
+    int32_t              toTick       = 0;
+    int32_t              fromHours    = 0;
+    int32_t              toHours      = 0;
 };
 
 struct DynamicCampaignStore {
     static constexpr uint32_t kMagic    = 0x3143444Du; // "MDC1"
-    static constexpr uint32_t kVersion  = 1u;
+    static constexpr uint32_t kVersion  = 2u;
     static constexpr int      kMaxSlots = 8;
     static inline constexpr const char* kFileName = "m1tp2_dynamic_campaign.bin";
 
@@ -204,9 +228,19 @@ struct DynamicCampaignStore {
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
         DynamicCampaignStore tmp{};
-        bool ok = std::fread(&tmp, sizeof tmp, 1, f) == 1 && std::fgetc(f) == EOF;
+        bool ok = std::fread(&tmp, 12, 1, f) == 1 &&
+                  tmp.magic == kMagic &&
+                  (tmp.version == 1u || tmp.version == kVersion) &&
+                  tmp.nextSeq > 0;
+        const size_t stride = (tmp.version == 1u) ? DynamicCampaignSlot::legacyV1Size() : sizeof(DynamicCampaignSlot);
+        for (auto& slot : tmp.slots) {
+            ok = ok && std::fread(&slot, stride, 1, f) == 1;
+        }
+        ok = ok && std::fgetc(f) == EOF;
         std::fclose(f);
-        if (!ok || !tmp.validStore()) return false;
+        if (!ok) return false;
+        tmp.version = kVersion;
+        if (!tmp.validStore()) return false;
         *this = tmp;
         return true;
     }
@@ -313,6 +347,10 @@ struct DynamicCampaignStore {
             s->theater = *ts;
             theaterChanged = true;
         }
+        if (!s->oobInitialized) {
+            s->ensureOob();
+            theaterChanged = true;
+        }
 
         info.changed = metaChanged || theaterChanged;
         if (info.changed) s->lastUsedSeq = nextSeq++;
@@ -324,6 +362,7 @@ struct DynamicCampaignStore {
 static_assert(offsetof(DynamicCampaignStore, slots) == 12);
 static_assert(sizeof(StrategicClock) == 16);
 static_assert(sizeof(StrategicTheaterSummary) == 28);
-static_assert(sizeof(DynamicCampaignSlot) == 84);
+static_assert(offsetof(DynamicCampaignSlot, oobInitialized) == DynamicCampaignSlot::legacyV1Size());
+static_assert(sizeof(DynamicCampaignSlot) == 760);
 
 } // namespace m1::dynamic

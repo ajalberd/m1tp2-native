@@ -1,4 +1,5 @@
 #include "vehicle_damage.h"
+#include "campaign_worker.h"
 #include "crew.h"
 #include "deployment.h"
 #include "common.h"
@@ -435,6 +436,14 @@ void testWear(unsigned p,int zone) {
         s->wear.damage(zone,true);
         event(p,"test wear");
     }
+}
+void testKill(unsigned p) {
+    if (!campaign_worker::active() || !data(p)) return;
+    ending=p;
+    outcome=Fire::BurnOut;
+    using Apply=void(__cdecl*)(unsigned,unsigned,int,int,int,int,int,int);
+    reinterpret_cast<Apply>(0x408fc0)(mem<unsigned>(p),0,22,0,256,0,0,0);
+    ending=0;
 }
 void frame() {
     if (!enabled()) { flameCount=0; cabin=0; return; }

@@ -156,13 +156,29 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     a=store.sync(makeSnap(0x11111111u,0,0,0),nullptr,&tick);
     assert(tick.reset && a->lastBattles==0 && a->clock.lastTick==0);
 
-    // Save + reload roundtrip and corruption rejection.
+    // Save + reload roundtrip, v1->v2 migration, and corruption rejection.
     auto path=(work/DynamicCampaignStore::kFileName).string();
     assert(store.save(path.c_str()));
     DynamicCampaignStore loaded{};
     assert(loaded.load(path.c_str()));
+    assert(loaded.version==DynamicCampaignStore::kVersion);
     assert(loaded.find(0x11111111u) && loaded.find(0x22222222u));
     assert(loaded.find(0x22222222u)->lastWins==2 && loaded.find(0x22222222u)->clock.lastTick==2);
+    assert(loaded.find(0x11111111u)->oobInitialized==1);
+
+    // Build an exact v1 file (12-byte header + 8 * 84-byte slots = 684 bytes) and migrate it.
+    std::string v1;
+    uint32_t v1Hdr[3]={DynamicCampaignStore::kMagic,1u,loaded.nextSeq};
+    v1.append(reinterpret_cast<const char*>(v1Hdr),12);
+    for (const auto& s : loaded.slots)
+        v1.append(reinterpret_cast<const char*>(&s),DynamicCampaignSlot::legacyV1Size());
+    assert(v1.size()==684 && WriteTextFile(path+".v1",v1));
+    DynamicCampaignStore migrated{};
+    assert(migrated.load((path+".v1").c_str()) && migrated.version==DynamicCampaignStore::kVersion);
+    auto* migB=migrated.find(0x22222222u);
+    assert(migB && migB->lastWins==2 && migB->clock.lastTick==2 && migB->oobInitialized==0);
+    migrated.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
+    assert(tick.changed && migB->oobInitialized==1 && migB->formations[0].valid);
 
     auto raw=ReadTextFile(path);
     assert(raw.size()==sizeof(DynamicCampaignStore));
@@ -174,6 +190,9 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     assert(WriteTextFile(path+".bad",raw+"x") && !loaded.load((path+".bad").c_str()));
     DynamicCampaignStore badSlot=loaded;
     badSlot.slots[0].clock.lastTick=999;
+    assert(!badSlot.validStore());
+    badSlot=loaded;
+    badSlot.slots[0].formations[0].pools[0].count=250;
     assert(!badSlot.validStore());
 
     // LRU eviction: filling past 8 slots evicts the least-recently-used key.
@@ -197,7 +216,90 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     auto ready=rep.rested(0,16,carry);
     assert(!ready.pending() && carry==0);
 
-    std::printf("Dynamic campaign save, clock, isolation, LRU and corruption checks OK\n");
+    std::printf("Dynamic campaign save, clock, isolation, LRU, v1 migration and corruption checks OK\n");
+}
+
+static void checkFormations() {
+    using namespace m1::dynamic;
+
+    Formation oob[kMaxFormations]{};
+    seedOrderOfBattle(oob, 1, 1);
+    int blue = 0, red = 0;
+    for (const auto& f : oob) {
+        assert(f.valid && f.validFormation() && f.totalAlive() == f.totalMax() && f.totalMax() > 0);
+        if (f.side == uint8_t(Side::Blue)) ++blue;
+        else ++red;
+    }
+    assert(blue == 6 && red == 6);
+    assert(std::string(oob[0].name) == "1st Cav Armor Bn");
+    assert(std::string(oob[6].name) == "11th Gds Tank Rgt");
+
+    // Difficulty adjusts RED readiness/supply only.
+    Formation hard[kMaxFormations]{}, easy[kMaxFormations]{};
+    seedOrderOfBattle(hard, 1, 0);
+    seedOrderOfBattle(easy, 1, 2);
+    assert(hard[6].readiness > easy[6].readiness && hard[6].supply > easy[6].supply);
+    assert(hard[6].totalMax() == easy[6].totalMax());
+
+    // Exact native platoon planning without overflowing maxPlatoons or inventory.
+    int pids[16]{}, cnts[16]{};
+    Formation testBlue = makeFormation("Test", Side::Blue, 0, Posture::Defend, 1, FormationRole::Armor);
+    testBlue.setPool(0, 0, 7); // 7 M1A2 -> 4 (pid 1) + 2 (pid 79) + 1 (pid 104)
+    int np = planPlatoons(testBlue, 8, pids, cnts);
+    assert(np == 3 && pids[0] == 1 && cnts[0] == 4 && pids[1] == 79 && cnts[1] == 2 && pids[2] == 104 && cnts[2] == 1);
+    assert(planPlatoons(testBlue, 2, pids, cnts) == 2); // respects maxPlatoons cap
+
+    np = planPlatoons(oob[6], 8, pids, cnts); // 11th Gds: 9 T-90E, 6 T-80U, 6 BMP-3, 2 2S6
+    assert(np == 8 && pids[0] == 35 && cnts[0] == 3);
+    int totalPlanned = 0;
+    for (int i = 0; i < np; ++i) totalPlanned += cnts[i];
+    assert(totalPlanned <= oob[6].totalAlive());
+
+    // Apply exact losses, drop Attack -> Defend, then force withdrawal.
+    assert(pickEngagedFormation(oob, Side::Red, 0) == 6);
+    BattleLoss bl{};
+    bl.add(27, 6); // 6 T-90E destroyed
+    bl.add(28, 3); // 3 T-80U destroyed
+    bl.add(31, 2); // 2 BMP-3 destroyed (11/23 lost -> 12/23 = 52% left)
+    auto ls = applyLosses(oob[6], bl, false, 1);
+    assert(ls.removed == 11 && ls.lostAttck && !ls.withdrew);
+    assert(oob[6].pools[0].count == 3 && oob[6].pools[1].count == 3 && oob[6].posture == uint8_t(Posture::Defend));
+
+    // Heavy follow-up loss (including fallback class match on T-72B1 -> tank pool).
+    BattleLoss bl2{};
+    bl2.add(29, 6); // T-72B1 not in 11th Gds -> deducts from remaining tank pools
+    auto ls2 = applyLosses(oob[6], bl2, false, 2);
+    assert(ls2.removed == 6 && ls2.withdrew && oob[6].posture == uint8_t(Posture::Withdrawn));
+    // Withdrawn formation skipped in favor of theater reserve!
+    int nextRed = pickEngagedFormation(oob, Side::Red, 0);
+    assert(nextRed == 10 || nextRed == 11);
+
+    // Fuel disruption halves RED resupply rate during strategic ticks.
+    oob[6].supply = 40;
+    int s0 = oob[6].supply;
+    tickFormations(oob, 2, 0);
+    assert(oob[6].supply == s0 + 5);
+    oob[6].supply = 70;
+    oob[6].readiness = 60;
+    int beforeAlive = oob[6].totalAlive();
+    auto ts = tickFormations(oob, 0, 0);
+    assert(ts.reinforced >= 1 && oob[6].totalAlive() == beforeAlive + 1);
+    // Damaged RED formation (<55%) receives downgraded older hull types!
+    assert(oob[6].findPool(28) >= 0 || oob[6].findPool(29) >= 0);
+
+    // Merging two shattered same-side Withdrawn formations consolidates survivors.
+    Formation m[kMaxFormations]{};
+    seedOrderOfBattle(m, 1, 1);
+    m[7].pools[0].count = 2; m[7].pools[1].count = 1; m[7].pools[2].count = 0; m[7].pools[3].count = 0;
+    m[7].posture = uint8_t(Posture::Withdrawn); m[7].supply = 30;
+    m[9].pools[0].count = 1; m[9].pools[1].count = 2; m[9].pools[2].count = 0; m[9].pools[3].count = 0;
+    m[9].posture = uint8_t(Posture::Withdrawn); m[9].supply = 30;
+    int sumBefore = m[7].totalAlive() + m[9].totalAlive();
+    auto ms = tickFormations(m, 0, 0);
+    assert(ms.merged == 1 && m[7].mergedCount == 1 && m[9].posture == uint8_t(Posture::Depleted));
+    assert(m[7].totalAlive() == sumBefore);
+
+    std::printf("Persistent formations, OOB, downgrade, merge and platoon planning OK\n");
 }
 
 int main(int argc,char** argv) {
@@ -349,4 +451,5 @@ int main(int argc,char** argv) {
     std::printf("Campaign director checks passed including %d presets\n",tested);
     checkDeployment();
     checkDynamicCampaign(work);
+    checkFormations();
 }

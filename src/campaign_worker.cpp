@@ -28,7 +28,7 @@ std::vector<Step> script;
 size_t next;
 bool on;
 int battle, seconds=20;
-std::vector<std::string> deploys, casualties, wear;
+std::vector<std::string> deploys, casualties, wear, killRed;
 bool started, ending;
 unsigned startTick;
 volatile LONG progress;    // GetTickCount of the last answer or battle frame
@@ -168,6 +168,7 @@ void install() {
     deploys=list("M1TP2_CAMPAIGN_DEPLOY");
     casualties=list("M1TP2_CAMPAIGN_CASUALTY");
     wear=list("M1TP2_CAMPAIGN_WEAR");
+    killRed=list("M1TP2_CAMPAIGN_KILL_RED");
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;
@@ -207,6 +208,25 @@ void frame() {
     if (now-startTick<unsigned(seconds)*100) return;
     ending=true;
     auto hurt=pick(casualties), worn=pick(wear);
+    int redToKill=std::atoi(pick(killRed).c_str());
+    if (redToKill>0) {
+        int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512), killed=0;
+        for (int i=0;i<n && killed<redToKill;i++) {
+            auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+            if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1) continue;
+            auto td=mem<uint32_t>(p+0x288);
+            if (td<0x10000 || td>=0x80000000 || (mem<uint32_t>(td+0x30)&0xc000)!=0x4000) continue;
+            if (!mem<uint8_t>(td+0x30)) continue;
+            uint32_t id=mem<unsigned>(p);
+            uint32_t beforeFlags=mem<uint32_t>(td+0x30);
+            damage::testKill(p);
+            if (!mem<uint8_t>(td+0x30)) {
+                ++killed;
+                LogPrintf("[AUTOPILOT] Destroyed RED unit=%d id=%u flags 0x%08X -> 0x%08X\n",
+                          mem<int>(p+0x74),id,beforeFlags,mem<uint32_t>(td+0x30));
+            }
+        }
+    }
     blueSlots([&](uint32_t p,uint32_t td,int slot) {
         if (hit(hurt,slot)) {
             mem<int>(td+crew::seat(crew::Gunner))=-1;

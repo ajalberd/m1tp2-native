@@ -156,16 +156,22 @@ Implemented in `src/dynamic_campaign_state.h` (pure headless structs/logic, no e
   - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium campaign, two short-handed 1-2-4 battles): created `m1tp2_dynamic_campaign.bin` in the game root (684 bytes, none in `Game\`), synced Day 1 00:00 tick 0 on entry, saved Day 1 03:00 tick 0 after battle 1, fired **Strategic tick 1** at hour 6 and saved Day 1 11:00 tick 1 after battle 2. Phase 0 deployment, casualty recording (tank 4 gunner replaced), crew 3 record preservation, and tank 1/3 hull swap all passed unchanged.
   - **Phase 0 review fixes applied alongside Phase 1:** `vehicle_damage.cpp::linkPlatoon()` now advances repairs using `Repairs::rested(s, before.elapsedHours, carry)` *before* calling `assignHulls()`, so time elapsed before a battle won't trigger a swap for a freshly repaired tank or drop carried `rest[]` hours; `crew.cpp` tab labels changed from `Tank %d` to `Crew %d` to match `deployment.cpp`; fixed a stale comment in `deployment.cpp::install()`.
 
-### 5.2 Persistent formations — 📐 *(highest priority)*
+### 5.2 Persistent formations — ✅ (Phase 2, 2026-12-19)
 
-Each side has an order of battle of named formations (regiments, battalions), each with vehicle inventory by type, crew quality, readiness, supply and posture.
+Implemented in `src/formations.h` (pure headless header) and integrated into `src/dynamic_campaign_state.h` (save v2 with seamless v1→v2 migration), `src/dynamic_campaign.cpp`, and `src/deployment.cpp`.
 
-- Battles draw their forces from a real formation. Vehicles destroyed are removed from its inventory.
-- Damaged formations withdraw, receive older replacements, merge or lose offensive capability.
-- Survivors of a retreat show up again later.
-- Friendly formations work the same way and supply attachments.
-
-Open: map formation inventory onto native platoon table IDs (108 entries, `0x4847E0`) without overflowing per-battle platoon limits.
+- **Order of battle:** 12 named formations (6 BLUE + 6 RED) persisted per campaign in `m1tp2_dynamic_campaign.bin` v2 (6,092 bytes: 12-byte header + eight 760-byte slots). Each formation tracks up to 4 exact native unit-type pools (`count / maxCount`), front assignment (`0..3` or reserve), posture (`Reserve`, `Attack`, `Defend`, `Withdrawn`, `Depleted`), quality, readiness, supply, battles, victories, and cumulative losses.
+  - **Poland BLUE:** `1st Cav Armor Bn`, `2nd Mech Inf Bn`, `3rd Armd Cav Sqn`, `PzBtl 104 (DE)`, `1st Rgt (UK)`, `IV Corps Reserve`.
+  - **Poland RED:** `11th Gds Tank Rgt`, `24th Motor Rifle`, `42nd Tank Rgt`, `7th Recon Bn`, `19th Shock Tank`, `33rd Res Mot Rifle`.
+  - Difficulty sets initial RED readiness/supply only (never armor or weapons). Other theaters receive a generic 6v6 fallback OOB.
+- **Native platoon mapping (resolved):** `planPlatoons()` maps remaining inventories onto exact native platoon table IDs (`0x4847E0`, verified directly against `M1TP2_bin.exe`) without exceeding `maxPlatoons` or drawing more vehicles than owned (e.g., `7 × M1A2` → `pid 1 (4x) + pid 79 (2x) + pid 104 (1x)`; `T-90E → pid 35 (3x)`, `T-80U → pid 37 (3x)`, `T-72B1 → pid 39 (4x)`, `BMP-3 → pid 43 (3x)`, `BMP-2 → pid 45 (3x)`, `BRDM-2 → pid 60 (4x)`, `2S6 → pid 55 (2x)`).
+- **Live loss accounting:** `dynamic::captureBattleLosses()` runs inside `Impl_DeploySlotResults()` at `0x40EFCD` before world teardown, counting destroyed vehicles (`td+0x30` low byte `== 0`) by side (`0x8000` / `0x4000`) and unit type (`obj+0x74`). `onPostBattle()` deducts them from the engaged formation (exact unit type first, then same-class tank/IFV fallback for unlisted stock units), updates readiness/supply, drops `Attack → Defend` below 55%, withdraws below 35% (or readiness `< 25`), and marks `Depleted` at 0.
+- **Strategic tick updates:** every 6-hour tick runs `tickFormations()` — recovering supply (halved for RED during `fuelDegradedTurns`) and readiness, reinforcing resting/withdrawn formations (issuing downgraded Soviet hulls `T-90E→T-80U→T-72B1→T-72M1`, `BMP-3→BMP-2→BMP-1`, `2S6→ZSU-23-4` when damaged RED units sit below 55%), returning recovered `Withdrawn` formations to `Defend`, and merging shattered same-side `Withdrawn` units (`<= 25%` strength).
+- **UI:** F12 → Crew now includes a collapsible **Order of Battle** table for both sides, marking the last-engaged formations with `*` and showing per-unit pools on hover.
+- **Verification:**
+  - **Unit tests** (`tests/campaign_test.cpp`): v1→v2 binary migration, Poland 6v6 OOB seeding, difficulty readiness/supply scaling, exact `planPlatoons()` sizing and cap enforcement, exact + fallback loss deduction, `Attack→Defend→Withdrawn→Depleted` transitions, reserve fallback selection, fuel-disrupted resupply, downgraded Soviet replacements, and shattered-formation merging. All campaign and foliage GPU tests pass.
+  - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium copy, crews `124,124`, `--kill-red 5,2` via test-only `damage::testKill` calling real `0x408FC0`): confirmed native death preserves side bits (`0x00005001/5003 → 0x00005000`), captured `red=5` and `red=2` at debrief, deducted all 7 losses from `42nd Tank Rgt` (`25/25 → 20/25 → 18/25`, T-80U pool `9→2`, `rdy=56 sup=82` after tick 2), saved `m1tp2_dynamic_campaign.bin` v2 (6,092 bytes) in the game root (none in `Game\`), and left Phase 0 short-handed deployment, hull swap, and crew 3 preservation intact.
+- **Tracking:** work now lives on branch `dynamic-campaign` off `experimental` (`v2.0.0-rc.1`). `build.ps1` generates `build/build_info.h` so `m1tp2_native.exe` (`v2.0.0-rc.2-dev (<sha>)`) and the DLL startup log (`[BUILD] m1tp2-native <branch>@<sha>`) identify every build.
 
 ### 5.3 Territory and strategic map — 📐
 
@@ -211,7 +217,7 @@ The strategic engine compiles into a standalone test runner. Offscreen battles r
 |---|---|---|
 | 0 | Prove short-handed deployment keeps crew and repair records correct (§4) | ✅ fixtures and campaign playtest |
 | 1 | Strategic save and campaign clock | ✅ unit tests and campaign playtest |
-| 2 | Persistent formations, both sides | 📐 |
+| 2 | Persistent formations, both sides | ✅ unit tests and campaign playtest |
 | 3 | Poland sector map and territory | 📐 |
 | 4 | Mission board driven by formations, with consequences | 📐 |
 | 5 | Readiness screen, rest vs. push, logistics | 📐 |
@@ -256,3 +262,5 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-19 | Superseded: deployment picks crews, not tanks. Crew 1 always deploys, but tanks are reassigned so the player's crew gets the best ready tank, and a damaged tank stays behind with another crew. |
 | 2026-12-19 | Phase 0 verified in a real two-battle campaign with the new autopilot. Debrief hook moved to `0x40EFCD` (stock slot loop never runs in single player). Mod save files now always use the game folder's full path. |
 | 2026-12-19 | Phase 1 built and verified (`src/dynamic_campaign_state.h`, `src/dynamic_campaign.cpp`): `m1tp2_dynamic_campaign.bin` keyed by `repairKey` with 8 LRU slots, 6-hour strategic clock tracking `nativeHours` and reserved `restHours`, theater summary snapshot, and F12 clock readout. Stays passive until Phases 2–4 plug in formations and the `Dynamic` launcher mode. |
+| 2026-12-19 | Created `dynamic-campaign` branch off `experimental` (`v2.0.0-rc.1`), committed baseline, and added git branch/SHA build stamping (`build/build_info.h`, `v2.0.0-rc.2-dev`). |
+| 2026-12-19 | Phase 2 built and verified (`src/formations.h`, `m1tp2_dynamic_campaign.bin` v2 with v1 migration): 6v6 Poland order of battle, live debrief loss capture (`0x40EFCD`), tick resupply/reinforce/downgrade/return/merge, exact native platoon mapping (`0x4847E0`), and F12 Order of Battle tables. |

@@ -1,4 +1,5 @@
 #include "deployment.h"
+#include "dynamic_campaign.h"
 #include "crew.h"
 #include "vehicle_damage.h"
 #include "patch.h"
@@ -118,6 +119,7 @@ void fill(SlotResult* out) {
 }
 extern "C" void __cdecl Impl_DeploySlotResults() {
     fill(reinterpret_cast<SlotResult*>(kSlotResults));
+    dynamic::captureBattleLosses();
     if (spawned && active!=15) LogPrintf("[DEPLOY] Debrief recorded %d deployed tank(s)\n",count(active));
 }
 __attribute__((naked)) void Thunk_DeploySlotResults() {

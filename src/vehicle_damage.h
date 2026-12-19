@@ -23,6 +23,8 @@ void frame();
 void testFire(unsigned vehicle,Fire kind);
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);
+// Campaign autopilot only: trigger native vehicle destruction via 0x408FC0.
+void testKill(unsigned vehicle);
 void finish(bool won,bool kia);
 bool enabled();
 float fireIntensity(const void* vehicle);

@@ -13,6 +13,8 @@ void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary
 int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia);
 // Clear transient runtime state when exiting the campaign loop (disk save persists).
 void onCampaignLeave();
+// Snapshot destroyed vehicles by unit type from g_ObjectSlots at debrief (before world teardown).
+void captureBattleLosses();
 // Copy the active campaign's strategic slot, lazily loading/syncing if needed.
 bool current(DynamicCampaignSlot& out);
 // Compact ImGui status line for the active campaign.
