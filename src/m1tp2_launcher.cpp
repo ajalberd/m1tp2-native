@@ -14,6 +14,7 @@
 #include <SDL3/SDL_opengl.h>
 
 #include <imgui.h>
+#include "build_info.h"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
 
@@ -39,7 +40,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.0-rc.1";
+constexpr const char* kLauncherVersion = "2.0.0-rc.2-dev";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -610,7 +611,7 @@ static bool WinHttpFetch(const std::string& url,
         return false;
     }
 
-    std::wstring ua = L"m1tp2-native/" + Utf8ToWide(kLauncherVersion);
+    std::wstring ua = L"m1tp2-native/" + Utf8ToWide(kLauncherVersion) + L"+" + Utf8ToWide(M1TP2_BUILD_GIT_SHA);
     HINTERNET hSess = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) {
@@ -1143,7 +1144,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
             ImGui::TextColored(ImVec4(0.90f, 0.94f, 0.98f, 1.0f), "NATIVE LAUNCHER");
             ImGui::SetWindowFontScale(1.0f);
             ImGui::SameLine(0.0f, S(10.0f));
-            ImGui::TextColored(ImVec4(0.55f, 0.66f, 0.78f, 1.0f), "v%s", kLauncherVersion);
+            ImGui::TextColored(ImVec4(0.55f, 0.66f, 0.78f, 1.0f), "v%s (%s)", kLauncherVersion, M1TP2_BUILD_GIT_SHA);
 
             // Non-intrusive GitHub Release Auto-Update Banner (top-right of header)
             {

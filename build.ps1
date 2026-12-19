@@ -94,9 +94,36 @@ if (!(Test-Path $atlasHeader) -or [IO.File]::ReadAllText($atlasHeader) -cne $enc
 $oilAtlas = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'assets\oilfield\oilfield.png'))
 $oilHeader = Join-Path $build 'oilfield_png.inc'
 $oilEncoded = '"' + '\x' + [BitConverter]::ToString($oilAtlas).Replace('-', '\x') + '"'
-if (!(Test-Path $oilHeader) -or [IO.File]::ReadAllText($oilHeader) -cne $oilEncoded) {
+if (!(Test-Path $oilHeader) -or [IO.File]::ReadAllText($oilHeader) -cne $encoded) {
     [IO.File]::WriteAllText($oilHeader, $oilEncoded)
 }
+
+# Stamp git branch, short SHA, and dirty flag into build_info.h for launcher & DLL logs.
+$gitSha = "unknown"
+$gitBranch = "unknown"
+$gitDirty = 0
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $shaOut = (& git -C $repoRoot rev-parse --short HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $shaOut) { $gitSha = "$shaOut".Trim() }
+    $brOut = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $brOut) { $gitBranch = "$brOut".Trim() }
+    $stOut = (& git -C $repoRoot status --porcelain 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $stOut) { $gitDirty = 1 }
+}
+$dirtySuffix = if ($gitDirty -eq 1) { "-dirty" } else { "" }
+$buildTag = "$gitBranch@$gitSha$dirtySuffix"
+$buildInfoHeader = Join-Path $build 'build_info.h'
+$buildInfoText = @"
+#pragma once
+#define M1TP2_BUILD_GIT_SHA "$gitSha$dirtySuffix"
+#define M1TP2_BUILD_BRANCH  "$gitBranch"
+#define M1TP2_BUILD_DIRTY   $gitDirty
+#define M1TP2_BUILD_TAG     "$buildTag"
+"@
+if (!(Test-Path $buildInfoHeader) -or [IO.File]::ReadAllText($buildInfoHeader) -cne $buildInfoText) {
+    [IO.File]::WriteAllText($buildInfoHeader, $buildInfoText)
+}
+Write-Host "Build stamp: $buildTag"
 
 # Precompile Dear ImGui object files once (reused by both m1tp2_recomp.dll and m1tp2_native.exe)
 $imguiObjs = @()
@@ -154,7 +181,7 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to build ddraw.dll" }
 
 Write-Host "Building m1tp2_native.exe GUI Launcher (SDL3 + OpenGL 3.3 + Dear ImGui)..."
 & $ZigExe c++ -target x86-windows-gnu -O2 -std=c++20 "-Wl,--subsystem,windows" `
-    -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" -I"$stbDir" `
+    -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" -I"$stbDir" -I"$build" `
     "$src\m1tp2_launcher.cpp" `
     $imguiObjs `
     "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -luser32 -lkernel32 -lshell32 -lwinhttp -lbcrypt `

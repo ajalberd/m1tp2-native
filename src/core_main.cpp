@@ -22,6 +22,7 @@
 #include "hit_feedback.h"
 #include "realistic_sight.h"
 #include "net_lan.h"
+#include "build_info.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdarg>
@@ -413,6 +414,7 @@ void SaveConfig() {
 
 extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::LogInit();
+    m1::LogPrintf("[BUILD] m1tp2-native %s\n", M1TP2_BUILD_TAG);
     m1::LoadConfig();
     AddVectoredExceptionHandler(1, m1::CrashHandler);
     m1::HeapGuardInit();
