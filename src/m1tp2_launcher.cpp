@@ -89,6 +89,8 @@ struct LauncherCfg {
     bool  enhancedCampaignMissions = true;
     bool  interactiveOpsBoard   = true;
     int   campaignMode          = 1;    // 0=Original, 1=Enhanced, 2=Dynamic
+    int   campaignStyle = 0;
+    int   campaignZoom = 100;
     bool  treelineSpotting      = false; // 3D treelines & groves block spotting / AI fire control
     bool  showMapLakes          = true;
     bool  expandedTowns         = true;
@@ -242,6 +244,8 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
             if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
             if (_stricmp(k, "CampaignMode") == 0)          c.campaignMode          = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "CampaignStyle") == 0) c.campaignStyle = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "CampaignZoom") == 0)  c.campaignZoom = std::clamp(std::atoi(v), 80, 150);
             if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
             if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);
             if (_stricmp(k, "ExpandedTowns") == 0)         c.expandedTowns         = (std::atoi(v) != 0);
@@ -339,6 +343,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
     std::fprintf(f, "CampaignMode = %d\n", c.campaignMode);
+    std::fprintf(f, "CampaignStyle = %d\nCampaignZoom = %d\n", c.campaignStyle, c.campaignZoom);
     std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");

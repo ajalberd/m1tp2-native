@@ -173,7 +173,7 @@ void install() {
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;
     g_cfg.windowWidth=1280; g_cfg.windowHeight=720; g_cfg.msaaSamples=0;
-    g_cfg.interactiveOpsBoard=false;
+    g_cfg.interactiveOpsBoard=GetEnvironmentVariableA("M1TP2_CAPTURE_BOARD",text,sizeof text) && text[0]=='1';
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_DYNAMIC",text,sizeof text) && text[0]=='1') {
         g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
         g_cfg.enhancedCampaignMissions=true;

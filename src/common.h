@@ -407,6 +407,8 @@ struct Config {
     bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
     bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
     int  campaignMode          = CAMPAIGN_ENHANCED; // 0=Original, 1=Enhanced, 2=Dynamic
+    int  campaignStyle = 0; // Night ops, Atlas, Terminal
+    int  campaignZoom = 100;
     bool treelineSpotting      = false; // 0 = 3D treelines block spotting & AI fire control (default), 1 = native 2D gaps
     bool showMapLakes          = true;  // Draw terrain==7 lake/pond water tiles on the 2D tactical map (fixes 1998 omission)
     bool expandedTowns         = true;  // Procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density

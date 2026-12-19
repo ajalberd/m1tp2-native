@@ -2,6 +2,7 @@ param(
     [string]$GameDir = "",
     [string]$ZigExe  = "",
     [switch]$TestCampaign,
+    [switch]$TestCampaignUI,
     [switch]$TestFoliage
 )
 
@@ -154,7 +155,7 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\audio_mixer.cpp" "$src\spatial_audio.cpp" `
     "$src\joystick_sdl.cpp" `
     "$src\gl_loader.cpp" `
-    "$src\overlay_ui.cpp" `
+    "$src\overlay_ui.cpp" "$src\campaign_ui.cpp" `
     "$src\video_sdl.cpp" `
     "$src\forest_cover.cpp" `
     "$src\vehicle_driving.cpp" `
@@ -201,6 +202,18 @@ if ($TestCampaign) {
     } finally {
         Pop-Location
     }
+}
+
+if ($TestCampaignUI) {
+    Write-Host "Testing campaign UI in a hidden OpenGL context..."
+    & $ZigExe c++ -target x86-windows-gnu -O2 -UNDEBUG -std=c++20 `
+        -I"$src" -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" `
+        "$repoRoot\tests\campaign_ui_test.cpp" "$src\campaign_ui.cpp" $imguiObjs `
+        "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -o "$build\campaign_ui_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw "Campaign UI test compilation failed" }
+    $world = if ($GameDir) { Join-Path $GameDir "World" } else { "World" }
+    & "$build\campaign_ui_test.exe" $world
+    if ($LASTEXITCODE -ne 0) { throw "Campaign UI tests failed, skipping staging" }
 }
 
 if ($TestFoliage) {

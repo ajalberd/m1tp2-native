@@ -7,6 +7,7 @@
 #include "crew.h"
 #include "deployment.h"
 #include "dynamic_campaign.h"
+#include "campaign_ui.h"
 #include "campaign_worker.h"
 #include "campaign_director.h"
 #include "gunnery.h"
@@ -397,251 +398,53 @@ static void DrawSelectServiceGuide(int winW, int winH) {
     ImGui::PopStyleColor(2);
 }
 
-static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState& board) {
-    // Fullscreen tactical dimmer backdrop
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(static_cast<float>(winW), static_cast<float>(winH)), ImGuiCond_Always);
-    ImGuiWindowFlags dimFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.025f, 0.020f, 0.78f));
-    ImGui::Begin("##MissionSelectDim", nullptr, dimFlags);
-    ImGui::End();
-    ImGui::PopStyleColor();
+// Use the same director offer for the highlighted operation on entry, after
+// rest, and on explicit clicks. Defense boards can have only three offers.
+static void SyncCommandSelection(int offerCount) {
+    dynamic::DynamicCampaignSlot slot{};
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !dynamic::current(slot) || !slot.worldInitialized) return;
+    int index = campaign_ui::selectedMission(slot);
+    if (index >= 0 && offerCount > 0) CampaignDirectorSelectOffer(index % offerCount);
+}
 
-    float modalW = std::clamp(static_cast<float>(winW) - 80.0f, 600.0f, 1080.0f);
-    ImGui::SetNextWindowPos(ImVec2(winW * 0.5f, winH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 320.0f), ImVec2(modalW, static_cast<float>(winH) - 40.0f));
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_AlwaysAutoResize;
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.045f, 0.072f, 0.060f, 0.97f));
-    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.36f, 0.86f, 0.52f, 0.98f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 14.0f));
-
-    if (ImGui::Begin("##SelectCampaignOperation", nullptr, flags)) {
-        const bool isDynamic = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC);
-        ImGui::TextColored(ImVec4(0.50f, 1.0f, 0.66f, 1.0f),
-                           isDynamic ? "DYNAMIC CAMPAIGN COMMAND  -  SELECT OPERATION"
-                                     : "TACTICAL OPERATIONS COMMAND  -  SELECT CAMPAIGN MISSION");
-        ImGui::SameLine();
-        ImGui::TextDisabled("  [%s  |  %s%s%s]", board.world, board.isDefense ? "DEFENSE" : "OFFENSE",
-                            board.isDefense ? "  |  " : "", board.postureReason);
-        ImGui::Separator();
-
-        // Theater Operations Status Strip
-        const auto& th = board.theater;
-        if (th.iadsStatus == 2 && th.iadsTurns > 0) {
-            ImGui::TextColored(ImVec4(0.32f, 0.98f, 0.52f, 1.0f), "IADS: SUPPRESSED (%dt) -> FULL AIR SUPPORT UNLOCKED", th.iadsTurns);
-        } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
-            ImGui::TextColored(ImVec4(1.00f, 0.82f, 0.28f, 1.0f), "IADS: DEGRADED (%dt) -> ATTACK HELOS ONLY (Fixed-Wing Locked)", th.iadsTurns);
-        } else {
-            ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE -> Hard Mission Air Support DENIED (Run SEAD to unlock)");
+static void DrawMissionSelectModal(const DirectorBoardState& board) {
+    dynamic::DynamicCampaignSlot slot{};
+    bool dynamicMode = g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.worldInitialized;
+    const auto& offer = board.offers[board.selectedIdx];
+    RequisitionUnit catalog[20]{};
+    int count =
+        CampaignDirectorGetRequisitionCatalog(board.serviceBranch, board.world, offer.opKind == 5, catalog, 20);
+    auto dir = damage::gameFile("World\\") + board.world + "\\";
+    campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count, deploy::requested()};
+    damage::Repairs rep{};
+    if (dynamicMode && damage::campaignRepairs(rep)) {
+        int worn[4];
+        for (int c = 0; c < 4; ++c)
+            worn[c] = damage::hullDamage(rep.tank[c]);
+        deploy::assignHulls(worn, input.crews, input.hull);
+        for (int c = 0; c < 4; ++c) {
+            int h = input.hull[c];
+            const auto& w = rep.tank[h];
+            input.repairHours[c] =
+                std::max(0, 12 * std::max({int(w.heat[0]), int(w.heat[1]), int(w.heat[2])}) - rep.rest[h]);
         }
-
-        if (th.artyDisruptedTurns > 0 || th.fuelDegradedTurns > 0 || th.airbaseControlTurns > 0 || th.reconIntelTurns > 0) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("  |  ");
-            ImGui::SameLine();
-            char buffs[180]{};
-            int pos = 0;
-            auto appendTag = [&](const char* fmt, int val) {
-                if (pos > 0 && pos < (int)sizeof(buffs) - 4) pos += std::snprintf(buffs + pos, sizeof(buffs) - pos, "  *  ");
-                pos += std::snprintf(buffs + pos, sizeof(buffs) - pos, fmt, val);
-            };
-            if (th.artyDisruptedTurns > 0)  appendTag("OPFOR Arty Off (%dt)", th.artyDisruptedTurns);
-            if (th.fuelDegradedTurns > 0)   appendTag("OPFOR Armor -1 (%dt)", th.fuelDegradedTurns);
-            if (th.airbaseControlTurns > 0) appendTag("Airbase Held (%dt, +1t)", th.airbaseControlTurns);
-            if (th.reconIntelTurns > 0)     appendTag("Recon UAV Ready (%dt)", th.reconIntelTurns);
-            ImGui::TextColored(ImVec4(0.48f, 0.90f, 1.0f, 1.0f), "%s", buffs);
-        }
-
-        if (th.lastAfterAction[0]) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.86f, 0.88f, 0.74f, 0.95f));
-            ImGui::TextWrapped("%s", th.lastAfterAction);
-            ImGui::PopStyleColor();
-        }
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-
-        int dynOffer = -1;
-        bool dynLaunch = false;
-        if (isDynamic && dynamic::drawCommandModal(board.offerCount, dynOffer, dynLaunch)) {
-            if (dynOffer >= 0 && dynOffer < board.offerCount) CampaignDirectorSelectOffer(dynOffer);
-            if (dynLaunch) g_missionModalState = 2;
-        } else {
-        static const char* kDiffTag[3] = { "EASY / ROUTINE", "MEDIUM / SHAPING", "HARD / BREAKTHROUGH" };
-        const ImVec4 kDiffCol[3] = {
-            ImVec4(0.34f, 0.94f, 0.52f, 1.0f),
-            ImVec4(1.00f, 0.82f, 0.28f, 1.0f),
-            ImVec4(1.00f, 0.42f, 0.36f, 1.0f),
-        };
-
-        int cols = (board.offerCount == 3) ? 3 : 2;
-        if (ImGui::BeginTable("##OpGrid", cols, ImGuiTableFlags_SizingStretchSame)) {
-            for (int i = 0; i < board.offerCount; ++i) {
-                ImGui::TableNextColumn();
-                const auto& o = board.offers[i];
-                bool selected = (i == board.selectedIdx);
-                int dIdx = std::clamp(o.difficulty, 0, 2);
-
-                ImGui::PushID(i);
-                ImVec4 bgCol  = selected ? ImVec4(0.10f, 0.23f, 0.15f, 0.98f) : ImVec4(0.065f, 0.100f, 0.088f, 0.92f);
-                ImVec4 brdCol = selected ? ImVec4(0.38f, 0.98f, 0.56f, 1.00f) : ImVec4(0.22f, 0.42f, 0.30f, 0.75f);
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, bgCol);
-                ImGui::PushStyleColor(ImGuiCol_Border,  brdCol);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 9.0f));
-
-                ImGui::BeginChild("##ModalOpCard", ImVec2(0.0f, 186.0f),
-                                  ImGuiChildFlags_Borders,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
-                ImGui::TextColored(kDiffCol[dIdx], "[%s]", kDiffTag[dIdx]);
-                if (selected) {
-                    ImGui::SameLine();
-                    ImGui::TextColored(ImVec4(0.40f, 1.0f, 0.58f, 1.0f), "  [SELECTED]");
-                }
-                ImGui::TextColored(ImVec4(0.98f, 1.0f, 0.98f, 1.0f), "%s", o.title);
-                ImGui::TextDisabled("Target: %s  (Grid %d %d)", o.landmark, o.objGridX, o.objGridZ);
-                ImGui::Separator();
-
-                ImVec4 supCol = (o.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.00f, 0.42f, 0.36f, 1.0f)
-                              : (o.airPolicy == AIR_POLICY_HELI_ONLY) ? ImVec4(1.00f, 0.82f, 0.30f, 1.0f)
-                              : (o.airPolicy == AIR_POLICY_FULL) ? ImVec4(0.34f, 0.96f, 0.54f, 1.0f)
-                              : ImVec4(0.58f, 0.86f, 0.98f, 1.0f);
-                ImGui::TextColored(supCol, "Support: %s", o.supportNote);
-                ImGui::TextWrapped("HVTs: %s", o.hvts);
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.74f, 0.94f, 0.78f, 1.0f));
-                ImGui::TextWrapped("Payoff: %s", o.rewardNote);
-                ImGui::PopStyleColor();
-
-                bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-                if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    CampaignDirectorSelectOffer(i);
-                }
-                if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    CampaignDirectorSelectOffer(i);
-                    g_missionModalState = 2;
-                }
-                ImGui::EndChild();
-                ImGui::PopStyleVar(2);
-                ImGui::PopStyleColor(2);
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-        } // end non-dynamic Enhanced board
-
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-
-        // Weighted Task Force Requisition Panel (replaces stock's random Blue platoon rolls)
-        if (board.offerCount > 0) {
-            const int selIdx = std::clamp(board.selectedIdx, 0, board.offerCount - 1);
-            const DirectorOpOffer& curOffer = board.offers[selIdx];
-            const bool isCoal = (curOffer.opKind == 5);
-            const int remPts = std::max(0, board.reqBudget - board.reqSpent);
-
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.08f, 0.07f, 0.92f));
-            ImGui::PushStyleColor(ImGuiCol_Border,  ImVec4(0.28f, 0.42f, 0.32f, 0.85f));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
-            if (ImGui::BeginChild("##M1ReqPanel", ImVec2(0.0f, board.useStockAllies ? 58.0f : 112.0f), true)) {
-                ImGui::TextColored(ImVec4(0.68f, 0.94f, 0.72f, 1.0f), "ATTACHED TASK FORCE");
-                ImGui::SameLine();
-                if (board.useStockAllies) {
-                    ImGui::TextColored(ImVec4(0.75f, 0.78f, 0.75f, 1.0f), "(Stock Random Blue Rolls)");
-                } else {
-                    ImVec4 bCol = (remPts == 0) ? ImVec4(0.45f, 0.95f, 0.55f, 1.0f) : ImVec4(0.95f, 0.84f, 0.40f, 1.0f);
-                    ImGui::TextColored(bCol, "[%d / %d pts | %d/3 plts]", board.reqSpent, board.reqBudget, board.reqCount);
-                }
-
-                static const char* kPresets[4] = {"Balanced", "Heavy Armor", "Anti-Air / AT", "Stock Random"};
-                for (int p = 0; p < 4; ++p) {
-                    ImGui::SameLine();
-                    bool activeP = (board.reqPresetIdx == p);
-                    if (activeP) {
-                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.48f, 0.28f, 0.98f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.60f, 0.36f, 1.00f));
-                    }
-                    if (ImGui::SmallButton(kPresets[p])) {
-                        CampaignDirectorApplyRequisitionPreset(p);
-                    }
-                    if (activeP) ImGui::PopStyleColor(2);
-                }
-
-                if (!board.useStockAllies) {
-                    RequisitionUnit cat[20]{};
-                    int catN = CampaignDirectorGetRequisitionCatalog(board.serviceBranch, board.world, isCoal, cat, 20);
-                    float availW = ImGui::GetContentRegionAvail().x;
-                    float rowX = 0.0f;
-                    for (int ci = 0; ci < catN; ++ci) {
-                        const auto& u = cat[ci];
-                        int have = 0;
-                        for (int ri = 0; ri < board.reqCount && ri < 3; ++ri) {
-                            if (board.reqPids[ri] == u.pid) ++have;
-                        }
-                        bool canAdd = (board.reqCount < 3 && board.reqSpent + u.cost <= board.reqBudget);
-                        char btnLbl[80];
-                        if (have > 0) {
-                            std::snprintf(btnLbl, sizeof btnLbl, "%s [%dpt] x%d##req%d", u.label, u.cost, have, u.pid);
-                        } else {
-                            std::snprintf(btnLbl, sizeof btnLbl, "%s [%dpt]##req%d", u.label, u.cost, u.pid);
-                        }
-                        float btnW = ImGui::CalcTextSize(btnLbl, nullptr, true).x + 14.0f;
-                        if (ci > 0 && rowX + btnW < availW) {
-                            ImGui::SameLine();
-                        } else {
-                            rowX = 0.0f;
-                        }
-                        rowX += btnW + 6.0f;
-
-                        if (have > 0) {
-                            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.16f, 0.42f, 0.26f, 0.95f));
-                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.56f, 0.34f, 1.00f));
-                        } else if (!canAdd) {
-                            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.10f, 0.11f, 0.11f, 0.55f));
-                            ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(0.45f, 0.47f, 0.45f, 0.85f));
-                        }
-                        if (ImGui::SmallButton(btnLbl) && canAdd) {
-                            CampaignDirectorAdjustRequisitionUnit(u.pid, +1);
-                        }
-                        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && have > 0) {
-                            CampaignDirectorAdjustRequisitionUnit(u.pid, -1);
-                        }
-                        if (have > 0 || !canAdd) ImGui::PopStyleColor(2);
-                    }
-                    ImGui::TextDisabled("Left-click unit to add (+), right-click to remove (-). Your M1A2/M1A1 platoon is always free.");
-                } else {
-                    ImGui::TextDisabled("Stock M1TP2 will randomly roll 0-2 attached Blue platoons from your service branch.");
-                }
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleVar();
-            ImGui::PopStyleColor(2);
-        }
-
-        ImGui::Spacing();
-
-        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.44f, 0.24f, 0.98f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.58f, 0.32f, 1.00f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.24f, 0.68f, 0.38f, 1.00f));
-        if (ImGui::Button("  ACCEPT OPERATION  ->  VIEW OPS ORDERS  [Enter]  ", ImVec2(0.0f, 34.0f))) {
-            g_missionModalState = 2;
-        }
-        ImGui::PopStyleColor(3);
-        ImGui::SameLine();
-        if (ImGui::Button("  Cancel / Back  [Esc]  ", ImVec2(0.0f, 34.0f))) {
-            g_missionModalState = 3;
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("   (Click a card to select, or double-click to launch)");
     }
-    ImGui::End();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
+    int style = g_cfg.campaignStyle, zoom = g_cfg.campaignZoom;
+    auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
+    if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
+    if (action.mission >= 0) {
+        if (dynamicMode) dynamic::selectMission(action.mission);
+        CampaignDirectorSelectOffer(action.mission % board.offerCount);
+    }
+    if (action.preset >= 0) CampaignDirectorApplyRequisitionPreset(action.preset);
+    if (action.delta) CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
+    if (action.crews) deploy::request(action.crews);
+    if (action.rest) {
+        dynamic::restAndRefit(action.rest);
+        SyncCommandSelection(board.offerCount);
+    }
+    if (action.accept) g_missionModalState = 2;
+    if (action.cancel) g_missionModalState = 3;
 }
 
 static void DrawHvtStatusPill(int winW, const DirectorHvtStatus& hvt) {
@@ -1443,6 +1246,7 @@ void OverlayInit(SDL_Window* window, SDL_GLContext glCtx) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // Keep clean, don't litter imgui.ini in game root
     ApplyMilitaryTheme();
+    campaign_ui::init();
 
     ImGui_ImplSDL3_InitForOpenGL(window, glCtx);
     ImGui_ImplOpenGL3_Init("#version 330 core");
@@ -1456,6 +1260,7 @@ void OverlayShutdown() {
         glDeleteTextures(1, &g_keysTex);
         g_keysTex = 0;
     }
+    campaign_ui::shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
@@ -1622,7 +1427,7 @@ void OverlayRender(int winW, int winH) {
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, winW, winH);
 
-    ImGui::GetIO().MouseDrawCursor = g_open || showMissionModal;
+    ImGui::GetIO().MouseDrawCursor = g_open || (showMissionModal && !campaign_worker::active());
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
@@ -1634,7 +1439,10 @@ void OverlayRender(int winW, int winH) {
         HitFeedbackDrawOverlay(winW, winH);
     }
     if (showMissionModal) {
-        DrawMissionSelectModal(winW, winH, board);
+        DrawMissionSelectModal(board);
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        return;
     }
     if (showSvcGuide) {
         DrawSelectServiceGuide(winW, winH);
@@ -1751,6 +1559,8 @@ bool OverlayRunMissionSelectModal() {
     CampaignDirectorGetBoard(board);
     if (!board.ready || board.offerCount <= 0) return true;
 
+    campaign_ui::reset();
+    SyncCommandSelection(board.offerCount);
     g_missionModalState = 1;
     ImGui::GetIO().MouseDrawCursor = true;
     SDL_HideCursor();
@@ -1758,6 +1568,19 @@ bool OverlayRunMissionSelectModal() {
     using GameShutdownFn = int(__cdecl*)();
     using CrtExitFn      = void(__cdecl*)(int);
 
+    // The scratch campaign worker can capture a live board without driving
+    // the desktop, spending game time, or changing the selected operation.
+    if (campaign_worker::active()) {
+        const int original=g_cfg.campaignStyle;
+        for (int i=0;i<3;++i) {
+            g_cfg.campaignStyle=i;
+            VideoPresent2DNow();
+            VideoCaptureCampaignBoard(i);
+            VideoPresent2DNow();
+        }
+        g_cfg.campaignStyle=original;
+        g_missionModalState=2;
+    }
     while (g_missionModalState == 1) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {

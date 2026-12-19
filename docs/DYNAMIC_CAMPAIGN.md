@@ -187,9 +187,19 @@ Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 →
 - **Dynamic Mission Board** (`src/dynamic_engine.h`, persisted in v3 save): 3–4 missions emerge from active frontline sectors and real formations, showing **intel confidence %** with fuzzy enemy counts, **expiration timers** in hours, **CP rewards**, and **stated consequences**. Ignored urgent missions expire on the 6-hour clock and drop sector control; quiet secondary sectors leave allied units to hold them via offscreen resolution.
 - **Live battle integration:** in *Dynamic* mode, `campaign_director.cpp` calls `dynamic::planEnemyPlatoons()` so generated `m1tp2_director_battle.txt` files spawn real platoons from the engaged RED formation's remaining inventory.
 
+#### Full-window command screen
+
+With the interactive ops board enabled, Enhanced and Dynamic open a full-window planning screen before the native briefing. Press **A** for Night ops, **B** for Atlas, or **C** for Terminal. The buttons in the header do the same thing. Use **+** or **-** to adjust text between 80% and 150% of the automatic size. Click the percentage to reset it. The game and launcher preserve `CampaignStyle` (0–2) and `CampaignZoom` in the INI. Small windows stack the panels and scroll between the fixed header and footer.
+
+Use **1–4** or click an operation to select it. In Dynamic, click a sector to choose that corridor's operation. Hover for full names, formations and sector status. **Briefing** shows the tactical objective, support, air defenses and campaign events. **Task force** has presets and custom attachments. Right-click a unit to remove it. **Enter** or a double-click opens orders. **Esc** goes back.
+
+The map uses the local world's elevation and terrain files, with a plain grid fallback. The footer shows the actual tactical order. The existing director maps the operation index onto the available tactical offers, so two strategic operations can share an order on a three-offer defense board. The sector and tactical objective are separate. Selecting a corridor does not relocate the native player front.
+
+Run `.\build.ps1 -TestCampaignUI` for offscreen rendering and input checks. Pass `--capture-board` to the scratch campaign runner to save A/B/C back-buffer captures beside its log. Multiple briefings in one run retain the last set.
+
 ### 5.5 Platoon management, readiness & Rest/Refit — ✅ (Phase 5, 2026-12-19)
 
-- **Rest & Refit (+12h / +24h)** in F12 → Crew advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
+- **Rest & Refit (+12h / +24h)** on the command screen and in F12 → Crew advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
 - Combines with Phase 0's crew deployment selection and automatic crew/hull swaps.
 - **Still open / later polish:** manual hull choice, crew transfers between tank slots in `pltrcd.dat`, ammunition stocks, and continuing after total platoon loss.
 
@@ -273,3 +283,4 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-19 | Created `dynamic-campaign` branch off `experimental` (`v2.0.0-rc.1`), committed baseline, and added git branch/SHA build stamping (`build/build_info.h`, `v2.0.0-rc.2-dev`). |
 | 2026-12-19 | Phase 2 built and verified (`src/formations.h`, `m1tp2_dynamic_campaign.bin` v2 with v1 migration): 6v6 Poland order of battle, live debrief loss capture (`0x40EFCD`), tick resupply/reinforce/downgrade/return/merge, exact native platoon mapping (`0x4847E0`), and F12 Order of Battle tables. |
 | 2026-12-19 | Phases 3–7 built and verified (`src/sectors.h`, `src/dynamic_engine.h`, `m1tp2_dynamic_campaign.bin` v3 with v1/v2 migration): 20 Poland sectors anchored to real `TOWN 4` airfields, `CampaignMode` switch (Original/Enhanced/Dynamic, default Enhanced), dynamic mission board with intel estimates & expiry, Rest & Refit +12h/+24h advancing `restHours` and `m1tp2_repairs.bin`, enemy & NATO strategic AI with offscreen resolution, emergent events, and live Dynamic-mode OOB spawning in `campaign_director.cpp`. Verified by 501-campaign headless sim and live two-battle Dynamic Mode playtest (`Bydgoszcz Hub` flipped → `Torun Crossing` contested; `11th Gds Tank Rgt` fielded T-90Es and dropped `23→17→14`). |
+| 2026-12-19 | Added three live styles and automatic text scaling to the pre-battle command screen (§5.4). On entry and after rest the highlighted operation now picks the same tactical offer as an explicit click. |

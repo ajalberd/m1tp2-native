@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", seconds=20, timeout=600, keep=False):
+def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", seconds=20, timeout=600, keep=False, capture_board=False):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="campaign-", dir=output))
@@ -34,6 +34,7 @@ def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_re
                M1TP2_CAMPAIGN_CASUALTY=casualty, M1TP2_CAMPAIGN_WEAR=wear,
                M1TP2_CAMPAIGN_KILL_RED=kill_red,
                M1TP2_CAMPAIGN_SECONDS=str(seconds), SDL_AUDIO_DRIVER="dummy")
+    env["M1TP2_CAPTURE_BOARD"] = "1" if capture_board else "0"
     for name in [k for k in env if k.startswith("M1TP2_RANGE") or k == "M1TP2_DEPLOY"]:
         env.pop(name)
     info = subprocess.STARTUPINFO()
@@ -47,6 +48,11 @@ def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_re
     dest = output / (scratch.name + ".log")
     if log.exists():
         shutil.copyfile(log, dest)
+    if capture_board:
+        for shot in sorted(scratch.glob("board-?.bmp")):
+            dest_shot = output / (scratch.name + "-" + shot.name)
+            shutil.copyfile(shot, dest_shot)
+            print(dest_shot)
     if not keep:
         shutil.rmtree(scratch, ignore_errors=True)
     return code, dest
@@ -65,9 +71,10 @@ def main():
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--keep", action="store_true", help="keep the scratch game copy")
+    parser.add_argument("--capture-board", action="store_true", help="save all three command screen styles before entering battle")
     args = parser.parse_args()
     code, log = run(args.game, args.output, args.binaries, args.script, args.deploy, args.casualty,
-                    args.wear, args.kill_red, args.seconds, args.timeout, args.keep)
+                    args.wear, args.kill_red, args.seconds, args.timeout, args.keep, args.capture_board)
     print(f"exit {code}")
     if log.exists():
         for line in log.read_text(encoding="cp1252", errors="replace").splitlines():

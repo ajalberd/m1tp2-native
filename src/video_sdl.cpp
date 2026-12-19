@@ -1,5 +1,6 @@
 #include "video_sdl.h"
 #include "proving_grounds.h"
+#include "campaign_worker.h"
 #include "overlay_ui.h"
 #include "glide_gl.h"
 #include "gunnery.h"
@@ -450,7 +451,7 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
 
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (range::automated()) flags |= SDL_WINDOW_HIDDEN;
+    if (range::automated() || campaign_worker::active()) flags |= SDL_WINDOW_HIDDEN;
     else if (g_cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
 
     g_window = SDL_CreateWindow("M1 Tank Platoon II [Native SDL3/OpenGL]", g_winW, g_winH, flags);
@@ -1122,6 +1123,13 @@ void VideoRequestScreenshotToClipboard() {
     g_pendingScreenshot = true;
 }
 
+static const char* g_boardCapture = nullptr;
+
+void VideoCaptureCampaignBoard(int style) {
+    static const char* names[] = {"board-A.bmp","board-B.bmp","board-C.bmp"};
+    if (campaign_worker::active() && style>=0 && style<3) g_boardCapture = names[style];
+}
+
 void VideoPresentSwap() {
     if (!g_window) return;
     if (!range::automated()) GunnerySyncRelativeMouse(g_window, OverlayIsOpen());
@@ -1141,7 +1149,9 @@ void VideoPresentSwap() {
     } else {
         OverlayRender(g_winW, g_winH);
     }
-    if (range::captureFrame()) {
+    const char* capture = range::captureFrame() ? "range-shot.bmp" : g_boardCapture;
+    g_boardCapture = nullptr;
+    if (capture) {
         // The worker only reads its own back buffer. Leave the desktop and clipboard alone.
         SDL_Surface* frame = SDL_CreateSurface(g_winW,g_winH,SDL_PIXELFORMAT_RGBA32);
         if (frame) {
@@ -1149,7 +1159,7 @@ void VideoPresentSwap() {
             glPixelStorei(GL_PACK_ALIGNMENT,4);
             glReadPixels(0,0,g_winW,g_winH,GL_RGBA,GL_UNSIGNED_BYTE,frame->pixels);
             SDL_FlipSurface(frame,SDL_FLIP_VERTICAL);
-            SDL_SaveBMP(frame,"range-shot.bmp");
+            SDL_SaveBMP(frame,capture);
             SDL_DestroySurface(frame);
         }
     }
