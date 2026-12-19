@@ -7,8 +7,10 @@ namespace m1 {
 // (PHRASE.txt 37-45): CONTACT/SPOTREP, SHELLREP, CASREP, "taking heavy fire", "cease fire, you just shot
 // a friendly" and "FRAGO received, wilco". See docs/radio_chatter_plan.md.
 
-void RadioInstallHooks();
+bool RadioInstallHooks(); // true when all six vehicle hit sites are instrumented
+bool RadioRangeMissileHook(bool enable);
 void RadioOnMissionStart();
+void RadioOnDelayedLoss(unsigned id,unsigned priorDamage,unsigned projectile);
 void RadioOnMissionEnd();
 void RadioOnFrame();                   // game thread (grBufferSwap)
 void RadioNoteProjectile(void* obj);   // from the SpawnObject hook, for shell/missile objects

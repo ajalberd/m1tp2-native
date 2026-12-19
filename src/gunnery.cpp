@@ -1,3 +1,4 @@
+#include "proving_grounds.h"
 #include "gunnery.h"
 #include "combat_ai.h"
 #include "common.h"
@@ -323,11 +324,12 @@ extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
     }
     uint8_t* veh = static_cast<uint8_t*>(vehicle);
     if (*reinterpret_cast<int32_t*>(veh) != mem<int32_t>(addr::g_PlayerVehicleId)) {
+        if (range::holdFire(vehicle)) return 0;
         // Non-player AI vehicles: apply OPFOR night/low-visibility gunnery degradation when active.
         return CombatAIWrapAiFireWeapon(vehicle, fire);
     }
     if (!g_cfg.keepAmmoAfterAiFire) {
-        return fire(vehicle);
+        return CombatAIWrapAiFireWeapon(vehicle,fire);
     }
     uint8_t* td = *reinterpret_cast<uint8_t**>(veh + 0x288);
     if (!td) {
@@ -335,7 +337,7 @@ extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
     }
 
     int32_t ammoBefore = TdI32(td, kTdSelAmmo);
-    int32_t fired = fire(vehicle);
+    int32_t fired = CombatAIWrapAiFireWeapon(vehicle,fire);
 
     if (ammoBefore < 0 || TdI32(td, kTdSelAmmo) != -1) {
         return fired; // nothing was selected, or the selection survived (burst still in progress)

@@ -1,0 +1,19 @@
+{
+  "exe_sha256": "7e394ff18c21abfdb1c86e8b2f83e7b5f15dfc9291799283d66d4084e5f12f0e",
+  "enhanced_ai": true,
+  "angles": [
+    0,
+    30,
+    45
+  ],
+  "grid_rows": 365040,
+  "intervals": 60653,
+  "trials_per_case": 262144,
+  "random_seed": 20261218,
+  "cases": 24187,
+  "source_hashes": {
+    "damage_model.h": "a1f654e29e5c670aee135e6dbaa7235c86d6e4c145ec299b4aa42cf8c22f1aea",
+    "vehicle_damage.cpp": "834fdd141ab73cba6eb8a97168d6a0bb31975801a05e31564d8f8892cadf4ced",
+    "enhanced_odds.cpp": "9f92db557c584eadf49050cfcdb3d539083e26e9189dd8c97994e076a52a3eab"
+  }
+}

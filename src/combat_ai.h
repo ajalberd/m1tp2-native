@@ -1,4 +1,5 @@
 #pragma once
+#include "damage_model.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -26,6 +27,7 @@ struct WeaponCandidate {
     int32_t guidance = 0;   // 0=ballistic, 1=wire ATGM, 2=SAM, 3=laser/gun-launched ATGM, 4=radar, 5=F&F
     uint32_t targetMask = 0;
     int32_t ammo = 0;
+    bool roof = false, tandem = false;
 };
 
 struct TargetArmorInfo {
@@ -35,6 +37,9 @@ struct TargetArmorInfo {
     int32_t he = 0;         // aspect armor HE
     int32_t topKe = 0;      // top armor KE (used by elevated helos)
     int32_t topCe = 0;      // top armor CE (used by elevated helos)
+    bool enhanced=false;
+    int front=0, hullKeBlock=0, hullCeBlock=0, hullTandemBlock=0, roofCeBlock=0, kill=0;
+    float oblique=1.f;
 };
 
 struct ShooterContext {
@@ -108,9 +113,16 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
         int32_t effArmCe = (sc.isHelo && isAtgm && tgt.topCe > 0) ? tgt.topCe : (tgt.ce > 0 ? tgt.ce : 1);
         int32_t effArmHe = (tgt.he > 0 ? tgt.he : 1);
 
+        bool model=tgt.enhanced && !sc.isHelo;
+        if (model && w.roof) effArmCe=tgt.topCe;
         int32_t kePct = (keAtDist * 100) / (effArmKe + 1);
         int32_t cePct = (w.cePen * 100) / (effArmCe + 1);
         int32_t hePct = (w.blast * 100) / (effArmHe + 1);
+        if (model) {
+            float power=damage::kinetic(w.keClose,w.keFar,w.minRange,w.maxRange,sc.dist);
+            kePct=int(power*100/(effArmKe+1)*tgt.oblique+.5f);
+            cePct=int(w.cePen*100.f/(effArmCe+1)*(w.roof?1.f:tgt.oblique)+.5f);
+        }
         int32_t penPct = kePct;
         if (cePct > penPct) penPct = cePct;
         if (hePct > penPct) penPct = hePct;
@@ -166,6 +178,26 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
             if (isAutoAp || isMainHeat) score += 300;
         }
 
+        if (model && (w.keClose || w.cePen)) {
+            // Replace the stock step bonuses with an estimate using the visible
+            // face and factory armor. AI cannot see the target's hidden wear.
+            int block=w.roof ? tgt.roofCeBlock : kePct>=cePct ? tgt.hullKeBlock :
+                      w.tandem ? tgt.hullTandemBlock : tgt.hullCeBlock;
+            int pen=std::max(kePct,cePct);
+            auto type=damage::effect(w.id,tgt.front,tgt.ke);
+            int lethality=damage::postPenetration(damage::lethalChance(tgt.kill,pen),type);
+            int chance=damage::chance(pen,88,112)*(100-block)/100;
+            score-=cappedPen*12+(penPct>100?700:penPct>80?320:0);
+            score+=chance*(22+lethality/2)+damage::chance(penPct,70,90)*5;
+            if (w.id==25) {
+                // Four STAFF rounds on an Abrams. Save the last one for a
+                // difficult shot, while still permitting it as a fallback.
+                score+=tgt.front>=220 ? 850 : -2400;
+                if (distM<1800) score-=700;
+                if (w.ammo==1) score-=550;
+            }
+            if (type==damage::Effect::Multipurpose) score+=180;
+        }
         if (score > bestScore) {
             bestScore = score;
             bestId = w.id;

@@ -2,6 +2,8 @@
 
 This document records all verified binary structures, world formats, platoon tables, and design decisions for upgrading M1TP2's dynamic campaign from sparse field engagements into varied, populated combined-arms operations.
 
+> The XCOM-style strategic campaign design lives in [DYNAMIC_CAMPAIGN.md](DYNAMIC_CAMPAIGN.md).
+
 ---
 
 ## 1. Root Cause Findings (Why the Stock Campaign Feels Sparse & Missing Units)

@@ -1,4 +1,6 @@
 #include "combat_ai.h"
+#include "crew.h"
+#include "vehicle_damage.h"
 #include "common.h"
 #include "patch.h"
 #include "net_lan.h"
@@ -191,8 +193,8 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
     // Match stock aspect calculation (0x415B48..0x415B91): 0=front, 1=side, 2=rear
     int32_t bearing = reinterpret_cast<BearingFn>(kBearing3D)(sx, sy, sz, tx, ty, tz);
     int32_t tHeading = *reinterpret_cast<const int32_t*>(target + 0x4C);
-    int32_t rel = bearing - tHeading;
-    int32_t absRel = (rel < 0) ? -rel : rel;
+    uint32_t rel = uint32_t(bearing) - uint32_t(tHeading);
+    uint32_t absRel = std::min(rel,0u-rel);
     int32_t aspect = 0;
     if (absRel > 0x1FFFFFE0) aspect = 1;
     if (absRel > 0x5FFFFFA0) aspect = 2;
@@ -211,6 +213,18 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
     tgt.topKe = mem<int32_t>(topAddr + 0u);
     tgt.topCe = mem<int32_t>(topAddr + 4u);
 
+    unsigned victim = *reinterpret_cast<const unsigned*>(target+0x74);
+    if (damage::enabled() && *reinterpret_cast<const int*>(target+0x38)==1 &&
+        victim<94 && victim!=88 && (victim<24 || victim>26)) {
+        tgt.enhanced=true;
+        tgt.front=mem<int>(armorRow+4);
+        tgt.hullKeBlock=mem<int>(zoneAddr+12);
+        tgt.hullCeBlock=mem<int>(zoneAddr+16);
+        tgt.hullTandemBlock=mem<int>(zoneAddr+20);
+        tgt.roofCeBlock=mem<int>(topAddr+16);
+        tgt.kill=mem<int>(kUnitTableAddr+victim*kUnitStride+108);
+        tgt.oblique=damage::aspect(rel,aspect);
+    }
     int32_t unitType = *reinterpret_cast<const int32_t*>(shooter + 0x74);
     int32_t objType  = *reinterpret_cast<const int32_t*>(shooter + 0x38);
     bool isOpforMbt = false;
@@ -226,6 +240,10 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
     sc.isOpforMbt = isOpforMbt;
     sc.isHelo     = (objType == 9);
     sc.isMoving        = ((*reinterpret_cast<const uint32_t*>(sData + 0xB4) & 4u) != 0);
+    if (tgt.enhanced) {
+        int speed=*reinterpret_cast<const int*>(shooter+0x70);
+        sc.isMoving=speed>128 || speed< -128;
+    }
     sc.dist            = dist;
     sc.allowOutOfRange = allowOutOfRange && sc.isHelo;
 
@@ -246,6 +264,8 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
         slots[i].targetMask = mem<uint32_t>(wRow + 32u);
         slots[i].guidance   = mem<int32_t>(wRow + 40u);
         slots[i].ammo       = ammos[i];
+        slots[i].roof = mem<int>(wRow+44)!=0;
+        slots[i].tandem = mem<int>(wRow+48)!=0;
     }
 
     int32_t chosen = combat_ai::ChooseBestWeapon(sc, tgt, slots, 6);
@@ -284,11 +304,61 @@ static int32_t __cdecl Hook_HeloPostShotRetreat(void* heloVeh, int32_t x, int32_
     return reinterpret_cast<RetreatFn>(kHeloFindRetreat)(heloVeh, x, z);
 }
 
+// Both native vehicle AI updates call 0x416b50 with one object pointer.
+// Keep the real 16-round bursts and ammo checks. A tracking Shilka can
+// rescan between bursts without repeating the full initial search delay.
+static void __cdecl UpdateGunner(uint32_t p) {
+    auto update=reinterpret_cast<void(__cdecl*)(uint32_t)>(0x416b50);
+    if (!p || mem<int>(p+0x38)!=1 || NetLanSessionActive()) return update(p);
+    auto td=mem<unsigned>(p+0x288);
+    if (!td) return update(p);
+    auto& next=mem<unsigned>(td+8);
+    auto prior=next;
+    auto target=mem<unsigned>(p+0x88);
+    int burst=mem<int>(td+0x74);
+    update(p);
+    if (!mem<unsigned char>(td+0x30)) return;
+    unsigned now=mem<unsigned>(addr::g_GameTicks);
+    if (auto s=crew::skills(mem<unsigned>(p)); s && next!=prior && int(next-now)>=100) {
+        int base=400-100*std::clamp(mem<int>(td+0x1c),0,3);
+        int random=std::clamp(int(next-now)-base,0,600);
+        next=now+s->reaction()+random;
+    }
+    if (mem<int>(p+0x74)==41 && CombatAIActive()
+        && mem<int>(td+0x4c)>0 && mem<int>(td+0x28)!=-1 && !(mem<int>(td+0xb4)&64)) {
+        unsigned current=mem<unsigned>(p+0x88);
+        if (!current && !target) return;
+        if (next==prior && burst!=1) return;
+        auto t=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(current?current:target);
+        if (!t || mem<int>(t+0x38)!=1) return;
+        // Native AI rechecks LOS, traverse and range on each targeting cycle.
+        if ((burst==1 && !mem<int>(td+0x74)) || next!=prior) {
+            if (int(next-now)>24) next=now+24;
+            if (burst==1 && !mem<int>(td+0x74)) {
+                auto& reload=mem<unsigned>(p+0x144);
+                if (int(reload-now)==100 && mem<int>(td+0x34)==57 && mem<int>(td+0x80)==-1) {
+                    // Selecting the only gun again would charge a tank reload.
+                    mem<int>(td+0x80)=57;
+                    reload=now+24;
+                }
+            }
+        }
+    }
+}
+
 static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, int32_t forceSpot) {
     using SpotFn   = int32_t(__cdecl*)(void*, void*, int32_t);
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
     float lowVis = CombatAIActive() ? CurrentOpforLowVis() : 0.0f;
+    if (ValidPtr(observerObj)) {
+        if (!forceSpot) {
+            auto s=crew::skills(*static_cast<unsigned*>(observerObj));
+            if (s && NightRandUnit()>s->spot()) return 0;
+        }
+        float heat=damage::fireIntensity(observerObj);
+        if (heat>0 && NightRandUnit()<heat*(forceSpot?.25f:.65f)) return 0;
+    }
     if (lowVis > 0.01f && ValidPtr(targetObj) && ValidPtr(observerObj)) {
         const uint8_t* tgt = static_cast<const uint8_t*>(targetObj);
         const uint8_t* obs = static_cast<const uint8_t*>(observerObj);
@@ -331,7 +401,10 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
     float lowVis = CombatAIActive() ? CurrentOpforLowVis() : 0.0f;
-    if (lowVis <= 0.01f || !ValidPtr(shooterObj)) {
+    if (!ValidPtr(shooterObj)) return fireFn(shooterObj);
+    float heat=damage::fireIntensity(shooterObj);
+    auto team=crew::skills(*static_cast<unsigned*>(shooterObj));
+    if (lowVis <= 0.01f && !heat && !team) {
         return fireFn(shooterObj);
     }
 
@@ -342,14 +415,9 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
 
     uint32_t shooterId = *reinterpret_cast<const uint32_t*>(shooter + 0x00);
-    if (static_cast<int32_t>(shooterId) == mem<int32_t>(addr::g_PlayerVehicleId)) {
-        return fireFn(shooterObj);
-    }
-
     uint32_t side = *reinterpret_cast<const uint32_t*>(sData + 0x30) & 0xC000u;
-    if (side != 0x4000u) {
-        return fireFn(shooterObj);
-    }
+    if (side!=0x4000u || shooterId==mem<unsigned>(addr::g_PlayerVehicleId)) lowVis=0;
+    if (!heat && !lowVis && !team) return fireFn(shooterObj);
 
     void* tgtPtr = reinterpret_cast<GetTgtFn>(kGetTargetObj)(shooterObj);
     if (!ValidPtr(tgtPtr)) {
@@ -370,6 +438,15 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
 
     combat_ai::NightAimJitter j = combat_ai::OpforNightAimJitter(lowVis, true, isMissile, distM);
+    if (team && wid>=22 && wid<=25) {
+        float error=team->aim();
+        j.yawHalfDeg+=.075f*error;
+        j.pitchHalfDeg+=.045f*error;
+        j.rangeFracErr+=.035f*error;
+        heat*=1.f-.055f*team->morale;
+    }
+    j.yawHalfDeg+=.24f*heat;
+    j.pitchHalfDeg+=.15f*heat;
     if (j.yawHalfDeg <= 0.0f && j.pitchHalfDeg <= 0.0f && j.rangeFracErr <= 0.0f) {
         return fireFn(shooterObj);
     }
@@ -382,8 +459,8 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
 
     int32_t dYaw   = static_cast<int32_t>(NightRandSignedTri() * j.yawHalfDeg * kBamPerDeg);
     int32_t dPitch = static_cast<int32_t>(NightRandSignedTri() * j.pitchHalfDeg * kBamPerDeg);
-    *reinterpret_cast<int32_t*>(shooter + 0x78) = origYaw + dYaw;
-    *reinterpret_cast<int32_t*>(shooter + 0x7C) = origPitch + dPitch;
+    *reinterpret_cast<int32_t*>(shooter + 0x78) = int32_t(uint32_t(origYaw)+uint32_t(dYaw));
+    *reinterpret_cast<int32_t*>(shooter + 0x7C) = int32_t(uint32_t(origPitch)+uint32_t(dPitch));
     if (j.rangeFracErr > 0.0f && origRange > 0) {
         float scale = 1.0f + NightRandSignedTri() * j.rangeFracErr;
         *reinterpret_cast<int32_t*>(sData + 0x70) = std::max(256 * 100, static_cast<int32_t>(origRange * scale));
@@ -427,6 +504,10 @@ void CombatAIOnMissionStart() {
 }
 
 void CombatAIInstallHooks() {
+    int updates=0;
+    for (uint32_t site : {0x42c115u,0x4516bfu})
+        updates+=InstallCallVerified(site,0x416b50,reinterpret_cast<void*>(&UpdateGunner));
+    LogPrintf("[COMBAT-AI] Vehicle updates %d/2\n",updates);
     int selOk = InstallCallVerified(kHeloAcquireSelectSite, kSelectBestWeapon,
                                     reinterpret_cast<void*>(&Hook_SelectBestWeaponHeloAcquire)) ? 1 : 0;
     for (uint32_t site : kSelectWeaponSites) {

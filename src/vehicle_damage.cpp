@@ -1,0 +1,542 @@
+#include "vehicle_damage.h"
+#include "crew.h"
+#include "deployment.h"
+#include "common.h"
+#include "net_lan.h"
+#include "campaign_hud.h"
+#include "overlay_ui.h"
+#include "radio_chatter.h"
+#include "video_sdl.h"
+#include "patch.h"
+#include "proving_grounds.h"
+#include "imgui.h"
+#include <windows.h>
+#include <string>
+#include <cstdio>
+#include <cstring>
+
+namespace m1::damage {
+namespace {
+struct Vehicle {
+    uint32_t id{};
+    int unit{};
+    Burn burn{};
+    unsigned projectile{};
+    Wear wear{};
+    Panels panels{};
+    int strikes{};
+    unsigned adjustedReload{};
+    bool lost{}, abandoned{};
+};
+Vehicle fleet[512];
+unsigned used;
+bool ready, selected;
+uint32_t ending;
+Fire outcome;
+float cabin;
+uint32_t flashAt;
+bool flashed;
+bool valid(uint32_t p) { return p>=0x10000 && p<0x80000000; }
+uint32_t object(uint32_t id) {
+    if (!id || id==UINT32_MAX) return 0;
+    auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id);
+    return valid(p) && mem<unsigned>(p)==id ? p : 0;
+}
+uint32_t data(uint32_t p) {
+    if (!valid(p) || mem<int>(p+0x38)!=1) return 0;
+    auto td=mem<uint32_t>(p+0x288);
+    return valid(td) ? td : 0;
+}
+Vehicle* state(uint32_t p,bool create=true) {
+    unsigned id=mem<unsigned>(p);
+    int unit=mem<int>(p+0x74);
+    for (unsigned i=0;i<used;i++)
+        if (fleet[i].id==id && fleet[i].unit==unit) return &fleet[i];
+    if (!create || used>=512) return nullptr;
+    fleet[used]={id,unit};
+    return &fleet[used++];
+}
+unsigned now() { return mem<unsigned>(addr::g_GameTicks); }
+unsigned sample(Impact& d) {
+    d.seed=d.seed*1664525u+1013904223u;
+    return (d.seed>>8)%100;
+}
+bool loaded(unsigned td) {
+    for (int i=0;i<6;i++) {
+        unsigned ammo=mem<unsigned>(td+0x34+4*i);
+        if (ammo>=69 || mem<int>(td+0x4c+4*i)<=0) continue;
+        auto w=0x46ae38+112*ammo;
+        if (mem<int>(w+12)>=90 || mem<int>(w+20)>=90 || mem<int>(w+24)>=50) return true;
+    }
+    return false;
+}
+int randomRoll(int n) { return reinterpret_cast<int(__cdecl*)(int)>(0x41e640)(n); }
+int chemical(int n) {
+    int roll=randomRoll(n);
+    if (auto h=range::currentHit()) h->detail.ceRoll=roll;
+    return roll;
+}
+int kineticRoll(int n) {
+    int roll=randomRoll(n);
+    if (auto h=range::currentHit()) h->detail.keRoll=roll;
+    return roll;
+}
+int turret(int n) {
+    int roll=randomRoll(n);
+    if (!ending) return roll;
+    if (outcome==Fire::CookOff) {
+        LogPrintf("[DAMAGE] turret throw id=%u\n",mem<unsigned>(ending));
+        return 0;
+    }
+    return n;
+}
+// A bailed-out vehicle is lost, without an ammunition explosion. Replay
+// push 18 / mov eax,[esi+48] for every other native death.
+extern "C" int __cdecl EscapedCrew(unsigned p) {
+    return ending==p && outcome==Fire::Evacuate;
+}
+__attribute__((naked)) void wreckThunk() {
+    asm volatile(
+        "pushal\n\t"
+        "pushl %%esi\n\t"
+        "call _EscapedCrew\n\t"
+        "addl $4, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "popal\n\t"
+        "jnz 1f\n\t"
+        "pushl $18\n\t"
+        "movl 72(%%esi), %%eax\n\t"
+        "pushl $0x4093d6\n\t"
+        "ret\n\t"
+        "1: pushl $0x40955d\n\t"
+        "ret\n\t" ::: "memory"
+    );
+}
+void event(unsigned p,const char* name) {
+    LogPrintf("[DAMAGE] tick=%u id=%u unit=%d %s\n",now(),mem<unsigned>(p),mem<int>(p+0x74),name);
+    auto s=state(p,false);
+    range::damageEvent(p,name,s?s->projectile:0);
+}
+} // namespace
+
+void install() {
+    auto hook=[](unsigned site,auto fn) {
+        return InstallCallVerified(site,0x41e640,reinterpret_cast<void*>(fn));
+    };
+    ready=!std::memcmp(reinterpret_cast<void*>(0x4093d1),"\x6a\x12\x8b\x46\x48",5) &&
+          !std::memcmp(reinterpret_cast<void*>(0x409330),"\x8b\x44\x24\x10\xb9\xff\xff\xff\xff",9) &&
+          hook(0x4091eb,chemical) && hook(0x409212,chemical) && hook(0x4092c2,kineticRoll) &&
+          hook(0x409316,killRoll) && hook(0x40953b,crewRoll) && hook(0x40942c,turret) &&
+          InstallJump(0x4093d1,reinterpret_cast<void*>(&wreckThunk));
+    LogPrintf("[DAMAGE] Hooks %s\n",ready?"ready":"unavailable");
+}
+bool enabled() { return selected && g_stats.inGlide3D && !NetLanSessionActive(); }
+int terminal(unsigned p) {
+    if (!ending || p!=ending) return 0;
+    return outcome==Fire::Evacuate ? 3 : 2;
+}
+int resolve(range::Hit& h,int stock) {
+    auto& d=h.detail;
+    if (!d.direct || d.keRoll<0 || d.ceRoll<0 || unsigned(h.zone)>6 || !enabled()) return stock;
+    unsigned p=h.vehicle,td=data(p),unit=mem<unsigned>(p+0x74);
+    if (!td || unit>=94 || unit==88 || (unit>=24 && unit<=26) || mem<unsigned>(td+0x84)>=30) return stock;
+    auto w=reinterpret_cast<const int*>(0x46ae38+112*h.weapon);
+    if (w[3]<=0 && w[5]<=0) return stock;
+    auto z=reinterpret_cast<const int*>(0x4696cc+200*mem<unsigned>(td+0x84)+28*h.zone);
+    auto s=state(p,!h.protectedHit);
+    if (!s && !h.protectedHit) return stock;
+    d.section=panel(h.zone,mem<unsigned>(p+(h.zone>=3?0x78:0x4c)),d.dx,d.dz);
+    int spent=s ? s->panels.spent[h.zone][d.section] : 0;
+    d.effect=effect(h.weapon,mem<int>(0x4696cc+200*mem<unsigned>(td+0x84)),z[0]);
+    int keBlock=rejection(z[3],spent),ceBlock=rejection(z[w[12]?5:4],spent);
+    float power=kinetic(w[3],w[4],w[1],w[2],d.travel);
+    bool rejectKE=d.keRoll<keBlock, rejectCE=d.ceRoll<ceBlock;
+    float ke=rejectKE ? 0.f : power*100/(z[0]+1);
+    float ce=rejectCE ? 0.f : w[5]*100.f/(z[1]+1);
+    int fall=w[7]>0 ? int(std::min<int64_t>(90,90LL*d.offset/w[7])) : 90;
+    int blast=(100-fall)*w[6]/(z[2]+1);
+    float scale=1.f;
+    auto shot=object(h.projectile);
+    if (shot && h.zone!=6) {
+        int x=mem<int>(shot+0x58),zv=mem<int>(shot+0x60);
+        if (x || zv) {
+            // Native bearing convention, from the struck vehicle toward the incoming round.
+            auto bearing=reinterpret_cast<unsigned(__cdecl*)(int,int,int,int,int,int)>(0x406330);
+            scale=aspect(bearing(0,0,0,x,0,zv)-mem<unsigned>(p+(h.zone<3?0x4c:0x78)),h.zone);
+        }
+    }
+    int score=int(std::max(ke,ce)*scale+.5f);
+    bool tile=(power>=90 && rejectKE) || (w[5]>=90 && rejectCE);
+    d.spent=spent;
+    d.rejected=tile;
+    d.wear=s ? s->wear.heat[compartment(h.zone)] : 0;
+    if (tile) {
+        if (!h.protectedHit) s->panels.stop(h.zone,d.section);
+        LogPrintf("[DAMAGE] ERA id=%u zone=%d panel=%d spent_before=%d protected=%d\n",mem<unsigned>(p),h.zone,d.section,spent,h.protectedHit);
+    }
+    if (!score || blast>=score) return blast; // angle corrections cannot reduce blast
+    d.enhanced=true;
+    for (int slot=0;slot<4;slot++)
+        if (mem<int>(td+0x20+slot*4)!=-1) d.crewBefore|=1u<<slot;
+    // Stock target response delay indexes four skill levels at TD+1c.
+    d.response={std::clamp(mem<int>(td+0x1c),0,3),d.wear,s?s->strikes:0,
+                mem<unsigned>(td+0xb4)|unsigned(z[6]),d.crewBefore,loaded(td)};
+    d.score=score;
+    d.kill=mem<int>(0x479a08+128*unit+108);
+    d.crew=mem<int>(0x479a08+128*unit+112);
+    int result=std::max(blast,band(score,sample(d)));
+    d.penetrated=result>100;
+    if (range::active())
+        LogPrintf("[DAMAGE] id=%u stock=%d score=%d effective=%d aspect=%.3f zone=%d spent=%d protected=%d\n",
+                  mem<unsigned>(p),stock,score,result,scale,h.zone,spent,h.protectedHit);
+    return result;
+}
+
+int killRoll(int n) {
+    int roll=randomRoll(n);
+    auto h=range::currentHit();
+    if (!h || !h->detail.enhanced || !h->detail.penetrated) return roll;
+    auto& d=h->detail;
+    bool fatal=roll<postPenetration(lethalChance(d.kill,d.score),d.effect);
+    auto p=h->vehicle;
+    int unit=mem<int>(p+0x74);
+    int fireRoll=int(sample(d));
+    if (!fatal) fireRoll=std::max(0,fireRoll-3*d.wear);
+    d.fire=ignition(fatal,h->zone,d.response.armed,unit>=27 && unit<=30,fireRoll,d.effect);
+    d.responseRoll=int(sample(d));
+    return fatal && d.fire==Fire::None ? -1 : n;
+}
+int crewRoll(int n) {
+    int roll=randomRoll(n);
+    auto h=range::currentHit();
+    if (!h || !h->detail.enhanced || !h->detail.penetrated) return roll;
+    auto& d=h->detail;
+    int slot=d.slot++;
+    if (slot>=4) return roll;
+    bool casualty=roll<crewRisk(d.crew,h->zone,slot,d.effect);
+    if (casualty) d.casualties|=d.crewBefore & (1u<<slot);
+    return casualty ? -1 : n;
+}
+void complete(range::Hit& h,bool dead) {
+    auto& d=h.detail;
+    if (!enabled()) return;
+    if (d.penetrated && !dead) {
+        d.response.crew=d.crewBefore & ~d.casualties;
+        if (auto team=crew::skills(mem<unsigned>(h.vehicle))) {
+            auto response=*team;
+            if (!(d.response.crew&8)) { response.commander=-1; response.morale=0; }
+            if (!(d.response.crew&1)) response.loader=-1;
+            d.response.experience=response.firefighting();
+            // Composure helps crews contain a serious fire or stay with a controllable one.
+            if (d.fire==Fire::BurnOut) d.responseRoll=std::max(0,d.responseRoll-response.morale);
+            if (d.fire==Fire::Contained) d.responseRoll+=response.morale;
+        }
+        d.fire=respond(d.fire,d.response,d.responseRoll);
+    }
+    if (h.protectedHit) return;
+    auto s=state(h.vehicle,false);
+    if (!s) return;
+    if (d.penetrated) ++s->strikes;
+    if (dead) {
+        d.casualties=d.crewBefore;
+        s->lost=true;
+        s->burn={};
+    } else if (d.fire!=Fire::None) {
+        if (d.fire>s->burn.kind) s->projectile=h.projectile;
+        LogPrintf("[DAMAGE] id=%u skill=%d survivors=%d stress=%d outcome=%d\n",s->id,
+                  d.response.experience,crewCount(d.response.crew),d.response.strain(),int(d.fire));
+        s->burn.ignite(d.fire,now(),h.zone,d.seed>>8);
+        s->wear.damage(h.zone,true);
+        event(h.vehicle,"fire");
+    } else if (d.penetrated) s->wear.damage(h.zone,false);
+}
+
+// Battles run with Game\ as the working directory and the campaign screens
+// from the game folder. Always use the game folder.
+std::string gameFile(const char* name) {
+    char path[MAX_PATH]{};
+    DWORD len=GetModuleFileNameA(nullptr,path,MAX_PATH);
+    while (len && path[len-1]!='\\' && path[len-1]!='/') --len;
+    return std::string(path,len)+name;
+}
+
+namespace {
+unsigned platoon[4];   // by real tank slot; 0 for a tank that stayed behind
+CampaignSnapshot before;
+bool linked, havePrior;
+Repairs prior;
+bool load(Repairs& r) {
+    auto f=std::fopen(gameFile("m1tp2_repairs.bin").c_str(),"rb");
+    if (!f) return false;
+    r={};
+    size_t got=std::fread(&r,1,sizeof r,f);
+    bool end=std::fgetc(f)==EOF;
+    std::fclose(f);
+    if (got==Repairs::legacySize()) std::memset(r.rest,0,sizeof r.rest);
+    return end && (got==sizeof r || got==Repairs::legacySize());
+}
+const std::string save=gameFile("m1tp2_repairs.bin"), temp=gameFile("m1tp2_repairs.tmp");
+void linkPlatoon() {
+    unsigned self=mem<unsigned>(addr::g_PlayerVehicleId);
+    if (!self || !before.valid) return;
+    int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        auto p=mem<unsigned>(addr::g_ObjectSlots+4*i);
+        if (!valid(p) || mem<int>(p+0x38)!=8) continue;
+        auto group=mem<unsigned>(p+0x288);
+        if (!valid(group)) continue;
+        auto ids=reinterpret_cast<const unsigned*>(group+0x7c);
+        if (std::find(ids,ids+4,self)==ids+4) continue;
+        // Spawn order differs from tank order when part of the platoon stays behind.
+        std::fill_n(platoon,4,0u);
+        bool partial=deploy::deployed()!=15;
+        for (int j=0;j<4;j++) {
+            int slot=partial ? deploy::slotOf(j) : j;
+            if (slot>=0) platoon[slot]=ids[j];
+        }
+        linked=true;
+        Repairs r;
+        if (!load(r) || !r.matches(before.repairKey,before.wins,before.losses,before.elapsedHours)) {
+            char cwd[MAX_PATH]{};
+            GetCurrentDirectoryA(MAX_PATH,cwd);
+            LogPrintf("[DAMAGE] No repair record for this battle (file %d/%d/%dh, campaign %d/%d/%dh, key %s, cwd %s)\n",
+                      r.wins,r.losses,r.hours,before.wins,before.losses,before.elapsedHours,
+                      r.campaign==before.repairKey?"match":"differs",cwd);
+            return;
+        }
+        // Advance repairs for any campaign hours elapsed since the last battle
+        // before ranking hulls, so freshly repaired tanks do not trigger swaps.
+        for (int s=0;s<4;s++) {
+            uint8_t carry=0;
+            r.tank[s]=r.rested(s,before.elapsedHours,carry);
+            r.rest[s]=carry;
+        }
+        r.hours=before.elapsedHours;
+        // The player's crew, then the others going out, take the best tanks.
+        // Wear and repair time follow the tank to its new crew.
+        int worn[4],hull[4];
+        for (int s=0;s<4;s++) worn[s]=hullDamage(r.tank[s]);
+        if (deploy::assignHulls(worn,deploy::deployed(),hull)) {
+            Repairs old=r;
+            for (int c=0;c<4;c++) {
+                r.tank[c]=old.tank[hull[c]];
+                r.rest[c]=old.rest[hull[c]];
+                if (hull[c]!=c) LogPrintf("[DAMAGE] Crew %d takes tank %d (wear %d)\n",c+1,hull[c]+1,worn[hull[c]]);
+            }
+            if (hull[0]!=0) OverlayShowToast("Your crew takes a ready tank. Your damaged tank stays with the repair crews.",5000);
+        }
+        deploy::hullsAssigned(hull);
+        prior=r;
+        havePrior=true;
+        int pending=0;
+        for (int j=0;j<4;j++) {
+            auto v=object(platoon[j]);
+            if (!data(v) || mem<int>(v+0x74)!=0) continue;
+            if (r.tank[j].pending()) {
+                if (auto s=state(v)) { s->wear=r.tank[j]; ++pending; }
+            }
+        }
+        if (pending) {
+            char text[100];
+            std::snprintf(text,sizeof text,"Fire suppression repairs pending on %d platoon vehicle(s)",pending);
+            OverlayShowToast(text,5000);
+            LogPrintf("[DAMAGE] %s\n",text);
+        }
+        return;
+    }
+}
+void advance(Vehicle& s,unsigned p,unsigned td) {
+    auto& b=s.burn;
+    bool own=s.id==mem<unsigned>(addr::g_PlayerVehicleId);
+    if (range::protectedVehicle(s.id)) { b={}; event(p,"protection restored"); return; }
+    if (!b.due(now())) {
+        float heat=b.intensity(now());
+        // FireWeapon sets +144 for the main gun. Never extend the same
+        // deadline twice, or stretch a burst, a coax shot or an idle gun.
+        auto& reload=mem<unsigned>(p+0x144);
+        int left=int(reload-now());
+        if (reload!=s.adjustedReload && left>=100 && left<=3000) {
+            reload+=unsigned(left*.55f*heat);
+            s.adjustedReload=reload;
+        }
+        if (own) cabin=heat;
+        float height=b.zone>=3 ? 2.12f : 1.52f;
+        float yaw=mem<unsigned>(p+0x4c)*(6.2831853f/4294967296.f);
+        float aft=b.zone==2 ? 2.3f : .5f;
+        flames[flameCount++]={mem<int>(p+0x40)/256.f+aft*std::sin(yaw),
+            mem<int>(p+0x44)/256.f+height,mem<int>(p+0x48)/256.f+aft*std::cos(yaw),
+            heat,(now()%100000)*.01f+float(s.id%17)};
+        return;
+    }
+    auto kind=b.kind;
+    b={};
+    int survivors=0;
+    for (int j=0;j<4;j++) survivors+=mem<int>(td+0x20+4*j)!=-1;
+    if (kind==Fire::Contained && survivors) {
+        crew::fireOut(s.id);
+        event(p,"extinguished");
+        if (own) OverlayShowToast("Fire out");
+        return;
+    }
+    if (kind==Fire::Contained || (kind==Fire::Evacuate && !survivors) ||
+        (kind==Fire::CookOff && !loaded(td))) kind=Fire::BurnOut;
+    unsigned priorDamage=mem<unsigned>(td+0xb4);
+    ending=p;
+    outcome=kind;
+    // Use the ordinary v1.2 loss notifications, wreck, sounds and tally once.
+    // Zero flags disable all three damage channels on this synthetic transition.
+    using Apply=void(__cdecl*)(unsigned,unsigned,int,int,int,int,int,int);
+    reinterpret_cast<Apply>(0x408fc0)(s.id,0,22,0,256,0,0,0);
+    ending=0;
+    if (mem<uint8_t>(td+0x30)) { event(p,"loss failed"); return; }
+    s.lost=true;
+    s.abandoned=kind==Fire::Evacuate;
+    RadioOnDelayedLoss(s.id,priorDamage,s.projectile);
+    const char* name=s.abandoned ? "abandoned" : kind==Fire::CookOff ? "cookoff" : "burnout";
+    event(p,name);
+    int remaining=0;
+    for (int j=0;j<4;j++) remaining+=mem<int>(td+0x20+4*j)!=-1;
+    LogPrintf("[DAMAGE] id=%u survivors before=%d after=%d\n",s.id,survivors,remaining);
+    if (own) {
+        flashed=!s.abandoned;
+        flashAt=now();
+        OverlayShowToast(s.abandoned?"Crew evacuated":kind==Fire::CookOff?"Ammunition cook-off":"Vehicle burned out",3400);
+    }
+}
+} // namespace
+
+void start() {
+    selected=ready && g_cfg.enhancedDamage && !NetLanSessionActive();
+    used=flameCount=ending=0;
+    linked=flashed=havePrior=false;
+    cabin=0;
+    before={};
+    if (selected && CampaignIsActive()) CampaignGetSnapshot(before);
+    LogPrintf("[DAMAGE] Enhanced damage %s\n",selected?"on":"off");
+}
+float fireIntensity(const void* vehicle) {
+    if (!vehicle || !flameCount || !enabled()) return 0;
+    auto p=reinterpret_cast<unsigned>(vehicle);
+    if (!data(p)) return 0;
+    auto s=state(p,false);
+    return s && !s->lost && !range::protectedVehicle(s->id) ? s->burn.intensity(now()) : 0;
+}
+void testFire(unsigned p,Fire kind) {
+    if (!range::automated() || !range::active() || !enabled() || !data(p) ||
+        range::protectedVehicle(mem<unsigned>(p))) return;
+    if (auto s=state(p)) {
+        s->burn.ignite(kind,now(),4,0);
+        event(p,"test fire");
+    }
+}
+void testWear(unsigned p,int zone) {
+    if (!enabled() || !data(p)) return;
+    if (auto s=state(p)) {
+        s->wear.damage(zone,true);
+        event(p,"test wear");
+    }
+}
+void frame() {
+    if (!enabled()) { flameCount=0; cabin=0; return; }
+    if (!mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
+    if (!linked && before.valid) linkPlatoon();
+    cabin=0;
+    flameCount=0;
+    for (unsigned i=0;i<used;i++) {
+        auto& s=fleet[i];
+        if (s.lost) continue;
+        unsigned p=object(s.id),td=data(p);
+        if (!td || mem<int>(p+0x74)!=s.unit || !mem<uint8_t>(td+0x30)) {
+            s.lost=true;
+            s.burn={};
+        } else if (s.burn.active()) advance(s,p,td);
+    }
+}
+void finish(bool won,bool kia) {
+    if (!selected || !linked || kia || NetLanSessionActive()) return;
+    linked=false;
+    CampaignSnapshot after;
+    CampaignGetSnapshot(after);
+    if (!after.valid || after.repairKey!=before.repairKey || after.totalBattles!=before.totalBattles+1 ||
+        after.elapsedHours<before.elapsedHours) return;
+    Repairs r;
+    r.campaign=after.repairKey;
+    r.wins=after.wins; r.losses=after.losses; r.hours=after.elapsedHours;
+    int recovered=0,pending=0;
+    for (unsigned i=0;i<used;i++) {
+        auto& s=fleet[i];
+        if (s.unit!=0) continue;
+        auto slot=std::find(platoon,platoon+4,s.id);
+        if (slot==platoon+4) continue;
+        if (s.abandoned && won) ++recovered;
+        auto& w=r.tank[slot-platoon];
+        w=recover(s.wear,s.lost,s.abandoned,won,r.hours-before.elapsedHours);
+        if (w.pending()) ++pending;
+    }
+    int rested=0;
+    for (int s=0;s<4;s++) {
+        if (platoon[s] || !havePrior) continue;
+        r.tank[s]=prior.rested(s,r.hours,r.rest[s]);
+        if (r.tank[s].pending()) ++pending;
+        ++rested;
+    }
+    if (rested) LogPrintf("[DAMAGE] %d tank(s) repaired in the rear\n",rested);
+    auto f=std::fopen(temp.c_str(),"wb");
+    bool ok=f && std::fwrite(&r,sizeof r,1,f)==1;
+    if (f && std::fclose(f)) ok=false;
+    if (!ok || !MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        LogPrintf("[DAMAGE] Cannot save repair record\n");
+        return;
+    }
+    char text[128];
+    std::snprintf(text,sizeof text,"Platoon recovery   %d retrieved   /   %d with suppression repairs pending",recovered,pending);
+    LogPrintf("[DAMAGE] %s\n",text);
+    if (pending || recovered) OverlayShowToast(text,5500);
+}
+
+bool warning() {
+    if (!enabled()) return false;
+    int view=mem<int>(addr::g_CurrentView);
+    return view>=0 && view<=6 && view!=2 && (cabin>0 || (flashed && now()-flashAt<42));
+}
+void draw() {
+    if (!warning()) return;
+    auto dl=ImGui::GetForegroundDrawList();
+    int vx,vy,vw,vh;
+    VideoGetViewport(true,vx,vy,vw,vh);
+    float x0=float(vx),y0=float(vy),w=float(vw),h=float(vh);
+    ImVec2 top{x0,y0},bottom{x0+w,y0+h};
+    if (flashed && now()-flashAt<42) {
+        int a=int(185*(1.f-(now()-flashAt)/42.f));
+        dl->AddRectFilled(top,bottom,IM_COL32(255,189,91,a));
+    }
+    if (!cabin) return;
+    float t=(now()%100000)*.01f;
+    int a=int((95+12*std::sin(18*t)+8*std::sin(33*t))*cabin);
+    auto glow=IM_COL32(255,76,10,a);
+    auto dark=IM_COL32(38,33,30,int(165*cabin));
+    dl->AddRectFilled(top,bottom,IM_COL32(63,57,48,int(78*cabin*cabin)));
+    dl->PushClipRect(top,bottom,true);
+    dl->AddRectFilledMultiColor({x0,y0+.67f*h},bottom,0,0,glow,glow);
+    dl->AddRectFilledMultiColor(top,{x0+w,y0+.33f*h},dark,dark,0,0);
+    for (int i=0;i<16;i++) {
+        float f=std::fmod(.29f*t+i*.38197f,1.f);
+        float x=(i%2 ? .92f : .08f)+.07f*std::sin(t+i);
+        int opacity=int(14*cabin*std::sin(f*3.14159f));
+        ImVec2 centre{x0+x*w,y0+(1.f-f)*h};
+        for (int j=1;j<=6;j++)
+            dl->AddCircleFilled(centre,(.08f+.13f*f)*h*(j/6.f),IM_COL32(48,40,35,opacity));
+    }
+    const char* alert=cabin>.82f ? "FIRE SPREADING" : "CREW FIGHTING FIRE";
+    auto size=ImGui::CalcTextSize(alert);
+    ImVec2 at{x0+(w-size.x)*.5f,y0+.15f*h};
+    dl->AddRectFilled({at.x-10,at.y-5},{at.x+size.x+10,at.y+size.y+5},IM_COL32(41,15,4,212),4);
+    dl->AddText(at,IM_COL32(255,186,76,255),alert);
+    dl->PopClipRect();
+}
+bool campaignRepairs(Repairs& r) {
+    CampaignSnapshot now;
+    CampaignGetSnapshot(now);
+    return now.valid && load(r) && r.matches(now.repairKey,now.wins,now.losses,now.elapsedHours);
+}
+} // namespace m1::damage

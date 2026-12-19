@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -41,6 +42,22 @@ struct TheaterSlot {
     int32_t clearedCount = 0;
     ClearedLandmark cleared[24]{};
     char lastAfterAction[160]{};
+    int32_t lastDefenseBattle = 0;
+
+    // Evaluated at briefing, consumed only by a completed operation. A failed
+    // spoiling raid leaves the counterattack pending.
+    const char* DefenseReason(const CampaignSnapshot& snap, bool native, bool breakthrough) const {
+        if (native) return "Enemy offensive";
+        if (!snap.valid) return nullptr;
+        const int gap = snap.totalBattles - lastDefenseBattle;
+        if (gap >= 4) return "Enemy reserves regrouped";
+        if (gap < 2 || fuelDegradedTurns || artyDisruptedTurns) return nullptr;
+        if (snap.flankEventActive && snap.flankEventIsPullback) return "Exposed flank";
+        if (breakthrough) return "Enemy breakthrough";
+        const auto& front = snap.fronts[std::clamp(snap.playerFront,0,3)];
+        if (gap >= 3 && front.active && front.lastDelta < 0) return "Counterattack on recent gains";
+        return nullptr;
+    }
 
     void ResetForCampaign(int32_t tid, int32_t diff, int32_t wins, int32_t losses, int32_t hours) {
         std::memset(this, 0, sizeof(*this));
@@ -120,7 +137,7 @@ struct TheaterSlot {
 
 struct TheaterStateStore {
     static constexpr uint32_t kMagic   = 0x32544D31u; // "1MT2"
-    static constexpr uint32_t kVersion = 1u;
+    static constexpr uint32_t kVersion = 2u;
     static constexpr int      kMaxSlots = 8;
 
     uint32_t magic   = kMagic;
@@ -133,9 +150,16 @@ struct TheaterStateStore {
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
         TheaterStateStore tmp{};
-        bool ok = (std::fread(&tmp, sizeof tmp, 1, f) == 1) && (std::fgetc(f) == EOF);
+        // Version 1 has the same header and no defense history. Read its
+        // original 404-byte slot stride so all existing effects survive.
+        static_assert(offsetof(TheaterSlot,lastDefenseBattle)==404 && offsetof(TheaterStateStore,slots)==8);
+        bool ok = std::fread(&tmp,8,1,f)==1 && tmp.magic==kMagic && (tmp.version==1 || tmp.version==kVersion);
+        const size_t bytes = tmp.version==1 ? offsetof(TheaterSlot,lastDefenseBattle) : sizeof(TheaterSlot);
+        for (auto& slot : tmp.slots) ok = ok && std::fread(&slot,bytes,1,f)==1;
+        ok = ok && std::fgetc(f)==EOF;
         std::fclose(f);
-        if (!ok || tmp.magic != kMagic || tmp.version != kVersion) return false;
+        if (!ok) return false;
+        tmp.version=kVersion;
         *this = tmp;
         return true;
     }

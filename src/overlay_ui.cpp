@@ -1,8 +1,13 @@
+#include "proving_grounds.h"
 #include "overlay_ui.h"
 #include "video_sdl.h"
 #include "glide_gl.h"
 #include "vfs_mod.h"
 #include "campaign_hud.h"
+#include "crew.h"
+#include "deployment.h"
+#include "dynamic_campaign.h"
+#include "campaign_worker.h"
 #include "campaign_director.h"
 #include "gunnery.h"
 #include "combat_ai.h"
@@ -47,6 +52,7 @@ bool g_showDisplay  = true;
 bool g_showAudio    = false;
 bool g_showGunnery  = false;
 bool g_showCampaign = false;
+bool g_showCrew = false;
 bool g_showKeys     = false;
 bool g_showDebug    = false;
 bool g_showNet      = false;
@@ -415,7 +421,8 @@ static void DrawMissionSelectModal(int winW, int winH, const DirectorBoardState&
     if (ImGui::Begin("##SelectCampaignOperation", nullptr, flags)) {
         ImGui::TextColored(ImVec4(0.50f, 1.0f, 0.66f, 1.0f), "TACTICAL OPERATIONS COMMAND  -  SELECT CAMPAIGN MISSION");
         ImGui::SameLine();
-        ImGui::TextDisabled("  [Sector: %s  |  %s]", board.world, board.isDefense ? "DEFENSIVE TURN" : "OFFENSIVE TURN");
+        ImGui::TextDisabled("  [%s  |  %s%s%s]", board.world, board.isDefense ? "DEFENSE" : "OFFENSE",
+                            board.isDefense ? "  |  " : "", board.postureReason);
         ImGui::Separator();
 
         // Theater Operations Status Strip
@@ -1099,6 +1106,9 @@ static void DrawGunneryWindow() {
                           "When off (recommended with 3D foliage), thin treelines block spotting and AI fire control.\n"
                           "Shells already in flight still punch through thin treelines.");
     }
+    changed |= ImGui::Checkbox("Enhanced damage (single player, next battle)", &g_cfg.enhancedDamage);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Angled armor, local ERA wear, crew risk, fires, evacuation and ammunition cook-offs.");
     if (ImGui::Checkbox("Realistic Combat AI & Ballistics (single player)", &g_cfg.realisticCombatAI)) {
         CombatAIApplyTables();
         changed = true;
@@ -1141,6 +1151,8 @@ static void DrawCampaignModsWindow() {
 
     bool changed = false;
     ImGui::TextColored(ImVec4(0.55f, 0.94f, 0.68f, 1.0f), "Dynamic Campaign Engine");
+    changed |= ImGui::Checkbox("Individual campaign crews (next battle)", &g_cfg.individualCrew);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use each crewman's rating and decorations. Survivors earn extra practice for their work.");
     if (ImGui::Checkbox("Fix 1998 AI-Front /10 Bug (0x42A395)", &g_cfg.fixCampaignFrontBug)) {
         changed = true;
     }
@@ -1516,6 +1528,8 @@ void OverlayShowToast(const char* msg, uint32_t durationMs) {
 void OverlayRender(int winW, int winH) {
     if (!g_inited || winW <= 0 || winH <= 0) return;
 
+    range::onFrame();
+    campaign_worker::frame();
     CampaignSnapshot cs;
     bool showCampHud = false;
     bool showMissionModal = false;
@@ -1586,7 +1600,7 @@ void OverlayRender(int winW, int winH) {
     bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals();
     bool showSight = RealisticSightActive();
 
-    if (!g_open && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showSvcGuide && !showRadioSubs &&
+    if (!g_open && !damage::warning() && !range::active() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showSvcGuide && !showRadioSubs &&
         !showHvtPill && !showHitFx && !showSight && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
@@ -1675,6 +1689,8 @@ void OverlayRender(int winW, int winH) {
             ImGui::MenuItem("Audio Mixer",     nullptr, &g_showAudio);
             ImGui::MenuItem("Gunnery & FCS",   nullptr, &g_showGunnery);
             ImGui::MenuItem("Campaign & Mods", nullptr, &g_showCampaign);
+            if (CampaignIsActive() && !NetLanSessionActive()) ImGui::MenuItem("Crew",nullptr,&g_showCrew);
+            range::menuItem();
             ImGui::MenuItem("Quick Keys",      nullptr, &g_showKeys);
             ImGui::MenuItem("Stats / Debug",   nullptr, &g_showDebug);
             ImGui::MenuItem("LAN Multiplayer", nullptr, &g_showNet);
@@ -1695,11 +1711,22 @@ void OverlayRender(int winW, int winH) {
         if (g_showAudio)    DrawAudioWindow();
         if (g_showGunnery)  DrawGunneryWindow();
         if (g_showCampaign) DrawCampaignModsWindow();
+        if (g_showCrew && CampaignIsActive() && !NetLanSessionActive()) {
+            ImGui::SetNextWindowSize({std::min(640.f,winW-24.f),std::min(420.f,winH-50.f)},ImGuiCond_Appearing);
+            if (ImGui::Begin("Platoon crews",&g_showCrew)) {
+                dynamic::draw();
+                deploy::draw();
+                crew::draw(CampaignRoster());
+            }
+            ImGui::End();
+        }
         if (g_showKeys)     DrawQuickKeysWindow(winW, winH);
         if (g_showDebug)    DrawDebugWindow();
         if (g_showNet)      DrawNetWindow();
     }
 
+    if (!g_open) damage::draw();
+    range::draw(g_open, winW, winH);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }

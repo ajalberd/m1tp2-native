@@ -16,6 +16,7 @@ struct CampaignSnapshot {
     bool onMapScreen   = false;
     bool inBriefingScreen = false;
     bool inCampaignUi  = false;
+    uint32_t repairKey = 0;
     int  theaterId     = 0;
     int  wins          = 0;
     int  losses        = 0;
@@ -43,6 +44,7 @@ struct CampaignSnapshot {
 void CampaignInstallHooks();
 void CampaignGetSnapshot(CampaignSnapshot& out);
 bool CampaignIsActive();
+const uint8_t* CampaignRoster();
 bool CampaignInSelectServiceDialog();
 
 } // namespace m1

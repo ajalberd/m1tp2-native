@@ -1,5 +1,7 @@
 // Standalone 32-bit renderer regression test. No game process or executable required.
 #include "common.h"
+#include "crew.h"
+#include "proving_grounds.h"
 #include "gl_loader.h"
 #include "realistic_sight.h"
 #include "hit_feedback.h"
@@ -15,6 +17,8 @@ template <class T> T& testMem(uint32_t address) {
     assert(address + sizeof(T) <= sizeof(fixture));
     return *reinterpret_cast<T*>(fixture + address);
 }
+void range::collectLabels(Project) {}
+const crew::Skills* crew::skills(unsigned) { return nullptr; }
 Config g_cfg;
 FrameStats g_stats;
 void LogPrintf(const char* fmt, ...) {
@@ -649,6 +653,314 @@ static uint32_t render(float w, float alpha = 0) {
     glReadPixels(320, 240, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &c);
     assert(glGetError() == GL_NO_ERROR && !glIsEnabled(GL_DEPTH_TEST) && !glIsEnabled(GL_SCISSOR_TEST));
     return c & 0xffffff;
+}
+
+static void checkCrew(const char* world) {
+    using namespace m1::crew;
+    assert(driving::reverseBrake(-374,1,1200)>-374);
+    assert(driving::reverseBrake(-374,2,1200)==-374);
+    assert(driving::reverseBrake(374,1,1200)==374);
+    static_assert(seat(Commander)==0x2c && seat(Loader)==0x20);
+    static_assert(offset(3,3)+sizeof(Member)==0x3f4);
+    Member team[4]{};
+    for (int j=0;j<4;j++) {
+        team[j].post=position(0,j);
+        team[j].rank=1;
+        assert(team[j].valid(0,j));
+    }
+    auto poor=effective(team);
+    for (auto& m:team) { m.rating=70; m.practice=50; m.award=10; }
+    auto skilled=effective(team);
+    assert(skilled.reaction()<poor.reaction() && skilled.spot()>poor.spot());
+    assert(skilled.aim()<poor.aim() && skilled.loadPercent(4,true)<poor.loadPercent(4,true));
+    assert(skilled.firefighting()>poor.firefighting() && effective(team,14).loader==-1);
+    assert(skilled.useCrest(24,1.4f) && !poor.useCrest(12,1.4f));
+    assert(!skilled.useCrest(30,1.5f) && !skilled.useCrest(10,2.5f));
+    team[0].medals[5]=2;
+    auto decorated=effective(team);
+    assert(decorated.morale==6 && decorated.lead==6 && decorated.reaction()<skilled.reaction());
+    assert(effective(team,7).morale==0);
+    team[1].replacement();
+    assert(team[1].level()==1 && team[1].practice==12 && team[1].rank==1);
+    auto old=team[1];
+    auto* dest=reinterpret_cast<uint8_t*>(&team[1]);
+    team[1].identity[0]++;
+    assert(!reward(dest,old,0,1,3));
+    team[1]=old;
+    team[1].status=1;
+    assert(!reward(dest,old,0,1,3));
+    team[1]=old;
+    team[1].practice=49;
+    assert(reward(dest,old,0,1,3)==1 && team[1].rating==70 && !reward(dest,old,0,1,3));
+    Performance action{3,6,5,1,2500.f};
+    for (int role=0;role<4;role++) {
+        assert(action.bonus(role,true)==3);
+        assert(Performance{}.bonus(role,true)==0);
+    }
+    LogPrintf("Crew roles, medals, losses, crest approach and practice caps OK\n");
+    if (!world) return;
+    std::ifstream saves(std::string(world)+"/../pltrcd.dat",std::ios::binary);
+    uint8_t record[0x508];
+    int checked=0,gained=0;
+    while (saves.read(reinterpret_cast<char*>(record),sizeof record)) {
+        if (!record[0]) continue;
+        for (int i=0;i<4;i++) for(int j=0;j<4;j++) {
+            auto* row=record+offset(i,j);
+            Member m;
+            std::memcpy(&m,row,sizeof m);
+            assert(m.valid(i,j));
+            uint8_t expected[sizeof record];
+            std::memcpy(expected,record,sizeof record);
+            int gain=m.status==1 ? 0 : std::min(3,50-m.practice);
+            if (gain) {
+                expected[offset(i,j)+0x31]+=gain;
+                expected[offset(i,j)+0x33]=2*(m.award+m.advancement)+m.practice+gain;
+                ++gained;
+            }
+            assert(reward(row,m,i,j,3)==gain);
+            assert(!std::memcmp(record,expected,sizeof record));
+            ++checked;
+        }
+    }
+    LogPrintf("Roster copies checked %d, eligible for extra practice %d\n",checked,gained);
+}
+
+static void checkRange() {
+    namespace pg = m1::range;
+    pg::Setup s, copy;
+    for (int i=0; i<int(std::size(pg::enemies)); ++i) {
+        s.enemy = i;
+        for (int sky=0; sky<7; ++sky) {
+            s.sky = sky;
+            assert(copy.decode(s.encode().c_str()) && copy.battle() == s.battle());
+            auto text = s.battle();
+            assert(text.find("ORDER_HOLDFIRE:") != std::string::npos);
+            assert(s.battle(true).find("ORDER_HOLDFIRE:") == std::string::npos);
+            assert((text.find("ADDWAYPT:") != std::string::npos) == (i==1));
+            assert(text.find("PLATOON: 104 ") != std::string::npos);
+            assert(text.find("PLATOON: " + std::to_string(pg::enemies[i].platoon) + " ") != std::string::npos);
+        }
+    }
+    s.maneuver=true;
+    s.enemy=4; s.count=4;
+    assert(copy.decode(s.encode().c_str()) && copy.maneuver && copy.split());
+    auto drill=s.battle();
+    auto occurrences=[&](const std::string& needle) {
+        int count=0;
+        for (size_t n=0;(n=drill.find(needle,n))!=std::string::npos;n+=needle.size()) ++count;
+        return count;
+    };
+    assert(occurrences("PLATOON: 39 ")==4 && occurrences("ORDER_TRVL_BYPASS:")==2);
+    s.bearing=45;
+    drill=s.battle();
+    assert(occurrences("PLATOON: 39 1150 1479 ")==1 && occurrences("PLATOON: 39 1149 1478 ")==1);
+    s.count=1;
+    assert(s.battle().find("ORDER_TRVL_BYPASS:")==std::string::npos);
+    s.enemy=0;
+    assert(s.battle().find("ORDER_TRVL_BYPASS:")!=std::string::npos);
+    s.maneuver=false;
+    s.site = 1;
+    assert(s.battle().empty()); // no sandstorm sky on Poland
+    s.sky = 5;
+    s.enemy = 1;
+    s.bearing = 90;
+    s.distance = 20;
+    s.returnFire = false;
+    assert(copy.decode(s.encode().c_str()) && !copy.returnFire);
+    auto battle = s.battle();
+    assert(battle.find("BATTLEFIELD: poland 210 1625 0 23 10 0") != std::string::npos);
+    assert(battle.find("PLATOON: 56 230 1625 90 ") != std::string::npos);
+    assert(!copy.decode("10,1,0,1,30,1,1,0,1,1,extra") && !copy.decode("14,1,0,1,30,1,1,0,1,1"));
+    int calls = 0;
+    auto roll = [&] { ++calls; return 24; };
+    assert(!pg::predict(80, 7, 100, 100, roll).bits && !calls);
+    auto marginal = pg::predict(100, 7, 100, 100, roll);
+    assert(marginal.bits == 7 && !marginal.killed && calls == 32);
+    auto fatal = pg::predict(101, 6, 25, 0, roll);
+    assert(fatal.killed && calls == 33);
+    auto crew = pg::predict(101, 6, 24, 25, roll);
+    assert(!crew.killed && crew.crew == 15 && calls == 38);
+    LogPrintf("Proving Grounds presets, placement and protected hit thresholds OK\n");
+}
+
+static void checkDamage() {
+    using namespace damage;
+    assert(kinetic(1000,480,0,3000,0)==1000);
+    assert(kinetic(1000,480,0,3000,3000)==480);
+    assert(kinetic(1000,480,0,3000,6000)>0 && kinetic(1000,480,0,3000,6000)<480);
+    assert(aspect(0,0)==1 && aspect(0x40000000,1)==1 && aspect(0x80000000,2)==1);
+    assert(aspect(0x20000000,3)<.9f && aspect(0x20000000,6)==1);
+    int lastPen=0,lastDamage=0;
+    for (int score=0;score<=150;score++) {
+        int pen=0,hits=0;
+        for (int roll=0;roll<100;roll++) {
+            int out=band(score,roll);
+            pen+=out>100;
+            hits+=out>80;
+        }
+        assert(pen>=lastPen && hits>=lastDamage);
+        if (score==100) assert(pen==50 && hits==100);
+        if (score==80) assert(pen==0 && hits==50);
+        lastPen=pen; lastDamage=hits;
+    }
+    assert(lastPen==100 && lethalChance(80,110)<lethalChance(80,170));
+    assert(crewChance(80,0,0)>crewChance(80,3,0));
+    assert(crewChance(80,0,3)<crewChance(80,3,3));
+    assert(rejection(80,0)==80 && rejection(80,1)==60 && rejection(80,4)==0);
+    assert(ignition(true,4,true,true,20,Effect::Normal)==Fire::CookOff);
+    assert(ignition(true,4,false,true,20,Effect::Normal)==Fire::BurnOut);
+    assert(ignition(false,2,true,false,25,Effect::Normal)==Fire::Contained);
+    assert(effect(22,70,35)==Effect::Through && effect(22,450,76)==Effect::Normal);
+    assert(postPenetration(80,Effect::Through)<postPenetration(80,Effect::Chemical));
+    assert(crewRisk(75,1,0,Effect::Through)<crewRisk(75,1,0,Effect::Multipurpose));
+    Response veteran{3,0,0,0,15,true}, shaken{0,2,2,3,3,false};
+    assert(respond(Fire::BurnOut,veteran,12)==Fire::Contained);
+    assert(respond(Fire::BurnOut,shaken,12)==Fire::Evacuate);
+    assert(respond(Fire::Contained,shaken,35)==Fire::Evacuate);
+    assert(respond(Fire::CookOff,veteran,0)==Fire::CookOff);
+    shaken.crew=0;
+    assert(respond(Fire::Evacuate,shaken,0)==Fire::BurnOut);
+    Panels panels;
+    int left=panel(1,0,-512,-256);
+    panels.stop(1,left);
+    assert(rejection(80,panels.spent[1][left])==40);
+    assert(panels.spent[1][panel(1,0,512,-256)]==0);
+    assert(panels.spent[1][panel(1,0,-512,256)]==0);
+    assert(panel(1,0x40000000u,-256,512)==left);
+    panels.stop(1,left);
+    assert(!rejection(80,panels.spent[1][left]) && !panels.spent[4][left]);
+    Burn b;
+    b.ignite(Fire::Contained,0xffffff00,2,0);
+    assert(!b.due(443) && b.due(444));
+    assert(b.intensity(0)>b.intensity(440));
+    b.ignite(Fire::CookOff,420,4,500);
+    assert(!b.due(443) && b.due(444));
+    b={};
+    assert(!b.due(444));
+    Repairs r{0x314d4445,23,4,2,90};
+    r.tank[2].damage(3,true);
+    r.tank[2].damage(5,true);
+    assert(r.tank[2].heat[2]==3 && !r.tank[2].heat[1] && !r.tank[2].heat[0]);
+    assert(recover(r.tank[2],true,true,true,12).heat[2]==1);
+    assert(!recover(r.tank[2],true,true,false,0).pending());
+    assert(!recover(r.tank[2],true,false,true,0).pending());
+    r.tank[2].repair(1);
+    assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));
+    assert(!r.matches(23,3,2,92) && !r.matches(23,4,2,89) && !r.matches(24,4,2,92));
+    r.tank[0].heat[1]=99;
+    assert(!r.matches(23,4,2,92));
+    LogPrintf("Damage transitions, angle, ERA, crew, fires and campaign repair checks OK\n");
+}
+
+static void checkGunfire() {
+    auto saved = g_cfg;
+    auto& pool = gunfire::pool;
+    auto& time = testMem<uint32_t>(addr::g_GameTicks);
+    auto savedTime = time;
+    auto& objects = testMem<int>(addr::g_ObjectCount);
+    auto slots = &testMem<uint32_t>(addr::g_ObjectSlots);
+    Vec muzzle{100, 10, -850}; // 1 km down the centre of the view
+    assert(gunfire::calibre(44) == 30 && gunfire::calibre(57) == 23 && gunfire::calibre(28) == 25);
+    for (int ammo : {-1, 12, 22, 36, 42, 48, 49, 50, 51, 53, 62, 65, 68, 69})
+        pool.record(0, 1, 1, ammo, muzzle);
+    pool.record(0, 2, 13, 44, muzzle);
+    assert(!pool.count);
+    pool.record(0xfffffffcu, 3, 1, 57, muzzle);
+    pool.record(2, 3, 1, 57, muzzle);
+    assert(pool.recent(1).smoke && !pool.recent(0).smoke && pool.recent(1).flash(4) == 0);
+    assert(pool.recent(0).variation != pool.recent(1).variation);
+    pool.expire(80);
+    assert(!pool.count);
+    for (unsigned i = 1; i <= gunfire::capacity + 1; ++i) pool.record(81, i, 1, 44, muzzle);
+    assert(pool.peak == 1024 && pool.replaced == 1 && pool.recent(1023).shooter == 2);
+    pool = {};
+
+    g_cfg.foliageMode = 0;
+    g_cfg.effectLighting = true;
+    g_cfg.realisticThermal = false;
+    g_cfg.atmosphericHaze = false;
+    g_cfg.daylightShadows = false;
+    testMem<int>(addr::g_CameraZoom) = 512;
+    testMem<int16_t>(addr::g_CameraMatrix + 16) = -16384;
+    constexpr uint32_t obj = 0x28000;
+    objects = 512;
+    std::fill_n(slots, objects, obj);
+    testMem<int>(obj + 0x38) = 2;
+    testMem<int>(obj + 0x74) = 3; // saturated with unrelated cosmetic effects
+    time = 100;
+    g_cfg.wreckLighting=true;
+    damage::flames[0]={100,10,-850,1,0};
+    damage::flameCount=1;
+    render(1200*32);
+    assert(lighting3d::scene.count==1 && !gunfireBatch.smoke.empty() && !gunfireBatch.cores.empty());
+    damage::flameCount=0;
+    pool.record(time, 23, 1, 44, muzzle);
+    assert((render(1200*32) & 255) > 170 && lighting3d::scene.count == 1);
+    assert(render(500*32) == 0xff0000);
+    range::Anchor anchor{};
+    assert(RangeAnchor(100,10,-850,anchor));
+    assert(std::abs(anchor.distance-1000.f)<.01f && anchor.x==lighting3d::scene.cx && anchor.y==lighting3d::scene.cy);
+    assert(!RangeAnchor(100,10,850,anchor));
+    assert(!RangeAnchor(10000,10,-850,anchor));
+    assert(objects == 512 && slots[511] == obj);
+    std::fill_n(slots+1, 511, 0u);
+    objects = 1;
+    testMem<int>(obj + 0x40) = 100*256;
+    testMem<int>(obj + 0x44) = 10*256;
+    testMem<int>(obj + 0x48) = -850*256;
+    testMem<int>(obj + 0x74) = 19;
+    testMem<uint32_t>(obj + 0x138) = time;
+    render(1200*32);
+    assert(lighting3d::scene.count == 1); // same gun with stock flash still present
+    ++time;
+    pool.record(time, 23, 1, 44, muzzle);
+    render(1200*32);
+    assert(lighting3d::scene.count == 1 && gunfireBatch.cores.size() == 6);
+    testMem<int>(addr::g_CameraThermal) = 1;
+    assert((render(1200*32) & 255) > 170 && !lighting3d::scene.count);
+    testMem<int>(addr::g_ThermalPolarity) = 1;
+    assert((render(1200*32) >> 16) < 60);
+    testMem<int>(addr::g_ThermalPolarity) = testMem<int>(addr::g_CameraThermal) = 0;
+    g_cfg.effectLighting = false;
+    assert((render(1200*32) & 255) > 170 && !lighting3d::scene.count);
+    time += 12;
+    render(1200*32);
+    assert(gunfireBatch.cores.empty() && !gunfireBatch.smoke.empty());
+    time += 80;
+    assert(render(1200*32) == 0xff0000 && !pool.count && gunfireBatch.smoke.empty());
+    testMem<int>(obj + 0x38) = 5;
+    testMem<int>(obj + 0x74) = 57;
+    testMem<int>(obj + 0x60) = 900*256;
+    testMem<int>(obj + 0x94) = -950*256;
+    assert((render(1200*32) & 255) > 120 && gunfireBatch.tails.empty());
+    assert(render(500*32) == 0xff0000);
+    testMem<int>(obj + 0x60) = 0;
+    testMem<int>(obj + 0x58) = 900*256;
+    testMem<int>(obj + 0x40) += 6*256;
+    assert((render(1200*32) & 255) > 40 && gunfireBatch.tails.size() == 6);
+    testMem<int>(obj + 0x74) = 51;
+    assert(render(1200*32) == 0xff0000 && gunfireBatch.tails.empty());
+    slots[0] = objects = 0;
+    // Hor+ at the player's resolution, 250 m right of centre at 1 km.
+    windowW = 3440;
+    windowH = 1440;
+    g_cfg.msaaSamples = 4;
+    pool.record(time, 34, 1, 57, {350,10,-850});
+    opaqueW = 1200*32;
+    DrawWorldPass(nullptr, scene);
+    assert(g_msaaFbo);
+    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    gl::BlitFramebuffer(0,0,windowW,windowH,0,0,windowW,windowH,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    uint32_t pixel = 0;
+    glReadPixels(1720 + 384, 720, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    assert((pixel & 255) > 100 && glGetError() == GL_NO_ERROR);
+    windowW = 640;
+    windowH = 480;
+    pool = {};
+    time = savedTime;
+    g_cfg = saved;
+    LogPrintf("Autocannon effects, full pool, cover and tracer angles OK\n");
 }
 
 // Reproduce the native terrain submitter and 3DZ transform independently
@@ -1784,6 +2096,21 @@ static void checkCombatAI() {
     using namespace m1::combat_ai;
     // M1A2 frontal hull armor (stock 0x4696C8 armorCls 0)
     TargetArmorInfo m1a2Front{ 0x9003u, 686, 1371, 110, 102, 198 };
+    WeaponCandidate abrams[]={
+        {22,0,3000*256,1000,480,0,15,0,6144,20},
+        {23,0,2800*256,0,0,475,70,0,14336,12},
+        {24,0,2000*256,0,0,300,70,0,14336,4},
+        {25,1000*256,3500*256,0,0,203,20,0,4096,4,true}
+    };
+    TargetArmorInfo t90{0x5003,450,305,100,102,102,true,450,50,80,40,40,80};
+    TargetArmorInfo bmp{0x5002,70,70,70,15,15,true,70,0,0,0,0,80};
+    auto select=[&](int metres,const TargetArmorInfo& t) {
+        return ChooseBestWeapon({1,false,false,false,metres*256},t,abrams,4);
+    };
+    assert(select(1500,bmp)==24 && select(2500,bmp)==23);
+    assert(select(1500,t90)==22 && select(2500,t90)==25);
+    abrams[3].ammo=1;
+    assert(select(1900,t90)==22 && select(3250,t90)==25);
     // Soft truck/SAM target
     TargetArmorInfo softTruck{ 0x6001u, 10, 10, 10, 10, 10 };
 
@@ -2057,6 +2384,7 @@ static void checkGulfOilfieldsGPU() {
 int main(int argc, char** argv) {
     // Point the oilfield renderer at the game's own m1.cat (stock fire/smoke/lattice art).
     if (argc == 2) world_dyn::g_stockCatPath = std::string(argv[1]) + "/../Game/m1.cat";
+    checkDamage();
     checkMeshes();
     checkDriving();
     checkCombatAI();
@@ -2106,6 +2434,9 @@ int main(int argc, char** argv) {
     g_pass = WorldPass::Outside;
     checkMoon(640, 480);
     checkMoon(3440, 1440);
+    checkCrew(argc==2?argv[1]:nullptr);
+    checkRange();
+    checkGunfire();
     for (int samples : {0, 4})
         for (int zoom : {1, 3, 10}) {
             g_cfg.msaaSamples = samples;

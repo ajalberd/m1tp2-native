@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M1TP2 • Enhanced damage v2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:var(--foreground, #1d2934);font:14px/1.45 var(--font-sans,system-ui);font-variant-numeric:tabular-nums}
+main{max-width:960px;margin:auto}header,.row,.controls,.options,.key{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row,.key{justify-content:space-between}h2,h3,p{margin:0}h2{font-size:20px;letter-spacing:-.04em;font-weight:650}h3{font-size:14px}
+small,.note,summary,label,th,.key{color:var(--muted-foreground,#52616e);font-size:12px}summary{cursor:pointer}
+select,input,button{font:inherit;color:var(--foreground,#1d2934);accent-color:var(--chart-2,#107c72)}
+select,input[type=number]{border:1px solid var(--border,#c8d2d7);border-radius:7px;padding:6px;background:var(--card,#fff);min-width:0;width:100%;font-size:13px}
+.controls{align-items:flex-end;margin:14px 0 12px}.controls label{flex:1 1 145px}.controls label:first-child{flex:1.3 1 175px}
+.controls select{display:block;margin-top:3px}input[type=range]{min-width:85px;flex:1;margin:0 5px}
+input[type=number]{width:74px;text-align:right;font-weight:600}.options{justify-content:space-between;margin-top:12px}
+.options label{display:inline-flex;align-items:center;gap:4px}.key{margin:8px 0}
+table{width:100%;border-spacing:3px;font-size:13px;white-space:nowrap;text-align:center}
+th{font-weight:500}th:first-child,td:first-child{text-align:left}td{padding:8px 5px;border-radius:4px}
+td:first-child{font-weight:550;padding-left:0;min-width:107px}td small{display:block;font-weight:400;font-size:11px}
+td.value{background:color-mix(in srgb,var(--chart-2,#199a88) var(--mix),var(--card,#fff));font-weight:600;min-width:49px}
+td.off{background:var(--muted,#eef2f4);color:var(--muted-foreground,#586774)}
+td.na{color:var(--muted-foreground,#667580)}.scroll{overflow-x:auto;margin:5px -3px}
+hr{margin:16px 0;border:0;border-top:1px solid var(--border,#ccd5d9)}
+#ammo{width:auto;max-width:60%}.track{position:relative;height:19px;display:flex;overflow:hidden;border-radius:3px;background:var(--muted,#edf2f3)}
+.strip{display:grid;grid-template-columns:86px 1fr;gap:6px;align-items:center;font-size:12px;margin:5px 0}
+.seg{height:100%;padding:0;border:none;cursor:pointer;background:color-mix(in srgb,var(--chart-2,#199a88) var(--mix),var(--card,#fff));font-size:11px;white-space:nowrap;overflow:hidden}
+.seg.ext{background-image:repeating-linear-gradient(125deg,transparent,transparent 4px,#80808030 4px,#80808030 6px)}
+.cursor{position:absolute;top:0;bottom:0;width:2px;background:linear-gradient(to bottom,currentColor 0 23%,transparent 23% 77%,currentColor 77%);pointer-events:none}
+#axis{margin-left:92px;display:flex;justify-content:space-between;font-size:10px;color:var(--muted-foreground,#52616e)}
+details{margin-top:14px}details p{margin-top:6px}.note{margin-top:6px}button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+@media(max-width:540px){h2{font-size:18px}.controls{gap:7px}.controls label:first-child{flex-basis:100%}td{font-size:12px}td:first-child{min-width:90px}.strip{grid-template-columns:74px 1fr}#axis{margin-left:80px}}
+@media(max-width:520px){table{border-spacing:2px;table-layout:fixed}th:first-child,td:first-child{width:82px;white-space:normal;min-width:0}td.value{min-width:0}td,th{padding:6px 0;font-size:10px}td:first-child{font-size:11px}td small{font-size:10px}.wide{display:none}.tight{display:inline}}
+@media(min-width:521px){.tight{display:none}}
+@media(min-width:980px){main{padding:22px 0}}
+main{padding:0;margin-inline:auto}
+h2{color:inherit}.controls label:first-child{flex:1.4 1 180px}
+#readout{padding:10px 12px;background:var(--secondary,#edf5f1);margin-top:10px;color:var(--foreground,#1b4b42);border-radius:5px;font-size:13px}
+td.value small{font-size:11px;color:inherit;opacity:.85}.seg{flex-shrink:0}.seg:hover{outline:2px solid #273b39;z-index:1}
+#tracks .track{overflow:hidden}#breaks{max-height:70px;overflow:auto}#info{font-size:13px;margin:8px 0}
+@media(max-width:640px){main{padding:0}.controls label{flex-basis:40%}table{min-width:530px}}
+</style></head>
+<body><main>
+
+<div class="controls">
+<label>Opponent<select id="enemy"></select></label>
+<label>Direction<select id="dir"><option value="0">Abrams firing</option><option value="1">Opponent firing</option></select></label>
+<label>Angle off face<select id="angle"><option value="0">0° · square</option><option value="30">30°</option><option value="45">45°</option></select></label>
+<label>Outcome<select id="measure"><option value="0">Total vehicle loss</option><option value="1">Immediate destruction</option><option value="2">Delayed burnout</option><option value="3">Ammunition cook-off</option><option value="4">Crew abandonment</option><option value="5">Fire started</option><option value="6">Fire extinguished</option><option value="7">Damaged, still alive</option><option value="8">Unaffected</option><option value="9">Full penetration</option><option value="10">Marginal hit</option><option value="11">Stopped</option><option value="12">Stock destruction</option><option value="13">Loss change vs stock (pp)</option></select></label>
+</div>
+<div class="row"><label for="slider">Travel</label><input type="range" id="slider" min="100" max="6000" step="1" value="1500"><input type="number" aria-label="Travel in metres" id="distance" min="100" max="6000" value="1500">m</div>
+<div class="options"><strong id="match"></strong><label><input id="beyond" type="checkbox">Include out-of-range hits</label></div>
+<p id="info">Total loss includes immediate destruction, burnout, cook-off and abandonment. The smaller number in each cell is stock destruction chance.</p>
+<div class="scroll" id="grid"></div><div id="readout"></div>
+<p class="note">H = hull · T = turret · Roof applies from any direction. Fr = front. A dash means that zone does not apply. A blank cell is outside the range window.</p>
+<p class="note">“Excluded” means the AI target mask excludes that pairing. “Aux” marks a separate mount. Both show conditional damage only. Extended ranges use the ballistic fallback.</p>
+<hr>
+<div class="row"><h3 id="trend">Outcome by travel</h3><select aria-label="Weapon to chart" id="ammo"></select></div>
+<div id="chart"></div>
+<div class="key"><span>Pick a cell for its outcome breakdown or click a range band</span><span>Striped = extended · Marker = selected distance</span></div>
+<div id="tracks"></div><div id="axis"><span>100 m</span><span>1,000</span><span>2,000</span><span>3,000</span><span>4,000</span><span>5,000</span><span>6,000</span></div>
+<p class="note" id="breaks"></p>
+<details><summary>How to read these probabilities</summary>
+<p>Each value assumes a fresh target and a confirmed impact in the named game zone. The model excludes spotting, aim, flight reliability, cover, reloads and subsequent shots. A disabled AI pairing or a hit outside the range window may never occur in play.</p>
+<p>Each enhanced case uses 262,144 reproducible trials of the damage code. Random game states and varied target and projectile IDs drive both roll sequences. Sampling uncertainty is about ±0.2 percentage points at worst for an individual 95% interval. Small differences from stock can be noise. Stock estimates come from the original exhaustive research.</p>
+<p>Each zone is held fixed. Angle is measured from square to that armor face. Roof attacks ignore the angle setting. Stock damage applies to fixed sites, the unarmed target, air units, infantry and rounds with only blast damage. The weapon tables are the same for both models.</p>
+<p>Enhanced v2 uses crew experience level 1 of 0–3. The target starts with four crew slots, standard ammunition, fresh ERA and intact suppression. Fire outcomes assume no follow-up shots, fuel or ammunition changes, or mission end before the timer expires. No surviving crew means a controllable fire or attempted evacuation ends in burnout. Fire started overlaps the final outcomes. A damaged survivor may be immobilized or unable to fight.</p>
+<p>Travel means horizontal distance. A 2.5 m impact offset controls blast. The CSV also gives losses at 1 m and 4 m offsets. The change in percentage points compares enhanced total losses with stock destruction at the same range and zone.</p>
+</details></main>
+<script>
+const [roster, weapons, stats, angles]=__DATA__;
+const el=id=>document.getElementById(id), zones=['Front H','Side H','Rear H','Front T','Side T','Rear T','Roof'];
+const fmt=v=>v===0?'0%':v.toFixed(1)+'%', mix=v=>Math.round(6+Math.abs(v)*.53)+'%';
+const show=(v,m)=>m===13?(v>0?'+':'')+v.toFixed(1)+' pp':fmt(v);
+let data=angles[0], focusZone=0;
+function breakdown(w,z,row){
+ const line=el('readout');
+ if(!row){line.textContent='Select a visible cell for the loss breakdown.';return;}
+ const v=stats[row[4]];
+ line.textContent=weapons[w]+' · '+zones[z]+'    |    Total loss '+fmt(v[0])+'    ·    Immediate '+fmt(v[1])+'    ·    Burnout '+fmt(v[2])+'    ·    Cook-off '+fmt(v[3])+'    ·    Abandoned '+fmt(v[4])+'    |    Stock '+fmt(v[12])+' ('+show(v[13],13)+')';
+}
+const order=[0,3,1,4,2,5,6], bands=['nominal','extended','too close','beyond'];
+for(const [id,name] of Object.entries(roster)) el('enemy').add(new Option(name+'  ·  #'+id,id));
+el('enemy').value='27';
+function pick(){
+ const pool=data[el('enemy').value][+el('dir').value];
+ el('ammo').replaceChildren();
+ for(const w of Object.keys(pool)) el('ammo').add(new Option(weapons[w]+'  ·  #'+w,w));
+ const preferred=['22','38','39','44','56'].find(id=>pool[id]);
+ if(preferred) el('ammo').value=preferred;
+ render();
+}
+function plot(list,d,zone,all){
+ const chart=el('chart'), paths=[0,1,12], colors=['var(--chart-2,#168875)','var(--chart-4,#c27228)','var(--muted-foreground,#657889)'];
+ const parts=list.filter(r=>r[0]===zone&&(all||r[3]<2));
+ const x=v=>42+630*(v-100)/5901,y=v=>142-1.25*v;
+ chart.replaceChildren();if(!parts.length)return;
+ const title=zones[zone]+' · Loss probability by distance';
+ let html='<div class="key"><strong>'+title+'</strong><span>Metres</span></div><svg viewBox="0 0 690 172" style="display:block;width:100%;height:176px" preserveAspectRatio="none" role="img" aria-label="'+title+'">';
+ for(const v of [0,25,50,75,100])html+='<path d="M42 '+y(v)+'H672" stroke="currentColor" opacity=".13"/><text x="35" y="'+(y(v)+4)+'" text-anchor="end" fill="currentColor" font-size="12">'+v+'%</text>';
+ for(const v of [100,1000,2000,3000,4000,5000,6000])html+='<text x="'+x(v)+'" y="163" text-anchor="middle" fill="currentColor" font-size="12">'+v+'</text>';
+ for(const [i,m] of paths.entries()){
+   const line=parts.map((r,j)=>(j?'L':'M')+x(r[1])+' '+y(stats[r[4]][m])+'H'+x(r[2]+1)).join('');
+   html+='<path d="'+line+'" stroke="'+colors[i]+'" stroke-width="'+(i===0?3:2)+'" fill="none" '+(m===12?'stroke-dasharray="5 4"':'')+'/>';
+ }
+ html+='<path d="M'+x(d)+' 8V144" stroke="currentColor" stroke-width="1.5"/></svg>';
+ chart.innerHTML=html+'<div class="key">'+['Total loss','Immediate destruction','Stock destruction · dashed'].map((t,i)=>'<span style="border-bottom:3px '+(i===2?'dashed':'solid')+' '+colors[i]+'">'+t+'</span>').join('')+'</div>';
+ chart.querySelector('svg').onclick=e=>{const box=e.currentTarget.getBoundingClientRect();setDistance(100+5901*((e.clientX-box.left)*690/box.width-42)/630);};
+}
+function setDistance(d){
+ d=Math.max(100,Math.min(6000,Math.round(d)));el('distance').value=el('slider').value=d;render();
+}
+function render(){
+ data=angles[el('angle').value];
+ const d=+el('slider').value, metric=+el('measure').value, enemy=el('enemy').value, dir=+el('dir').value;
+ const all=el('beyond').checked, pool=data[enemy][dir], name=roster[enemy];
+ el('match').textContent=dir?name+' → M1A2':'M1A2 → '+name;
+ const table=document.createElement('table');
+ table.innerHTML='<thead><tr><th>Round</th>'+order.map(i=>'<th><span class="wide">'+zones[i]+'</span><span class="tight">'+['Fr H','Side H','Rear H','Fr T','Side T','Rear T','Roof'][i]+'</span></th>').join('')+'</tr></thead>';
+ for(const [w,[gate,aux,arr,mode]] of Object.entries(pool)){
+  const tr=table.insertRow(), at=arr.filter(r=>r[1]<=d&&d<=r[2]), status=at[0][3];
+  const tag=[mode==='stock'?'Stock rules':'',gate?'':'Excluded',aux?'Aux':'',status?bands[status]:''].filter(Boolean).join(' · ');
+  tr.insertCell().innerHTML=weapons[w]+(tag?'<small>'+tag+'</small>':'');
+  for(const z of order){
+   const cell=tr.insertCell(), r=at.find(r=>r[0]===z);
+   if(!r){cell.className='na';cell.textContent='–';continue;}
+   if(status>1&&!all){cell.className='off';continue;}
+   const v=stats[r[4]][metric];cell.className='value';cell.style.setProperty('--mix',mix(v));cell.textContent=show(v,metric);
+   if(metric===0)cell.innerHTML+='<small>'+fmt(stats[r[4]][12])+'</small>';
+   if(metric===13&&v<0)cell.style.background='color-mix(in srgb,var(--warning,#cd7339) '+mix(v)+',var(--card,white))';
+   cell.style.cursor='pointer';cell.onclick=()=>{focusZone=z;el('ammo').value=w;render();};
+   cell.title=r[1]+'–'+r[2]+' m · '+show(v,metric);
+  }
+ }
+ const selected=pool[el('ammo').value], tracks=el('tracks');
+ el('chart').replaceChildren();tracks.replaceChildren();el('breaks').textContent='';
+ el('grid').replaceChildren(selected?table:document.createTextNode('No ammunition listed for this opponent.'));
+ el('axis').style.display=selected?'flex':'none';
+ breakdown(null,null,null);
+ if(!selected) return;
+ const at=selected[2].filter(r=>r[1]<=d&&r[2]>=d&&(all||r[3]<2));
+ const focus=at.find(r=>r[0]===focusZone)||at[0];
+ focusZone=focus?.[0]??selected[2][0][0];
+ breakdown(el('ammo').value,focusZone,focus);
+ plot(selected[2],d,focusZone,all);
+ const list=selected[2], cuts=new Set();
+ for(const z of order){
+  const parts=[];
+  for(const r of list.filter(r=>r[0]===z)){
+   const p=parts.at(-1);
+   if(p&&p[3]===r[3]&&stats[p[4]][metric]===stats[r[4]][metric])p[2]=r[2];else parts.push([...r]);
+  }
+  if(!parts.length) continue;
+  const row=document.createElement('div');row.className='strip';
+  row.innerHTML='<span>'+zones[z]+'</span><div class="track"></div>';
+  const line=row.lastChild;
+  for(const [,a,b,gate,k] of parts){
+   const v=stats[k][metric], btn=document.createElement('button'), span=(b-a+1)/5901;
+   btn.className='seg'+(gate===1?' ext':'');btn.style.width=(span*100)+'%';
+   btn.title=zones[z]+' · '+a+'–'+b+' m · '+bands[gate]+(gate<2||all?' · '+show(v,metric):'');
+   btn.setAttribute('aria-label',btn.title);
+   if(gate<2||all){btn.style.setProperty('--mix',mix(v));if(metric===13&&v<0)btn.style.backgroundColor='color-mix(in srgb,var(--warning,#cd7339) '+mix(v)+',var(--card,white))';if(span>.16){btn.textContent=show(v,metric);btn.style.textAlign='left';btn.style.paddingLeft='7px';}}
+   else btn.style.background='transparent';
+   btn.onclick=()=>{focusZone=z;setDistance(Math.floor((a+b)/2));};line.appendChild(btn);
+   if(a>100 && gate<=1 && parts.some(r=>r[2]===a-1 && r[3]<=1 && stats[r[4]][metric]!==v)) cuts.add(a);
+  }
+  const cursor=document.createElement('span');cursor.className='cursor';cursor.style.left=(d-100)/5901*100+'%';line.appendChild(cursor);tracks.appendChild(row);
+ }
+ el('info').textContent=metric===0?'Total loss includes immediate destruction, burnout, cook-off and abandonment. Smaller numbers show stock destruction. Pick a cell to chart that shot.':metric===13?'Change in percentage points from stock destruction. Green means more losses and amber means fewer.':metric===5?'Fire started includes fires that eventually go out.':'Conditional on a direct hit in each named zone.';
+ el('breaks').textContent=cuts.size>10?cuts.size+' changes within the firing window. First at '+Math.min(...cuts)+' m, last at '+Math.max(...cuts)+' m.':cuts.size?'Within the range window, probabilities change at '+[...cuts].sort((a,b)=>a-b).join(', ')+' m.':'Probabilities stay constant within the range window.';
+}
+el('slider').oninput=e=>setDistance(+e.target.value);el('distance').onchange=e=>setDistance(+e.target.value);
+el('enemy').onchange=el('dir').onchange=pick;
+el('angle').onchange=el('beyond').onchange=el('measure').onchange=el('ammo').onchange=render;pick();
+</script></body></html>

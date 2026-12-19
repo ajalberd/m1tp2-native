@@ -1,4 +1,9 @@
 #include "campaign_history.h"
+#include "crew.h"
+#include "deployment.h"
+#include "dynamic_campaign.h"
+#include "campaign_worker.h"
+#include "vehicle_damage.h"
 #include "campaign_director.h"
 #include "overlay_ui.h"
 #include "common.h"
@@ -196,8 +201,25 @@ void __cdecl Hook_ApplyFrontBranch(void* camp, const int32_t* branchRec) {
     reinterpret_cast<ApplyBranchFn>(kVaApplyFrontBranch)(camp, branchRec);
 }
 
+static void SyncDynamicEnter() {
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (!snap.valid) return;
+    if (g_cfg.enhancedCampaignMissions) {
+        DirectorTheaterSummary th{};
+        CampaignDirectorGetTheaterSummary(th);
+        if (th.valid) {
+            auto summary = dynamic::StrategicTheaterSummary::from(th);
+            dynamic::onCampaignEnter(snap, &summary);
+            return;
+        }
+    }
+    dynamic::onCampaignEnter(snap, nullptr);
+}
+
 void __cdecl Hook_ShowCampaignMap(void* camp) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
+    SyncDynamicEnter();
     g_mapScreenDepth++;
     reinterpret_cast<ShowCampMapFn>(addr::ShowCampaignMap)(camp);
     g_mapScreenDepth--;
@@ -213,6 +235,7 @@ int16_t __cdecl Hook_SelectServiceDialog(void* platoonSlot) {
 int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     CampaignDirectorOnBriefingEnter();
+    SyncDynamicEnter();
     if (g_cfg.enhancedCampaignMissions && g_cfg.interactiveOpsBoard) {
         if (!OverlayRunMissionSelectModal()) {
             return 0;
@@ -221,6 +244,7 @@ int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     g_briefingDepth++;
     int res = reinterpret_cast<ShowBriefingFn>(addr::ShowBriefingScreen)(camp, btlData, flags);
     g_briefingDepth--;
+    if (campaign_worker::active()) LogPrintf("[AUTOPILOT] Briefing returned %d\n", res);
     return res;
 }
 
@@ -233,7 +257,12 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
         won = (*reinterpret_cast<const int32_t*>(result) != 0);
         kia = (*reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(result) + 0x20) != 0);
     }
+    deploy::beforePostBattle(static_cast<uint8_t*>(camp));
     int res = reinterpret_cast<CampPostBattleFn>(addr::CampaignPostBattle)(camp, btlData, result);
+    deploy::afterPostBattle(static_cast<uint8_t*>(camp));
+    if (camp && IsReadablePtr(camp, 0x24))
+        LogPrintf("[CAMPAIGN] Post-battle result %d, platoon status %d\n", res,
+                  *reinterpret_cast<const int32_t*>(static_cast<uint8_t*>(camp) + 0x20));
     if (g_flankEvent.pending && camp && IsReadablePtr(camp, 0x520)) {
         const uint8_t* sub = reinterpret_cast<const uint8_t*>(camp) + 0x3F4;
         int w = std::max(0, *reinterpret_cast<const int32_t*>(sub + 0x04));
@@ -241,6 +270,9 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
         g_flankEvent.battles = w + l;
         g_flankEvent.pending = false;
     }
+    crew::finish(static_cast<uint8_t*>(camp),won,kia);
+    damage::finish(won,kia);
+    campaign_worker::afterPostBattle(static_cast<const uint8_t*>(camp));
     int bonusAdvance = CampaignDirectorOnBattleFinished(won, kia);
     if (bonusAdvance > 0 && won && !kia && res == 0 && camp && IsReadablePtr(camp, 0x520)) {
         uint8_t* c = reinterpret_cast<uint8_t*>(camp);
@@ -254,6 +286,22 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
             *reinterpret_cast<int32_t*>(fr + 0x10) -= applied;
             LogPrintf("[CAMPAIGN] Breakthrough bonus advance: front %d curNode %d -> %d (-%d)\n",
                       pf, cur, next, applied);
+        }
+    }
+    CampaignSnapshot after{};
+    CampaignGetSnapshot(after);
+    if (after.valid) {
+        if (g_cfg.enhancedCampaignMissions) {
+            DirectorTheaterSummary th{};
+            CampaignDirectorGetTheaterSummary(th);
+            if (th.valid) {
+                auto summary = dynamic::StrategicTheaterSummary::from(th);
+                dynamic::onPostBattle(after, &summary, won, kia);
+            } else {
+                dynamic::onPostBattle(after, nullptr, won, kia);
+            }
+        } else {
+            dynamic::onPostBattle(after, nullptr, won, kia);
         }
     }
     return res;
@@ -273,6 +321,10 @@ int __cdecl Hook_CampaignMainLoop(void* camp) {
     CampaignDirectorReset();
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     int res = reinterpret_cast<CampMainLoopFn>(addr::CampaignMainLoop)(camp);
+    if (campaign_worker::active()) LogPrintf("[AUTOPILOT] Campaign loop returned %d\n", res);
+    crew::reset();
+    deploy::reset();
+    dynamic::onCampaignLeave();
     g_activeCampaign = nullptr;
     g_flankEvent = {};
     CampaignDirectorReset();
@@ -293,6 +345,9 @@ static bool IsReadablePtr(const void* p, size_t bytes) {
 } // namespace
 
 void CampaignInstallHooks() {
+    crew::install();
+    deploy::install();
+    dynamic::install();
     // 1. Fix 1998 AI-front / 10 bug & soften Day 1-2 blitz snowball inside SimulateOtherFronts
     InstallCall(addr::CallAiFrontWinPct, reinterpret_cast<void*>(&Hook_GetWinPctForAiFronts));
     bool okSim    = InstallCallVerified(kVaCallSimOtherFronts, kVaSimulateOtherFronts,
@@ -349,6 +404,13 @@ void CampaignGetSnapshot(CampaignSnapshot& out) {
     int rawSvc = *reinterpret_cast<const int32_t*>(camp + 0x24);
     out.serviceBranch = (rawSvc >= 1 && rawSvc <= 3) ? rawSvc : 2;
 
+    // Compact profile identity, without writing any names to the repair file.
+    uint32_t key=2166136261u;
+    for (int i=0;i<32 && camp[i];++i) key=(key^camp[i])*16777619u;
+    for (int field : {out.theaterId,out.difficulty,out.serviceBranch})
+        key=(key^uint32_t(field))*16777619u;
+    out.repairKey=key;
+
     // Determine next unfired campaign checkpoint (matches 0x429DE0 & 0x429EC0 tables at 0x4866A8..0x486707)
     static const int kCpBattles[4] = { 10, 14, 21, 30 };
     static const int kCpHours[4]   = { 100, 175, 240, 480 };
@@ -400,11 +462,11 @@ void CampaignGetSnapshot(CampaignSnapshot& out) {
         std::snprintf(out.flankEventText, sizeof(out.flankEventText), "%s", g_flankEvent.text);
     }
     if (g_history.observe(out)) {
-        const char* tmp = "m1tp2_campaign.bin.tmp";
-        if (FILE* f=std::fopen(tmp,"wb")) {
+        const std::string save=damage::gameFile(reportName), temp=save+".tmp";
+        if (FILE* f=std::fopen(temp.c_str(),"wb")) {
             bool written=std::fwrite(&g_history,sizeof g_history,1,f)==1;
-            if (std::fclose(f) || !written || !MoveFileExA(tmp,reportName,MOVEFILE_REPLACE_EXISTING))
-                DeleteFileA(tmp);
+            if (std::fclose(f) || !written || !MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING))
+                DeleteFileA(temp.c_str());
         }
     }
     if (g_history.count>1) {
@@ -412,6 +474,10 @@ void CampaignGetSnapshot(CampaignSnapshot& out) {
         out.previousBattles=prev.battles();
         out.previousWins=prev.wins;
     }
+}
+
+const uint8_t* CampaignRoster() {
+    return IsReadablePtr(g_activeCampaign,0x3f4) ? g_activeCampaign : nullptr;
 }
 
 bool CampaignIsActive() {

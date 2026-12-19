@@ -1,7 +1,11 @@
+#include "proving_grounds.h"
 #include "radio_chatter.h"
+#include "crew.h"
+#include "campaign_tactics.h"
 #include "common.h"
 #include "patch.h"
 #include "hit_feedback.h"
+#include "gunfire.h"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -828,6 +832,8 @@ struct ProjOwner { int32_t proj; int32_t shooter; };
 ProjOwner g_projOwners[256];
 int       g_projHead = 0;
 int32_t   g_currentShooter = 0;
+bool      g_shellAllocated = false;
+int       g_currentAmmo = -1;
 int32_t   g_lastFriendlyFire = -1000000;
 
 int32_t ShooterOf(int32_t proj) {
@@ -1007,11 +1013,45 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     const uint8_t* v = FindObject(static_cast<int32_t>(target));
     bool aliveBefore = v && AliveOf(v);
     uint32_t dmgBefore = v ? DamageOf(v) : 0;
+    range::Hit impact{};
+    bool direct = site == 0x409837 && a7 == 7 && a2<69 && int(a6)>=0;
+    bool inspect = (range::active() || (direct && damage::enabled())) && v && aliveBefore && ObjType(v) == 1;
+    if (inspect) {
+        impact.projectile = proj;
+        impact.vehicle = reinterpret_cast<uint32_t>(v);
+        impact.owner = ShooterOf(proj);
+        if (!impact.owner) {
+            const auto* missile = FindObject(proj);
+            if (missile && ObjType(missile) == 6) impact.owner = Rd<uint32_t>(missile, 0x158);
+        }
+        impact.weapon = static_cast<int>(a2);
+        impact.splash = site == kApplyHitSplashSite;
+        if (direct && damage::enabled()) {
+            auto& d=impact.detail;
+            d.direct=true;
+            d.travel=int(a6);
+            d.dx=int(a3);
+            d.dz=int(a5);
+            d.offset=reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t,uint32_t)>(0x458da7)(a3,a4,a5);
+            d.seed=mem<unsigned>(0x511700)^target^(proj*0x9e3779b9u);
+        }
+        if (range::automated() && TankDataOf(v)) {
+            // Preserve the exact inputs before ApplyHit consumes any random rolls.
+            auto dist = reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t,uint32_t)>(0x458da7);
+            LogPrintf("[RANGE-INPUT] projectile=%u unit=%d armor=%d ammo=%u travel=%d offset=%d flags=%u rng=%u dx=%d dy=%d dz=%d hull=%u turret=%u\n",
+                      proj,Rd<int>(v,0x74),Rd<int>(TankDataOf(v),0x84),a2,int(a6),dist(a3,a4,a5),a7,
+                      mem<unsigned>(0x511700),int(a3),int(a4),int(a5),Rd<unsigned>(v,0x4c),Rd<unsigned>(v,0x78));
+        }
+        range::beginHit(impact);
+    }
+    if (direct && v && aliveBefore && ObjType(v)==1)
+        crew::hit(ShooterOf(proj),reinterpret_cast<unsigned>(v),int(a2));
     reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, a3, a4, a5, a6, a7);
+    bool simulatedDamage = inspect && range::endHit(impact, !AliveOf(v), DamageOf(v) & ~dmgBefore);
     if (v) OnHit(static_cast<int32_t>(target), aliveBefore, dmgBefore, static_cast<int32_t>(proj), site == kApplyHitSplashSite);
     if (v) HitFeedbackOnApplyHit(static_cast<int32_t>(target), static_cast<int32_t>(proj), static_cast<int32_t>(a2),
                                  static_cast<int32_t>(a3), static_cast<int32_t>(a4), static_cast<int32_t>(a5),
-                                 site == kApplyHitSplashSite, aliveBefore, dmgBefore);
+                                 site == kApplyHitSplashSite, aliveBefore, dmgBefore, simulatedDamage, impact.detail.penetrated && !impact.protectedHit);
 }
 
 // SpawnShell(..., param_7 = firing Vehicle*, ...): remember the shooter while the shell object is created.
@@ -1019,7 +1059,25 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
                              uint32_t a5, uint32_t shooterVeh, uint32_t a7, uint32_t a8) {
     const uint8_t* s = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(shooterVeh));
     g_currentShooter = Valid(s) ? Rd<int32_t>(s, 0x00) : 0;
+    g_shellAllocated = false;
+    g_currentAmmo = static_cast<int>(a7);
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
+    // SpawnShell receives the transformed muzzle and the actual ammo row.
+    // Its nested SpawnObject callback confirms the shot survived pool pressure.
+    if (g_shellAllocated)
+        gunfire::pool.record(mem<uint32_t>(addr::g_GameTicks), g_currentShooter, Rd<int32_t>(s, 0x38), a7,
+                             {int32_t(a2) / 256.f, int32_t(a3) / 256.f, int32_t(a4) / 256.f});
+    g_currentShooter = 0;
+}
+
+void __cdecl Hook_SpawnMissile(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_t y,
+                                uint32_t z, uint32_t shooter, uint32_t weapon, uint32_t flags) {
+    const auto* s = reinterpret_cast<const uint8_t*>(shooter);
+    if (range::active() && Valid(s)) {
+        g_currentShooter = Rd<int32_t>(s, 0);
+        g_currentAmmo = static_cast<int>(weapon);
+    }
+    reinterpret_cast<Fwd8Fn>(0x407530)(yaw,pitch,x,y,z,shooter,weapon,flags);
     g_currentShooter = 0;
 }
 
@@ -1119,11 +1177,20 @@ int32_t RadioShooterOf(int32_t projectileId) { return ShooterOf(projectileId); }
 
 void RadioNoteProjectile(void* obj) {
     if (!g_currentShooter || !Valid(obj)) return;
+    g_shellAllocated = true;
+    crew::shot(g_currentShooter,g_currentAmmo);
+    if (range::active()) range::shot(g_currentShooter, Rd<uint32_t>(static_cast<const uint8_t*>(obj),0), g_currentAmmo);
     g_projOwners[g_projHead] = ProjOwner{ Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter };
     g_projHead = (g_projHead + 1) & 255;
 }
 
-void RadioInstallHooks() {
+bool RadioRangeMissileHook(bool enable) {
+    constexpr uint32_t site = 0x416674, original = 0x407530;
+    auto hook = reinterpret_cast<uint32_t>(&Hook_SpawnMissile);
+    return InstallCallVerified(site,enable ? original : hook,reinterpret_cast<void*>(enable ? hook : original));
+}
+
+bool RadioInstallHooks() {
     int ok = 0, total = 0;
     auto add = [&](uint32_t site, uint32_t expected, void* fn) {
         ++total;
@@ -1132,7 +1199,9 @@ void RadioInstallHooks() {
     add(addr::CallNewTargetVoice, addr::PlayPhrase, reinterpret_cast<void*>(&Hook_NewTargetVoice));
     add(addr::CallArtilleryImpact, addr::ImpactExplosion, reinterpret_cast<void*>(&Hook_ArtilleryImpact));
     for (uint32_t s : kGameVoiceSites)    add(s, addr::PlayPhrase, reinterpret_cast<void*>(&Hook_GameVoice));
+    int beforeHits = ok;
     for (uint32_t s : kApplyHitSites)     add(s, kApplyHit, reinterpret_cast<void*>(&Hook_ApplyHit));
+    bool hitsReady = (ok - beforeHits == int(sizeof(kApplyHitSites) / sizeof(*kApplyHitSites)));
     for (uint32_t s : kSpawnShellSites)   add(s, kSpawnShell, reinterpret_cast<void*>(&Hook_SpawnShell));
     for (uint32_t s : kPlatoonOrderSites) add(s, kPlatoonOrder, reinterpret_cast<void*>(&Hook_PlatoonOrder));
     for (uint32_t s : kEngageSectorSites) add(s, kPostToGroup, reinterpret_cast<void*>(&Hook_EngageSector));
@@ -1140,9 +1209,17 @@ void RadioInstallHooks() {
     add(kCallPlatoonTitle, kDrawText, reinterpret_cast<void*>(&Hook_PlatoonTitle));
     LogPrintf("[RADIO] Radio chatter hooks installed on %d/%d call sites (%s)\n", ok, total,
               g_cfg.radioChatter ? "enabled" : "disabled in INI");
+    return hitsReady;
+}
+
+void RadioOnDelayedLoss(unsigned id,unsigned priorDamage,unsigned projectile) {
+    OnHit(int32_t(id),true,priorDamage,int32_t(projectile),false);
 }
 
 void RadioOnMissionStart() {
+    tactics::start();
+    crew::start();
+    damage::start();
     std::memset(g_queue, 0, sizeof(g_queue));
     std::memset(g_projOwners, 0, sizeof(g_projOwners));
     g_platoonCount = 0;
@@ -1160,10 +1237,14 @@ void RadioOnMissionStart() {
 }
 
 void RadioOnMissionEnd() {
+    tactics::end();
     LogPrintf("[RADIO] Mission summary: %u radio calls made, %u dropped\n", g_radioStats.callsSent, g_radioStats.callsDropped);
 }
 
 void RadioOnFrame() {
+    tactics::frame();
+    crew::frame();
+    damage::frame();
     if (!FindObject(PlayerId())) return;  // not in a mission scene
     if (!g_rowsInstalled) {
         g_rowsInstalled = true;

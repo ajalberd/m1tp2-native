@@ -1,4 +1,5 @@
 #include "vehicle_driving.h"
+#include "crew.h"
 #include "common.h"
 #include "glide_gl.h"
 #include "net_lan.h"
@@ -160,6 +161,17 @@ struct FastBlocked {
             orgX = mem<int>(addr::g_WorldOriginX);
             orgZ = mem<int>(addr::g_WorldOriginZ);
         }
+    }
+
+    bool elevation(float x,float z,float& out) const {
+        if (!grid) return false;
+        float u=(x*units-orgX)/kTile,v=(z*units-orgZ)/kTile;
+        if (u<0 || v<0 || u>=64 || v>=64) return false;
+        int ix=int(u), iz=int(v);
+        u-=ix; v-=iz;
+        const auto* h=&mem<int>(addr::g_WorldHeights)+(iz*65+ix);
+        out=(h[0]*(1-std::max(u,v))+h[66]*std::min(u,v)+(u>v?h[1]:h[65])*std::abs(u-v))/units;
+        return true;
     }
 
     inline int operator()(int wx, int wz) const {
@@ -527,7 +539,9 @@ int steer(uint32_t self, int stock, int* yield, Blocked blockedFn) {
 
     // Effective lookahead stays >= 18m even when stalled nose-first against a concave forest/lake wall
     float effSpeed = std::max(speed, 2.5f);
-    float reach = std::min(goal, std::clamp(10.f + effSpeed * 3.f, 18.f, 60.f));
+    auto crewSkill=crew::skills(mem<unsigned>(self));
+    float proficiency=crewSkill ? std::max(0,crewSkill->driver)/3.f : 0.f;
+    float reach = std::min(goal, std::clamp(10.f + effSpeed * (3.f+proficiency), 18.f, 60.f+10.f*proficiency));
     float heading = mem<uint32_t>(self + 0x4C) * radians;
     float fwdX = -std::sin(heading), fwdZ = -std::cos(heading);
 
@@ -616,6 +630,26 @@ int steer(uint32_t self, int stock, int* yield, Blocked blockedFn) {
         }
     }
 
+    // Only ease off on the final straight approach to an assigned position.
+    // Do not redirect the tank, change its orders or override a collision.
+    if (crewSkill && crewSkill->driver>=2 && goal<=27 && speed>0 && !stock && !macroDetour &&
+        straight>=1 && blocked.grid && (gx*fwdX+gz*fwdZ)>.95f*goal) {
+        auto id=mem<unsigned>(self+0x88);
+        auto target=id && id!=UINT32_MAX ? reinterpret_cast<unsigned(__cdecl*)(unsigned)>(addr::FindObjectById)(id) : 0;
+        if (target && mem<int>(target+0x38)==1) {
+            float dx=mem<int>(target+0x40)/units-x, dz=mem<int>(target+0x48)/units-z;
+            float range=std::hypot(dx,dz),base;
+            if (range>120 && (dx*fwdX+dz*fwdZ)>.85f*range && blocked.elevation(x,z,base)) {
+                float high=0,slope=(mem<int>(target+0x44)/units-base)/range;
+                for (float d=8;d<=64;d+=8) {
+                    float height;
+                    if (!blocked.elevation(x+dx*d/range,z+dz*d/range,height)) break;
+                    high=std::max(high,height-base-d*slope);
+                }
+                if (crewSkill->useCrest(goal,high)) return -5; // 0x41bfc2 crawl
+            }
+        }
+    }
     // If completely clear ahead and moving (or stock driver isn't flagging an obstacle), keep stock behavior
     if (!macroDetour && straight >= 1.f && (speed >= 0.5f || stock == 0)) return stock;
     // If stopped on completely open ground with no terrain/obstacle blockage near goal direction, leave stock alone
@@ -652,7 +686,7 @@ int steer(uint32_t self, int stock, int* yield, Blocked blockedFn) {
         }
         float goalDot = (dx * steerGx + dz * steerGz) / steerGoal;
         float turnPen = std::abs(degrees) * (trapped ? .0035f : .006f);
-        float score = clear * 5.5f + openBonus + goalDot * 1.35f - turnPen;
+        float score = clear * 5.5f + openBonus + goalDot * (1.35f+.45f*proficiency) - turnPen;
         if (previous && degrees != 180 && ((previous < 0) == (degrees < 0))) score += trapped ? .65f : .25f;
         if (score <= best + .0001f) continue;
         best = score;
@@ -664,7 +698,23 @@ int steer(uint32_t self, int stock, int* yield, Blocked blockedFn) {
     return turn;
 }
 
+// 0x41c511 uses the acceleration divisor to brake from reverse.
+// At 100 Hz integer division can yield zero every frame, leaving a
+// manually halted tank rolling backwards forever. Apply the forward
+// brake rate to this stalled step. Native physics settles the last 0.89 m/s.
+int reverseBrake(int speed,int dt,int acceleration) {
+    if (speed>=-227 || dt<=0 || acceleration<2 || -int64_t(speed)*dt>=acceleration/2) return speed;
+    return std::min(0,speed+std::max(1,1140*std::min(dt,20)/300));
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
+    if (installed && mem<unsigned>(self)==mem<unsigned>(addr::g_PlayerVehicleId) &&
+        mem<int>(self+0x294)==0x22 && !NetLanSessionActive()) {
+        auto td=mem<unsigned>(self+0x288);
+        if (td && !(mem<int>(td+0x14)&127)) {
+            auto& speed=mem<int>(self+0x70);
+            speed=reverseBrake(speed,mem<int>(0x4810cc),mem<int>(td+0xa4));
+        }
+    }
     int stock = reinterpret_cast<decltype(&driver)>(0x41B320)(self, yield, contact);
     if (!installed || !g_cfg.betterDriving || NetLanSessionActive()) return stock;
     // Keep vehicle-to-vehicle bump physics intact (*contact > 0), but allow escaping forest/wall pin (*contact <= 0)

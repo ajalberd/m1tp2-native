@@ -1,4 +1,7 @@
+#include "campaign_worker.h"
+#include "proving_grounds.h"
 #include "common.h"
+#include "campaign_tactics.h"
 #include "patch.h"
 #include "heap_guard.h"
 #include "vfs_mod.h"
@@ -219,6 +222,8 @@ void LoadConfig() {
             if (_stricmp(key, "AtmosphericHaze") == 0) g_cfg.atmosphericHaze = std::atoi(val) != 0;
             if (_stricmp(key, "RealisticThermal") == 0) g_cfg.realisticThermal = std::atoi(val) != 0;
             if (_stricmp(key, "RealisticSight") == 0) g_cfg.realisticSight = std::atoi(val) != 0;
+            if (_stricmp(key, "EnhancedDamage") == 0) g_cfg.enhancedDamage = std::atoi(val) != 0;
+            if (_stricmp(key, "IndividualCrew") == 0) g_cfg.individualCrew = std::atoi(val) != 0;
             if (_stricmp(key, "RealisticCombatAI") == 0) g_cfg.realisticCombatAI = std::atoi(val) != 0;
             if (_stricmp(key, "TerrainRelief") == 0)   g_cfg.terrainRelief   = std::clamp(std::atoi(val), 0, 2);
             if (_stricmp(key, "TerrainDetail") == 0)   g_cfg.terrainDetail   = std::atoi(val) != 0;
@@ -325,6 +330,8 @@ void SaveConfig() {
     std::fprintf(f, "RealisticThermal = %d\n", g_cfg.realisticThermal ? 1 : 0);
     std::fprintf(f, "# RealisticSight: gunner's primary sight with true optical field, larger eyepiece and GPS data line\n");
     std::fprintf(f, "RealisticSight = %d\n", g_cfg.realisticSight ? 1 : 0);
+    std::fprintf(f, "EnhancedDamage = %d\n", g_cfg.enhancedDamage ? 1 : 0);
+    std::fprintf(f, "IndividualCrew = %d\n", g_cfg.individualCrew ? 1 : 0);
     std::fprintf(f, "RealisticCombatAI = %d\n", g_cfg.realisticCombatAI ? 1 : 0);
     std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
     std::fprintf(f, "TerrainRelief = %d\n", g_cfg.terrainRelief);
@@ -424,8 +431,10 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::VideoSDLInstallHooks();
     m1::GlideGLInstallHooks();
     m1::VehicleDrivingInstallHooks();
+    m1::tactics::install();
     m1::DiagnosticsInstallHooks();
-    m1::RadioInstallHooks();
+    if (m1::RadioInstallHooks()) m1::range::install();
+    m1::campaign_worker::install();
     m1::HitFeedbackInstallHooks();
     m1::RealisticSightInstallHooks();
     m1::NetLanInstallHooks();

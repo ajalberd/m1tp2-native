@@ -35,6 +35,7 @@
 #include <thread>
 #include <vector>
 #include "launcher_desk.h"
+#include "range_controls.h"
 
 namespace {
 
@@ -62,6 +63,8 @@ struct LauncherCfg {
     bool effectLighting = true;
     bool daylightShadows = true;
     bool ambientOcclusion = true;
+    bool enhancedDamage = true;
+    bool individualCrew = true;
     bool wreckLighting = true;
     bool weatherLighting = true;
     bool atmosphericHaze = true;
@@ -212,6 +215,8 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "EffectLighting") == 0) c.effectLighting = std::atoi(v) != 0;
             if (_stricmp(k, "DaylightShadows") == 0) c.daylightShadows = std::atoi(v) != 0;
             if (_stricmp(k, "AmbientOcclusion") == 0) c.ambientOcclusion = std::atoi(v) != 0;
+            if (_stricmp(k, "EnhancedDamage") == 0) c.enhancedDamage = std::atoi(v) != 0;
+            if (_stricmp(k, "IndividualCrew") == 0) c.individualCrew = std::atoi(v) != 0;
             if (_stricmp(k, "WreckLighting") == 0) c.wreckLighting = std::atoi(v) != 0;
             if (_stricmp(k, "WeatherLighting") == 0) c.weatherLighting = std::atoi(v) != 0;
             if (_stricmp(k, "AtmosphericHaze") == 0) c.atmosphericHaze = std::atoi(v) != 0;
@@ -302,6 +307,8 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "EffectLighting = %d\n", c.effectLighting ? 1 : 0);
     std::fprintf(f, "DaylightShadows = %d\n", c.daylightShadows ? 1 : 0);
     std::fprintf(f, "AmbientOcclusion = %d\n", c.ambientOcclusion ? 1 : 0);
+    std::fprintf(f, "EnhancedDamage = %d\n", c.enhancedDamage ? 1 : 0);
+    std::fprintf(f, "IndividualCrew = %d\n", c.individualCrew ? 1 : 0);
     std::fprintf(f, "WreckLighting = %d\n", c.wreckLighting ? 1 : 0);
     std::fprintf(f, "WeatherLighting = %d\n", c.weatherLighting ? 1 : 0);
     std::fprintf(f, "AtmosphericHaze = %d\n", c.atmosphericHaze ? 1 : 0);
@@ -993,6 +1000,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     int   selCard       = 0; // 0 = M1TP2, 1 = War College
     bool  showKeysModal = false;
     float keysZoom      = 0.0f; // 0.0 = Fit to Window, >0 = manual scale factor (1.0 = native 1920x1080)
+    m1::range::Setup rangeSetup;
+    rangeSetup.maneuver = true;
+    bool rangeModal = false;
     int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit
     std::string statusNote;
 
@@ -1062,6 +1072,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 RefreshJoyList();
             }
             if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (rangeModal) continue; // ImGui owns keys inside the range setup modal
                 if (ev.key.scancode == SDL_SCANCODE_ESCAPE) {
                     if (desk.open) {
                         desk.open=false;
@@ -1710,6 +1721,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Flash and explosion lighting", &cfg.effectLighting);
                         ImGui::Checkbox("Daylight shading and cast shadows", &cfg.daylightShadows);
                         ImGui::Checkbox("Ambient occlusion", &cfg.ambientOcclusion);
+                        ImGui::Checkbox("Enhanced damage (single player)", &cfg.enhancedDamage);
+                        ImGui::Checkbox("Individual campaign crews", &cfg.individualCrew);
                         ImGui::Checkbox("Burning wreck light", &cfg.wreckLighting);
                         ImGui::Checkbox("Weather-dependent sunlight", &cfg.weatherLighting);
                         ImGui::Checkbox("Atmospheric haze", &cfg.atmosphericHaze);
@@ -1971,12 +1984,39 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 if (!canLaunch) ImGui::EndDisabled();
 
                 ImGui::SameLine();
+                if (ImGui::Button("PROVING GROUNDS", {S(192), S(46)})) {
+                    rangeModal = true;
+                    ImGui::OpenPopup("Proving Grounds");
+                }
+                ImGui::SetNextWindowSize({S(542),0},ImGuiCond_Appearing);
+                if (ImGui::BeginPopupModal("Proving Grounds",&rangeModal,ImGuiWindowFlags_AlwaysAutoResize)) {
+                    ImGui::TextColored(launcher::sand,"SINGLE PLAYER    /    GUNNERY RANGE");
+                    ImGui::TextWrapped("In the game, choose Training, then Proving Grounds. This replaces the first training exercise for this session only.");
+                    ImGui::Spacing();
+                    m1::range::controls(rangeSetup);
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("Protected hits show predicted damage. Press F12 in the range to change settings, reset or review impacts.");
+                    ImGui::Spacing();
+                    ImGui::BeginDisabled(!hasGame);
+                    if (ImGui::Button("Launch with range enabled",{S(256),S(38)})) {
+                        launchChoice = 3;
+                        running = false;
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel",{S(104),S(38)})) {
+                        rangeModal = false;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndPopup();
+                } else rangeModal = false;
+                ImGui::SameLine();
                 if (!statusNote.empty()) {
                     ImGui::AlignTextToFramePadding();
                     ImGui::TextColored(ImVec4(0.48f, 0.94f, 0.62f, 1.0f), "  %s", statusNote.c_str());
                 } else {
                     ImGui::AlignTextToFramePadding();
-                    ImGui::TextDisabled("  Tip: Press F12 anytime in-game for settings & Quick Keys");
+                    ImGui::TextDisabled("  F12 opens in-game settings");
                 }
 
                 ImGui::SameLine();
@@ -2023,6 +2063,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     SDL_DestroyWindow(win);
     SDL_Quit();
 
+    if (launchChoice == 3) {
+        // Process-local configuration. A regular launch never inherits range settings from disk.
+        if (!SetEnvironmentVariableA("M1TP2_RANGE", rangeSetup.encode().c_str())) return 1;
+        return LaunchMainGame(dir) ? 0 : 1;
+    }
     if (launchChoice == 0) return LaunchMainGame(dir) ? 0 : 1;
     if (launchChoice == 1) return LaunchWarCollege(dir) ? 0 : 1;
     return 0;

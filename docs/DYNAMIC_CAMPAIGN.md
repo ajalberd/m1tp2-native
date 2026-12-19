@@ -1,0 +1,258 @@
+# Dynamic Campaign — Design & Progress Log
+
+A strategic campaign layer for M1TP2, inspired by XCOM's management loop, Falcon 4.0's living front and Close Combat's persistent units. The player stays a platoon commander. Higher headquarters fights the wider war. The player manages people, vehicles, attachments and commitments.
+
+This is a living document. Every system lists its status, what has been verified in the game and what is still open. Update the relevant section whenever a piece is designed, built or verified. Add a dated entry to the [decision log](#10-decision-log) for anything that changes direction.
+
+**Status key:** 💡 Idea · 📐 Designed · 🔧 In progress · 🧪 Prototyped (works in a test, not wired in) · ✅ Verified in game · ⛔ Blocked
+
+---
+
+## 1. Goals
+
+1. **One continuous war.** Losses, wrecks, captured towns and depleted enemy formations carry forward.
+2. **Choices with costs.** You can't take every mission. Resting, waiting for a tank and pushing on short-handed are all real options with real consequences.
+3. **Stay a tank sim.** The strategic layer frames battles. It never replaces them.
+4. **Don't break what works.** Lives behind a launcher option: *Original*, *Enhanced* (current director) and *Dynamic*. Native saves stay loadable.
+5. **Testable headless.** The strategic engine runs without the renderer so thousands of campaigns can be auto-simulated for balance.
+
+## 2. The core loop (first playable target)
+
+1. Intelligence reports an enemy formation.
+2. The player picks from a mission board. Some missions expire.
+3. The tactical battle is generated from that formation's actual remaining forces.
+4. Casualties, damage and crew changes are recorded permanently.
+5. The strategic map updates and the clock advances.
+6. The enemy responds.
+7. The next board reflects what happened.
+
+Everything else is built on top of this loop working end to end.
+
+## 3. Development theater: Poland
+
+**Decision (2026-12-19): Poland is the development theater.** 
+
+| Theater | Front nodes (R/B/G/Y) | Stock towns | Coalition armor | Night/terrain variety | Verdict |
+|---|---|---:|---|---|---|
+| **Poland** | 32 / 30 / 28 / 18 | **377** | Leopard 2A5, Challenger II, Marder, Warrior | Forest, villages, rivers | **Pick** |
+| Mold | 38 / 35 / 27 / 17 | 134 | Leopard/Marder | Hilly, sparser | Good second theater |
+| Vlad | 29 / 33 / 28 / 27 | 241 | None wired | Dense, but not a director theater yet | Later |
+| Egypt | 42 / 51 / 48 / 47 | 20 | None | Open desert | Too empty for persistent towns |
+| Iraq | 25 / 22 / 27 / 23 | 19 | None | Open desert | Too empty |
+| NTC | 29 / 30 / 28 / 18 | 5 | None | Training area | Not a war |
+
+Why Poland:
+
+- **Dense, named geography.** 377 towns (53 large, 38 medium, 284 villages) give persistent objectives that a player can recognize when they return. Desert theaters have almost nothing to hold or lose.
+- **Compact proving ground.** Five consecutive front positions sit near a depot, villages, an airfield and an industrial site. That is enough for the "wait for a tank vs. protect the supply route" decision to matter in a small area.
+- **Coalition support already works.** The director already attaches German and British platoons in Poland, so the attachment economy can be tested immediately.
+- **Most existing work lives here.** The populated-world corridors, the defense-mission generator and the campaign tactical AI have all been tested in Poland.
+- **Short fourth front (18 nodes).** Gives a natural "quiet sector" that the enemy can reinforce or the player can be rotated to.
+
+Risks: Poland's forest cover makes night engagements unreliable (see §9). Desert theaters will need separate tuning for long-range engagements once Poland works.
+
+## 4. Platoon readiness: wait, or go short-handed
+
+The player's favorite idea, and the most XCOM part of the design. After a battle, damaged or destroyed tanks need time. The board always offers a choice:
+
+| Option | Clock | Effect |
+|---|---|---|
+| **Rest and refit** | +12–24 h | Repairs progress, replacements arrive, wounded crew recover. Other fronts keep moving without you. Missions on the board may expire. |
+| **Go short-handed** | +0 h | Deploy only the ready tanks (3, 2 or 1). Damaged tanks keep repairing in the rear. |
+| **Go with damaged tanks** | +0 h | Deploy everything, carrying over wear, broken sights or reduced mobility. Higher risk of losing the vehicle. |
+| **Request attachment** | Command points | Fill the gap with a coalition or US platoon if one is nearby and not depleted. |
+
+The choice should be shown per tank on the platoon screen, for example:
+
+| Tank | Crew | Condition | Ready in |
+|---|---|---|---|
+| Alpha 11 | Veteran | Operational | Now |
+| Alpha 12 | Regular | Thermal sight damaged | 12 h |
+| Alpha 13 | Rookie | Destroyed, replacement en route | 24 h |
+| Alpha 14 | Elite | Operational | Now |
+
+### Crews and tanks are separate ✅
+
+**Your crew always deploys. Your tank doesn't have to.**
+
+The tank numbers are arbitrary, but the crews aren't. "Tank 1" in the engine is the player's crew. The game puts the player in the tank whose debrief slot matches the `MACHINE` number (`0x40FF70`, called at battle start from `0x4267B8`), and the campaign ends if crew 1's commander is killed. Leaving slot 1 empty leaves the player with no vehicle, and the game stalls on the map screen (seen in live tests). So deployment choices pick **crews**. Crews 2–4 can stay behind in any combination.
+
+Tanks (hulls) are interchangeable. The stock campaign never records a lost tank and replaces it for free. Only our repair record ties damage to a slot. When repairs load at battle start, tanks are reassigned (`deploy::assignHulls`, applied in `vehicle_damage.cpp`):
+
+1. The player's crew gets first pick, then the other crews going out, then the crews staying behind.
+2. A crew only swaps for a tank with strictly less wear, so a healthy platoon never shuffles.
+3. It takes from the lowest-priority crew first, so a crew staying behind gives up its tank before a crew that is going out.
+4. Wear and accumulated repair hours move with the tank. Crew records never move.
+
+Examples:
+- Crew 1's tank is damaged and crew 3 stays behind: crew 1 takes tank 3, and crew 3 stays with the damaged tank.
+- Crew 1's tank is damaged and everyone goes: crew 1 takes tank 4, and crew 4 goes out in the damaged tank.
+
+F12 → Crew previews the assignment and the estimated repair time before the battle. During the battle it lists any crew in another tank.
+
+Still open: whether the player should ever choose a specific tank by hand. For now the best available tank is picked automatically.
+
+### How it works ✅ (Phase 0, 2026-12-19)
+
+Implemented in `src/deployment.cpp` / `deployment.h`.
+
+| Step | Engine fact | What we do |
+|---|---|---|
+| Spawn | The battle loader calls `CreatePlatoon` (`0x41D630`) at `0x40C7CE`. Spawn (`0x41DA24`) sets `TankData+0xE8 = member index + 1` only for player-side platoons `0`, `79`, `104` (4, 2, 1 × M1A2). | The first player `PLATOON: 0` of a battle becomes `79` or `104`. For 3 tanks, entry 79 gets a third M1A2 just while it spawns (table `0x4847E0`, units at `+8`). Each tank's `+0xE8` is then rewritten to its **real** tank number. |
+| Debrief | Inside `0x40EB20`, `0x40EFAB` first copies the **first four friendly vehicles in object order** into four 0x1C-byte slot results at `0x87AA14` (result struct `0x87A590 + 0x484`): unit, callsign, status (1 ok, 2 damaged, 3 lost), four crew-dead flags in `TankData+0x2C,28,24,20` order. `0x40EFE8–0x40F0CA` rebuilds them by slot only if `[0x486E50]&0x8000` and `[0x4891D0]≠0`. **`0x4891D0` is never set in single player**, so stock campaigns always use object order. The slot loop also has a stock bug: a missing slot gets data from the last object scanned. | Hooked at `0x40EFCD`, before that check, so it runs in every battle. `Impl_DeploySlotResults` finds each slot on the player's side (`[0x486E50]&0xC000`) by `TankData+0xE8`. A slot that stayed behind is written as intact with no casualties. Returns to `0x40F0CA`. |
+| Crew status | `0x429C20` copies each slot's dead flags into crew status (`member+0x35`) for **all four** tanks. | — |
+| Practice | `0x429FD0` adds practice to **all 16** crewmen, whether they fought or not. | The 236-byte records (`campaign+0x44+236·t`) of tanks that stayed behind are saved before `CampaignPostBattle` and restored after it. Milestone promotions (`0x42A120`) run later and still apply to everyone. |
+| Our crew bonus | `crew.cpp` reads the slot from `TankData+0xE8`. | Unchanged. It now sees real tank numbers. |
+| Repairs | `m1tp2_repairs.bin` used spawn order. The battle read it from `Game\` while the campaign screens wrote it to the game folder, so **no campaign battle ever loaded its repair record** (a bug in the mod that predates Phase 0, found by the playtest). | Always opened by full game-folder path (`damage::gameFile`). The theater state and campaign history files got the same fix. Keyed by real tank, with tanks reassigned so the deploying crews get the best ones (see above). Tanks left behind keep repairing on the campaign clock. Leftover hours carry over (`Repairs::rest`, appended; older files still load), so short battles don't round the repair away. |
+| Stock tank losses | The stock campaign never records a lost **tank**, only crew deaths. Vehicles are replaced for free. | Unchanged for now. Readiness timers come in Phase 5. |
+
+**Player control:** F12 → Crew → *Next battle deployment*. The choice applies to one battle, then resets to the whole platoon. For tests, `M1TP2_DEPLOY=124` sets it from the environment.
+
+### Verification
+
+- **Unit tests** (`tests/campaign_test.cpp`): mask parsing, spawn order, platoon choice, byte-exact record restore, accumulated rear repairs, old repair files, and tank swaps (no shuffling when healthy, the player always ends up with the least worn tank, every tank still assigned to exactly one crew).
+- **Live fixtures** (`tools/run_range.py --battle`, Poland, private game copy, `M1TP2_DEPLOY` + `M1TP2_DEPLOY_CASUALTY`). Six runs: 1-2-4, 1-3-4, 1-2-3, 1-3, 1-2 and 1 alone. Each kills the gunner of one deployed tank. Every run:
+  - spawned the right number of tanks and mapped every slot,
+  - recorded the casualty on the correct **real** tank,
+  - recorded the tanks left behind as intact,
+  - ran the native `0x429C20` and `0x429FD0` on copies of all three saved campaigns in `pltrcd.dat`, with the tanks left behind coming back byte-for-byte unchanged.
+- **Regressions:** a full-platoon control fixture, a Poland range run (same result as the previous build) and an Iraq T-72 engagement (2 shots, 2 hits, 1 kill) all ran normally.
+- **Campaign playtest ✅** (`tools/run_campaign.py`, see below). A brand-new Poland campaign, Medium, played for two battles in a private game copy:
+  - **Short-handed:** crews 1-2-4 deployed both times. Tank 4's gunner was killed in battle 1 and tank 1 was worn out at the end of it. Debrief recorded the death on tank 4 and a replacement gunner joined. Crew 3's records were byte-identical before and after both battles. In battle 2, crew 1 took the resting, repaired tank 3, and crew 3 kept worn tank 1 in the rear ("1 tank(s) repaired in the rear").
+  - **Full platoon control:** all four deployed. Tank 2's gunner killed in battle 1 was recorded and replaced. Battle 2 started normally.
+- **What the playtest found:** (1) the stock debrief never runs its slot loop in single player, so the first hook point missed every campaign casualty. Moved to `0x40EFCD`. (2) Repair records never reached campaign battles because of the working-folder split above.
+
+### Campaign autopilot (test tool)
+
+`src/campaign_worker.cpp` plays a campaign without a person, for tests only. It's active only when the game folder holds `.campaign-worker` and `M1TP2_CAMPAIGN_SCRIPT` is set. `tools/run_campaign.py` copies the game into `build/campaign-runs/`, runs it hidden and keeps the log. The installed game and its saves are never touched.
+
+- **Script:** `site:value,...` answers, in order, for the 24 dialog-runner (`0x418430`) call sites, keyed by call site. Confirm boxes (`0x4543E0`) are answered too. Name boxes (`0x413310`) get "AUTOPILOT". Movies (`0x4196C0`) are skipped. Any unexpected screen exits with code 3, and a 25-second watchdog logs the stack and exits with code 4.
+- **Battles:** releases the planner and, after `--seconds`, kills the gunners from `--casualty`, wears the tanks from `--wear` and ends the battle. `--deploy` sets each battle's crews.
+- **Menu map used for a new Poland campaign:** main menu `0x4571A0`→3 roster · roster `0x44A1B1`→8 (slot 4), 1 New Platoon · service `0x4531CA`→2 · unit `0x453569`→2 · Platoon Control `0x44AE69`→**22 accept** (23 cancels, which quits the campaign between battles) · roster →4 Start · campaign menu `0x41E796`→3 New · setup `0x413C9F`→1 Poland, 7 Medium, 9 Start · briefing `0x427918`→1 · debrief `0x40363C`→1 · map `0x401344`→1.
+
+```
+python -I tools/run_campaign.py --deploy 124,124 --casualty 4,- --wear 1,- --seconds 20 --script \
+  "4571a0:3,44a1b1:8,44a1b1:1,4531ca:2,453569:2,44ae69:22,44a1b1:4,41e796:3,413c9f:1,413c9f:7,413c9f:9,427918:1,40363c:1,401344:1,44ae69:22,427918:1,40363c:1"
+```
+
+### Open issues
+
+- The stock "platoon destroyed" rules (`0x40F0D8`: 3+ slots lost) count four slots. With 2 tanks out, losing both doesn't trigger them. Decide whether the threshold should scale with the deployed tanks.
+- Another player-side `PLATOON: 0` later in the same battle (a stock attached M1A2 platoon) also gets slots 1–4 from the engine. The debrief takes the first match, which is the player's platoon because it's created first. This was already true in stock.
+
+## 5. Systems
+
+### 5.1 Persistent strategic state and campaign clock — ✅ (Phase 1, 2026-12-19)
+
+Implemented in `src/dynamic_campaign_state.h` (pure headless structs/logic, no engine pointers or UI dependencies) and `src/dynamic_campaign.h` / `src/dynamic_campaign.cpp` (runtime glue and F12 readout).
+
+- **Save file:** `m1tp2_dynamic_campaign.bin` in the game folder (`damage::gameFile`), magic `MDC1` (`0x3143444D`), version `1`, 684 bytes total (12-byte header + eight 84-byte campaign slots). Writes use a temp file and `MoveFileExA` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`. Loads reject bad magic, version, size, trailing bytes, or out-of-range fields.
+- **Isolation:** keyed by `CampaignSnapshot::repairKey` (up to 8 concurrent campaigns with LRU eviction). Unlike `TheaterStateStore` (which keys on `theaterId` + `difficulty`), two campaigns in the same theater and difficulty stay completely separate. New campaigns and rewound saves (lower wins, losses, or `nativeHours`) reset their slot cleanly.
+- **Clock:** `StrategicClock` tracks `nativeHours` (from `CampaignSnapshot::elapsedHours`), `restHours` (reserved for Phase 5 rest/refit so strategic time skips don't have to mutate native campaign memory), `lastTick`, and `totalTicks`. Strategic ticks fire once for every 6-hour boundary crossed (`totalHours() / 6`). Rewind detection compares against `nativeHours`.
+- **Theater summary:** snapshots `TheaterSlot` status (`iadsStatus`, `iadsTurns`, `artyDisruptedTurns`, `fuelDegradedTurns`, `airbaseControlTurns`, `reconIntelTurns`, `lastDefenseBattle`) when Enhanced ops are enabled. `DirectorTheaterSummary` now exposes `lastDefenseBattle`.
+- **Lifecycle:** `dynamic::install()` runs from `CampaignInstallHooks()`. `onCampaignEnter()` syncs on map/briefing entry; `onPostBattle()` syncs after `CampaignDirectorOnBattleFinished()` and bonus front advance, fires each crossed 6-hour tick, and saves atomically. `dynamic::draw()` shows Day, hour, tick, countdown to next tick, save key, and W/L inside F12 → Crew.
+- **Verification:**
+  - **Unit tests** (`tests/campaign_test.cpp`): clock boundaries (0→5→6→20→20→10), `addRest()` without mutating `nativeHours`, `repairKey` isolation in the same theater/difficulty, new-campaign and rewind resets, atomic save/reload, corruption/truncation/trailing-byte rejection, invalid slot rejection, LRU eviction across 9 campaigns, and invalid snapshot rejection.
+  - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium campaign, two short-handed 1-2-4 battles): created `m1tp2_dynamic_campaign.bin` in the game root (684 bytes, none in `Game\`), synced Day 1 00:00 tick 0 on entry, saved Day 1 03:00 tick 0 after battle 1, fired **Strategic tick 1** at hour 6 and saved Day 1 11:00 tick 1 after battle 2. Phase 0 deployment, casualty recording (tank 4 gunner replaced), crew 3 record preservation, and tank 1/3 hull swap all passed unchanged.
+  - **Phase 0 review fixes applied alongside Phase 1:** `vehicle_damage.cpp::linkPlatoon()` now advances repairs using `Repairs::rested(s, before.elapsedHours, carry)` *before* calling `assignHulls()`, so time elapsed before a battle won't trigger a swap for a freshly repaired tank or drop carried `rest[]` hours; `crew.cpp` tab labels changed from `Tank %d` to `Crew %d` to match `deployment.cpp`; fixed a stale comment in `deployment.cpp::install()`.
+
+### 5.2 Persistent formations — 📐 *(highest priority)*
+
+Each side has an order of battle of named formations (regiments, battalions), each with vehicle inventory by type, crew quality, readiness, supply and posture.
+
+- Battles draw their forces from a real formation. Vehicles destroyed are removed from its inventory.
+- Damaged formations withdraw, receive older replacements, merge or lose offensive capability.
+- Survivors of a retreat show up again later.
+- Friendly formations work the same way and supply attachments.
+
+Open: map formation inventory onto native platoon table IDs (108 entries, `0x4847E0`) without overflowing per-battle platoon limits.
+
+### 5.3 Territory and strategic map — 📐
+
+- 15–25 sectors along Poland's fronts, each built around towns, crossings, depots or the airfield.
+- Sector control changes on battle outcomes and offscreen resolution.
+- Map drawn in the existing ImGui overlay on the campaign map screen.
+
+### 5.4 Mission board — 🔧 (partial)
+
+Already working in the Enhanced director: 3–4 player-chosen offers, a defense trigger based on breakthroughs, flanks and enemy regrouping, and staged reserves.
+
+Dynamic version: missions emerge from the strategic situation, carry intelligence estimates instead of Easy/Medium/Hard labels, expire, and have stated consequences for success, failure and being ignored.
+
+### 5.5 Platoon management and logistics — 🔧 (foundations done)
+
+Done: individual crew skills, experience, medals, replacements and persistent suppression wear. 
+
+To do: readiness screen (§4), wounded crew recovery, crew transfers between tanks, ammunition stocks, salvage after battle, continuing the campaign after losing the whole platoon.
+
+### 5.6 Resource economy — 💡
+
+Command points, supply, manpower, intelligence, air superiority. Extends the requisition system. An attachment costs points and also requires an available, non-depleted friendly formation nearby. Requisition findings in `docs/research/requisition.md` set the starting prices.
+
+### 5.7 Enemy strategic AI — 💡
+
+Evaluates every strategic tick: reinforce, counterattack, commit reserves, withdraw depleted units, dig in, relocate support assets. Difficulty changes decision quality and intelligence accuracy, never armor values or accuracy.
+
+### 5.8 Battlefield persistence — 💡
+
+Wrecks, destroyed buildings, craters and new earthworks persist in sectors you return to. `ClearedLandmark` already remembers destroyed sites for a few turns. Needs research into spawning static wrecks from a `battle.txt`.
+
+### 5.9 Events — 💡
+
+Mostly emergent from state (delayed reinforcements, neighbor sector collapse, intelligence windfall, veteran replacement), with a small random pool for replayability.
+
+### 5.10 Headless simulator — 💡
+
+The strategic engine compiles into a standalone test runner. Offscreen battles resolve using the weapon-effectiveness data already collected (`docs/research/enhanced`, `requisition-90.csv`). Used to find unwinnable starts, snowballing, runaway reinforcement and campaigns that end too fast or drag on.
+
+## 6. Phases
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Prove short-handed deployment keeps crew and repair records correct (§4) | ✅ fixtures and campaign playtest |
+| 1 | Strategic save and campaign clock | ✅ unit tests and campaign playtest |
+| 2 | Persistent formations, both sides | 📐 |
+| 3 | Poland sector map and territory | 📐 |
+| 4 | Mission board driven by formations, with consequences | 📐 |
+| 5 | Readiness screen, rest vs. push, logistics | 📐 |
+| 6 | Enemy strategic AI | 💡 |
+| 7 | Battlefield persistence | 💡 |
+| 8 | Events and presentation | 💡 |
+
+Phase 0 goes first because the readiness decision depends on it and it's the riskiest engine question.
+
+## 7. Existing building blocks
+
+| Piece | Where | Reuse |
+|---|---|---|
+| Mission director and `battle.txt` synthesis | `src/campaign_director.cpp` | Battle generation from formations |
+| Theater state save | `src/theater_state.h` | Base of the strategic save |
+| Campaign snapshot (wins, hours, fronts) | `src/campaign_hud.cpp` | Clock and front positions |
+| Campaign tactical AI | `src/campaign_tactics.cpp` | Formation behavior in battle |
+| Crew records and progression | `src/crew.cpp`, `src/crew.h` | Readiness, transfers, wounded |
+| Repair persistence | `src/vehicle_damage.cpp`, `src/damage_model.h` | Rest-and-refit timing |
+| Populated worlds | `tools/gen_populated_worlds.py` | Sector objectives |
+| Range and balance harness | `src/proving_grounds.cpp`, `tools/compare_balance.py` | Offscreen battle tables |
+| Campaign autopilot | `src/campaign_worker.cpp`, `tools/run_campaign.py` | End-to-end campaign tests for every phase |
+
+## 8. Out of scope for the first playable
+
+LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), desert theaters, and replacing the native campaign map screen.
+
+## 9. Known issues to resolve
+
+- Poland night engagement: a 211-second night test recorded no Red direct fire, while a closer daylight replay produced 59 Red shots. Needs a longer night test before night battles are generated from formations.
+
+## 10. Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-12-19 | Design recorded. Dynamic campaign will be a third launcher mode alongside Original and Enhanced. |
+| 2026-12-19 | Poland chosen as the development theater (§3). Mold is the likely second theater. |
+| 2026-12-19 | Rest/refit vs. short-handed deployment is a core feature (§4). Phase 0 proves the slot-mapping problem first. |
+| 2026-12-19 | Verified 4/2/1-tank player platoons spawn in Poland via platoon IDs 0/79/104. |
+| 2026-12-19 | Phase 0 built and verified in live fixtures (§4). Three tanks reuse entry 79 with a temporary third unit. |
+| 2026-12-19 | Tank 1 always deploys: the engine gives the player the tank in the `MACHINE` slot, and the player is tank 1's commander. Cross-decking deferred. |
+| 2026-12-19 | Superseded: deployment picks crews, not tanks. Crew 1 always deploys, but tanks are reassigned so the player's crew gets the best ready tank, and a damaged tank stays behind with another crew. |
+| 2026-12-19 | Phase 0 verified in a real two-battle campaign with the new autopilot. Debrief hook moved to `0x40EFCD` (stock slot loop never runs in single player). Mod save files now always use the game folder's full path. |
+| 2026-12-19 | Phase 1 built and verified (`src/dynamic_campaign_state.h`, `src/dynamic_campaign.cpp`): `m1tp2_dynamic_campaign.bin` keyed by `repairKey` with 8 LRU slots, 6-hour strategic clock tracking `nativeHours` and reserved `restHours`, theater summary snapshot, and F12 clock readout. Stays passive until Phases 2–4 plug in formations and the `Dynamic` launcher mode. |

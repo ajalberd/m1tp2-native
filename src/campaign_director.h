@@ -53,6 +53,7 @@ struct DirectorTheaterSummary {
     int  fuelDegradedTurns = 0;
     int  airbaseControlTurns = 0;
     int  reconIntelTurns = 0;
+    int  lastDefenseBattle = 0;
     char lastAfterAction[160] = {};
 };
 
@@ -66,6 +67,7 @@ struct RequisitionUnit {
 struct DirectorBoardState {
     bool ready = false;
     bool isDefense = false;
+    char postureReason[48] = {};
     int  serviceBranch = 2; // 1=USMC, 2=US Army, 3=Army/Future
     char world[32] = {};
     int  offerCount = 0;

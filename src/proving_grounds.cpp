@@ -1,0 +1,731 @@
+#include "range_controls.h"
+#include "common.h"
+#include "campaign_tactics.h"
+#include "combat_ai.h"
+#include "campaign_hud.h"
+#include "net_lan.h"
+#include "overlay_ui.h"
+#include "video_sdl.h"
+#include "realistic_sight.h"
+#include "radio_chatter.h"
+#include "patch.h"
+#include "deployment.h"
+#include <windows.h>
+#include <SDL3/SDL.h>
+#include <cstring>
+
+namespace m1::range {
+static void resolveThunk();
+namespace {
+constexpr uint8_t expected[] = {0x8b,0x44,0x24,0x1c,0x83,0xf8,0x50,0x0f,0x8e,0x08,0x03,0,0};
+bool compatible() { return std::memcmp(reinterpret_cast<const void*>(0x4092dc),expected,sizeof expected) == 0; }
+Setup setup{.maneuver=true}, running;
+bool available, armed, inTraining, panel, restart, feed = true;
+std::string missionPath;
+Hit* current;
+constexpr uint32_t trainingList = 0x87a244; // title[32], path[256]
+constexpr uint32_t simStarted = 0x4810c0, endDeadline = 0x4810ec;
+constexpr uint32_t unitTable = 0x479a08;
+struct Entry { char text[224]; bool danger; };
+Entry history[128]{};
+unsigned hits, lethal, damaged, lines;
+
+void clearHistory() { hits = lethal = damaged = lines = 0; }
+bool offline() { return !CampaignIsActive() && !NetLanSessionActive(); }
+bool live() { return active() && g_stats.inGlide3D && mem<int>(simStarted); }
+bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
+uint32_t object(uint32_t id) {
+    if (!id || id == UINT32_MAX) return 0;
+    uint32_t p = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id);
+    return valid(p) ? p : 0;
+}
+const char* unitName(uint32_t p) {
+    if (!p) return "Unknown";
+    unsigned unit = mem<unsigned>(p + 0x74);
+    if (unit >= 94) return "Unknown";
+    auto name = mem<uint32_t>(unitTable + 128*unit + 120);
+    return name >= 0x400000 && name < 0x600000 ? reinterpret_cast<const char*>(name) : "Unknown";
+}
+
+unsigned autoSeconds;
+bool testFires, testDrive;
+unsigned driveStep;
+int testAlly;
+bool testCampaign, testBattle;
+bool leaving, started;
+unsigned startTick, elapsed, nextSample;
+FILE* csv;
+unsigned shots, impacts;
+
+uint32_t tankData(uint32_t p) {
+    if (!valid(p) || mem<int>(p+0x38) != 1) return 0;
+    auto td = mem<uint32_t>(p+0x288);
+    return valid(td) ? td : 0;
+}
+template<class F> void vehicles(F visit) {
+    int n = std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0; i<n; ++i) {
+        auto p = mem<uint32_t>(addr::g_ObjectSlots+i*4);
+        if (auto td = tankData(p)) visit(p,td);
+    }
+}
+const char* side(uint32_t td) {
+    if (!td) return "";
+    switch (mem<unsigned>(td+0x30) & 0xc000) {
+        case 0x4000: return "red";
+        case 0x8000: return "blue";
+        default: return "other";
+    }
+}
+
+// Coordinates are metres. For shots and state samples the target is the AI's
+// selection, for impacts it is the vehicle actually struck.
+void record(const char* event, uint32_t actor=0, uint32_t target=0, uint32_t projectile=0,
+            int ammo=-1, const Hit* hit=nullptr, const char* zone="", int scan=0) {
+    if (!csv) return;
+    auto td = tankData(actor);
+    bool infantry=valid(actor) && mem<int>(actor+0x38)==13;
+    if (infantry && valid(mem<unsigned>(actor+0x288))) td=mem<unsigned>(actor+0x288);
+    char weapon[64]{};
+    if (ammo >= 0) CombatAIWeaponName(ammo,weapon,sizeof weapon);
+    auto pos = [](uint32_t p, int off) { return p ? mem<int>(p+off)/256.f : 0.f; };
+    float x=pos(actor,0x40), z=pos(actor,0x48);
+    float dist = actor && target ? std::hypot(x-pos(target,0x40),z-pos(target,0x48)) : 0;
+    unsigned tick = started ? mem<unsigned>(addr::g_GameTicks)-startTick : 0;
+    if (!std::strcmp(event,"end")) tick = elapsed;
+    std::fprintf(csv,"%u,%s,%s,%u,\"%s\",%.2f,%.2f,%.2f,%d,%u,%s,%u,\"%s\",%.1f,%u,%d,\"%s\",",
+        tick,event,side(td),actor?mem<unsigned>(actor):0,infantry?"Infantry":td?unitName(actor):"",
+        x,pos(actor,0x44),z,td?!!mem<uint8_t>(td+0x30):0,td?mem<unsigned>(td+0xb4):0,
+        side(tankData(target)),target?mem<unsigned>(target):0,target?unitName(target):"",dist,projectile,ammo,weapon);
+    if (hit) {
+        std::fprintf(csv,"%s,%d,%d,%d,%u,",zone,hit->score,hit->splash,hit->protectedHit,hit->result.bits);
+        if (hit->protectedHit || hit->detail.enhanced) std::fprintf(csv,"%u",hit->result.crew);
+        std::fprintf(csv,",%d,",hit->result.killed);
+    } else std::fputs(",,,,,,,",csv);
+    const damage::Impact empty{};
+    const auto& d=hit?hit->detail:empty;
+    std::fprintf(csv,"\"%s\",%d,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d\n",running.encode().c_str(),mem<int>(addr::g_CurrentView),
+                 autoSeconds,damage::enabled(),int(d.fire),d.effective,d.rejected,d.spent,d.wear,
+                 d.section,d.response.experience,d.response.strikes,d.response.systems,d.response.armed,int(d.effect),
+                 td?mem<unsigned>(actor+0x4c)*(360./4294967296.):0.,td?mem<int>(actor+0x70)/256.:0.,
+                 td?mem<int>(actor+0x8c)/256.:0.,td?mem<int>(actor+0x94)/256.:0.,td?mem<int>(td+0x80):-1,td?(mem<int>(td+0x14)&127):-1,scan);
+}
+void startLog() {
+    started = leaving = false;
+    elapsed = nextSample = shots = impacts = 0;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    CreateDirectoryA("RangeLogs",nullptr);
+    char path[128];
+    std::snprintf(path,sizeof path,"RangeLogs\\%04u%02u%02u-%02u%02u%02u-%03u-%lu.csv",
+        t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,GetCurrentProcessId());
+    csv = std::fopen(path,"w");
+    LogPrintf("[RANGE] %s %s\n",csv?"Recording":"Cannot open",path);
+    if (!csv) { OverlayShowToast("Cannot open Proving Grounds CSV"); return; }
+    std::fputs("tick,event,side,id,vehicle,x_m,y_m,z_m,alive,damage,target_side,target_id,target,range_m,"
+               "projectile,ammo,weapon,zone,score,splash,predicted,new_damage,crew_mask,killed,setup,view,auto_seconds,enhanced_damage,fire,resolved_score,era_block,era_spent_before,suppression_wear,era_panel,experience,prior_penetrations,system_mask,heavy_ammo,effect,heading_deg,speed_mps,goal_x_m,goal_z_m,selected_ammo,drive_mode,drive_scan\n",csv);
+    record("start");
+    std::fflush(csv);
+}
+void endBattle() {
+    reinterpret_cast<void(__cdecl*)()>(0x40f230)();
+    mem<int>(endDeadline) = -1;
+}
+
+// Only the scratch worker substitutes menu responses. Let the game initialize,
+// parse and tear down a real training exercise in the usual order.
+bool selected;
+int __cdecl mainMenu(void*) { return selected ? 99 : 2; }
+int __cdecl trainingMenu(void*) { return selected ? 99 : 1; }
+int __cdecl exerciseMenu(void*) {
+    if (selected) return 99;
+    selected = true;
+    return 1;
+}
+int __cdecl proceed(void*) { return 1; }
+void __cdecl skipMovie(const char*,int,int,int) {}
+void initWorker() {
+    char value[16]{};
+    auto n = GetEnvironmentVariableA("M1TP2_RANGE_AUTO_SECONDS",value,sizeof value);
+    if (!n || GetFileAttributesA(".range-worker")==INVALID_FILE_ATTRIBUTES) return;
+    if (!armed || n >= sizeof value) ExitProcess(2);
+    int seconds = std::atoi(value);
+    if (seconds<5 || seconds>300) ExitProcess(2);
+    auto menu = [](uint32_t site, int (__cdecl* fn)(void*)) {
+        return InstallCallVerified(site,0x418430,reinterpret_cast<void*>(fn));
+    };
+    bool ok = menu(0x4571a0,mainMenu) && menu(0x452151,trainingMenu) && menu(0x4526e5,exerciseMenu) &&
+              menu(0x427918,proceed) && menu(0x40363c,proceed);
+    for (uint32_t site : {0x4277e4,0x427978,0x40351f,0x40370a})
+        ok &= InstallCallVerified(site,addr::PlaySmacker,reinterpret_cast<void*>(&skipMovie));
+    if (!ok) {
+        LogPrintf("[RANGE] Incompatible worker menu sites\n");
+        ExitProcess(2);
+    }
+    autoSeconds = seconds;
+    testBattle=GetFileAttributesA(".range-battle")!=INVALID_FILE_ATTRIBUTES;
+    testCampaign=GetEnvironmentVariableA("M1TP2_RANGE_CAMPAIGN_AI",nullptr,0)!=0;
+    if (testCampaign) tactics::enableWorker();
+    if (GetEnvironmentVariableA("M1TP2_RANGE_ALLY",value,sizeof value)) {
+        int pid=std::atoi(value);
+        if (!((pid>=1 && pid<=16) || (pid>=31 && pid<=34) || pid==80 || pid==81)) ExitProcess(2);
+        testAlly=pid;
+        LogPrintf("[RANGE] Requisition platoon %d\n",pid);
+    }
+    testDrive=GetEnvironmentVariableA("M1TP2_RANGE_DRIVE",nullptr,0)!=0;
+    testFires=GetEnvironmentVariableA("M1TP2_RANGE_FIRES",nullptr,0)!=0;
+    g_cfg.fullscreen = g_cfg.vsync = false;
+    g_cfg.skipIntro = g_cfg.disableJoystick = true;
+    g_cfg.windowWidth = 1280;
+    g_cfg.windowHeight = 720;
+    g_cfg.msaaSamples = 0;
+    LogPrintf("[RANGE] Automated training for %u seconds\n",autoSeconds);
+}
+
+int __cdecl trainingListHook(int category) {
+    int n = reinterpret_cast<int(__cdecl*)(int)>(0x422ac0)(category);
+    auto list = mem<uint32_t>(trainingList);
+    if (available && armed && offline() && n > 0 && category == 5 && valid(list))
+        std::snprintf(reinterpret_cast<char*>(list), 32, "PROVING GROUNDS");
+    return n;
+}
+
+// The stock training dispatcher synchronously loads the briefing, runs the
+// simulation and debriefs. Only the first range entry is ever substituted.
+void __cdecl train(int index) {
+    auto original = reinterpret_cast<void(__cdecl*)(int)>(0x452240);
+    if (!available || !armed || index != 0 || !offline() || inTraining) {
+        original(index);
+        return;
+    }
+    auto list = mem<uint32_t>(trainingList);
+    if (!valid(list)) return;
+    char* path = reinterpret_cast<char*>(list + 32);
+    if (_stricmp(path, "battles\\armor\\armor_1.txt") != 0) {
+        OverlayShowToast("Proving Grounds: unexpected training path");
+        return;
+    }
+    do {
+        restart = false;
+        running = setup;
+        std::string text = running.battle(automated() && !testFires && !testAlly && !GetEnvironmentVariableA("M1TP2_RANGE_HOLD_BLUE",nullptr,0),testAlly);
+        if (testBattle) {
+            FILE* battle=std::fopen(".range-battle","rb");
+            if (!battle) ExitProcess(2);
+            text.resize(1024*1024);
+            auto size=std::fread(text.data(),1,text.size(),battle);
+            if (!size || size==text.size() || std::ferror(battle)) ExitProcess(2);
+            std::fclose(battle);
+            text.resize(size);
+        }
+        char temp[MAX_PATH]{}, full[MAX_PATH]{};
+        if (text.empty() || !GetTempFileNameA("game", "pgr", 0, temp)) {
+            OverlayShowToast("Cannot create the Proving Grounds battle in Game");
+            return;
+        }
+        DWORD len = GetFullPathNameA(temp, MAX_PATH, full, nullptr);
+        auto f = std::fopen(temp, "wb");
+        bool ok = f && std::fwrite(text.data(), 1, text.size(), f) == text.size();
+        if (f && std::fclose(f)) ok = false;
+        if (!ok || !len || len >= MAX_PATH || std::strlen(temp) >= 256) {
+            DeleteFileA(temp);
+            OverlayShowToast("Cannot write the Proving Grounds battle");
+            return;
+        }
+        auto& enemy = enemies[running.enemy];
+        uint32_t row = 0x4847e0 + 52*enemy.platoon;
+        if (mem<int>(row) != enemy.platoon || mem<int>(row+4) != 0x4000 || mem<int>(row+8) != enemy.unit) {
+            DeleteFileA(temp);
+            OverlayShowToast("Unsupported platoon table. Range disabled.");
+            return;
+        }
+        // Five -1 terminated unit slots at +8. Preserve the mixed stock
+        // roster (e.g. Shilkas and support vehicles) for all other missions.
+        int* units = &mem<int>(row+8);
+        int saved[5];
+        char originalPath[256];
+        std::memcpy(saved, units, sizeof saved);
+        std::memcpy(originalPath, path, sizeof originalPath);
+        missionPath = full;
+        std::strcpy(path, temp);
+        if (!testBattle) for (int i=0; i<5; ++i) units[i] = i < (running.split()?1:running.count) ? enemy.unit : -1;
+        clearHistory();
+        panel = true;
+        inTraining = true;
+        if (!testBattle) LogPrintf("[RANGE] Starting %s, %d x %s, %dm at %03d, %s\n", sites[running.site].name,
+                  running.count, enemy.name, running.distance*100, running.bearing, skies[running.sky].name);
+        bool missiles = RadioRangeMissileHook(true);
+        if (!missiles) LogPrintf("[RANGE] Missile launches unavailable in telemetry\n");
+        startLog();
+        original(index);
+        if (missiles && !RadioRangeMissileHook(false)) LogPrintf("[RANGE] Cannot restore missile hook\n");
+        if (csv) {
+            record("end");
+            std::fclose(csv);
+            csv = nullptr;
+        }
+        LogPrintf("[RANGE] Session totals %u shots, %u impacts, %u ticks\n", shots,impacts,elapsed);
+        inTraining = false;
+        std::memcpy(units, saved, sizeof saved);
+        if (mem<uint32_t>(trainingList) == list) std::memcpy(path, originalPath, sizeof originalPath);
+        else restart = false;
+        DeleteFileA(full);
+        missionPath.clear();
+        LogPrintf("[RANGE] %u impacts, %u damage, %u lethal\n", hits, damaged, lethal);
+    } while (restart && offline());
+}
+
+void rearm() {
+    uint32_t v = object(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (!v || mem<int>(v+0x38) != 1 || mem<int>(v+0x74) != 0) return;
+    auto td = mem<uint32_t>(v+0x288);
+    if (!valid(td) || !mem<uint8_t>(td+0x30)) return;
+    for (int i=0; i<6; ++i) {
+        int ammo = mem<int>(td+0x34+i*4);
+        if (ammo < 0) continue;
+        for (int j=0; j<6; ++j) {
+            if (mem<int>(unitTable+12+j*4) != ammo) continue;
+            int rounds = mem<int>(unitTable+36+j*4);
+            if (rounds > 0) mem<int>(td+0x4c+i*4) = rounds;
+            break;
+        }
+    }
+}
+} // namespace
+
+bool automated() { return autoSeconds != 0; }
+bool captureFrame() {
+    static bool captured = false;
+    if (!automated() || captured || !started || elapsed < 300 || !live()) return false;
+    captured = true;
+    return GetEnvironmentVariableA("M1TP2_RANGE_SNAPSHOT",nullptr,0) != 0;
+}
+void shot(uint32_t shooter, uint32_t projectile, int weapon) {
+    ++shots;
+    auto p = object(shooter);
+    record("shot",p,p?object(mem<unsigned>(p+0x88)):0,projectile,weapon);
+}
+bool active() { return inTraining && offline(); }
+const char* battleOverride() { return active() ? missionPath.c_str() : nullptr; }
+
+bool holdFire(const void* vehicle) {
+    if (!active() || setup.returnFire || !vehicle) return false;
+    uint32_t p = reinterpret_cast<uint32_t>(vehicle);
+    uint32_t td = mem<uint32_t>(p+0x288);
+    return valid(td) && (mem<uint32_t>(td+0x30) & 0xc000) == 0x4000;
+}
+
+void driveInput(int scan,bool dispatched) {
+    if (csv && started && !leaving)
+        record(dispatched?"drive":"key",object(mem<unsigned>(addr::g_PlayerVehicleId)),0,0,-1,nullptr,"",scan);
+}
+void onFrame() {
+    if (!live() || leaving) return;
+    // Planner START at 0x456c04. The clock runs while the vehicle AI is frozen.
+    auto& planner = mem<int>(0x4810f8);
+    if (planner) {
+        if (automated() && planner == 1 && object(mem<unsigned>(addr::g_PlayerVehicleId))) {
+            reinterpret_cast<void(__cdecl*)()>(0x431140)(); // release planner buttons
+            char seed[16]{};
+            auto n = GetEnvironmentVariableA("M1TP2_RANGE_SEED",seed,sizeof seed);
+            if (n && n < sizeof seed) {
+                // v1.2 rand() state, initialized once per private worker at planner START.
+                auto& state = mem<uint32_t>(0x511700);
+                state = std::strtoul(seed,nullptr,10);
+                LogPrintf("[RANGE] Seed %u\n",state);
+            }
+            mem<int>(0x46ee34) = planner = 0;
+            bool inside=GetEnvironmentVariableA("M1TP2_RANGE_INTERIOR",nullptr,0)!=0;
+            reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(inside?1:8);
+        }
+        return;
+    }
+    if (setup.unlimited) rearm();
+    unsigned now = mem<unsigned>(addr::g_GameTicks);
+    if (!started) {
+        if (testAlly) LogPrintf("[RANGE] Observer %u\n",mem<unsigned>(addr::g_PlayerVehicleId));
+        if (testBattle) LogPrintf("[RANGE] Loaded battle fixture, objective type=%d grid=%d,%d\n",
+                                  mem<int>(0x87aaa4),mem<int>(0x87aaa8)/25600,mem<int>(0x87aaac)/25600);
+        driveStep=0;
+        startTick = now;
+        started = true;
+        if (running.enemy==0 && running.maneuver) vehicles([](unsigned p,unsigned td) {
+            if (mem<int>(p+0x74)!=34 || (mem<unsigned>(td+0x30)&0xc000)!=0x4000) return;
+            // Native dismount command 0x42bd73 sends the carried groups
+            // out and prevents automatic re-embarkation during the bypass.
+            using Order=void(__cdecl*)(unsigned,int,int,int,int,int,int,int);
+            reinterpret_cast<Order>(0x457740)(mem<unsigned>(p),0x3e,0,0,0,0,0,0);
+            record("dismount",p);
+        });
+        if (automated()) vehicles([](uint32_t p,uint32_t td) {
+            LogPrintf("[RANGE] unit=%d id=%u skill=%d crew=%d,%d,%d,%d\n",mem<int>(p+0x74),mem<unsigned>(p),mem<int>(td+0x1c),
+                      mem<int>(td+0x20),mem<int>(td+0x24),mem<int>(td+0x28),mem<int>(td+0x2c));
+        });
+        if (testFires) {
+            int index=0;
+            vehicles([&](uint32_t p,uint32_t td) {
+                if (mem<unsigned>(p)==mem<unsigned>(addr::g_PlayerVehicleId))
+                    damage::testFire(p,damage::Fire::Contained);
+                else if ((mem<unsigned>(td+0x30)&0xc000)==0x4000 && index<4)
+                    damage::testFire(p,static_cast<damage::Fire>(++index));
+            });
+        }
+    }
+    elapsed = now-startTick;
+    // At zero speed stock 0x41c563 steers to +98, initially north even
+    // when the scenario sets a different facing. Keep halted red tanks
+    // oriented on their assigned sector until a new movement order.
+    if (!testCampaign && !testBattle && running.enemy>=4 && running.enemy<=6) {
+        vehicles([](unsigned p,unsigned td) {
+            if ((mem<unsigned>(td+0x30)&0xc000)!=0x4000 || !mem<uint8_t>(td+0x30) ||
+                mem<int>(p+0x70) || mem<int>(p+0x40)!=mem<int>(p+0x8c) ||
+                mem<int>(p+0x48)!=mem<int>(p+0x94)) return;
+            if (auto t=object(mem<unsigned>(p+0x88))) {
+                auto dx=mem<int>(p+0x40)-mem<int>(t+0x40);
+                auto dz=mem<int>(p+0x48)-mem<int>(t+0x48);
+                mem<unsigned>(p+0x98)=unsigned(int64_t(std::atan2(double(dx),double(dz))*(4294967296./6.28318530718)));
+            } else mem<unsigned>(p+0x98)=mem<unsigned>(p+0x4c);
+        });
+    }
+    if (testDrive && driveStep<4 && elapsed>=200+driveStep*550) {
+        // Two presses in the same pump expose overwritten movement orders.
+        constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_S,SDL_SCANCODE_DOWN,SDL_SCANCODE_S};
+        for (auto key : {keys[driveStep],SDL_SCANCODE_2}) {
+            SDL_Event ev{};
+            ev.type=SDL_EVENT_KEY_DOWN;
+            ev.key.scancode=key;
+            ev.key.down=true;
+            SDL_PushEvent(&ev);
+            ev.type=SDL_EVENT_KEY_UP;
+            ev.key.down=false;
+            SDL_PushEvent(&ev);
+        }
+        ++driveStep;
+    }
+    if (elapsed >= nextSample || (automated() && elapsed >= autoSeconds*100)) {
+        vehicles([](uint32_t p, uint32_t) {
+            record("state",p,object(mem<unsigned>(p+0x88)));
+        });
+        if (running.enemy==0) {
+            int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+            for (int i=0;i<n;i++) {
+                auto p=mem<unsigned>(addr::g_ObjectSlots+i*4);
+                if (valid(p) && mem<int>(p+0x38)==13) record("infantry",p);
+            }
+        }
+        if (csv) std::fflush(csv);
+        nextSample = elapsed+100;
+    }
+    if (automated() && elapsed >= autoSeconds*100) {
+        leaving = true;
+        deploy::fixture();
+        endBattle();
+    }
+}
+
+Hit* currentHit() { return current; }
+bool protectedVehicle(uint32_t id) {
+    return active() && (id==mem<unsigned>(addr::g_PlayerVehicleId) ? setup.protect : setup.targets);
+}
+void damageEvent(uint32_t p,const char* event,uint32_t projectile) {
+    if (!active()) return;
+    record(event,p,0,projectile);
+    auto& e=history[lines++ % IM_ARRAYSIZE(history)];
+    e.danger=true;
+    std::snprintf(e.text,sizeof e.text,"%s  |  %s",unitName(p),event);
+}
+void beginHit(Hit& h) {
+    h.previous = current;
+    current = &h;
+}
+
+// Called after stock armor/impact calculations, before any damage, crew,
+// explosion or kill bookkeeping. Only protected hits take the early return.
+extern "C" int __cdecl RangeResolve(uint32_t vehicle, int zone, int* score) {
+    if (int path=damage::terminal(vehicle)) return path;
+    if (!current || current->vehicle != vehicle) return 0;
+    Hit& h = *current;
+    h.zone = zone;
+    h.protectedHit = protectedVehicle(mem<uint32_t>(vehicle));
+    *score = damage::resolve(h,*score);
+    h.score = h.detail.enhanced ? h.detail.score : *score;
+    h.detail.effective = *score;
+    if (!h.protectedHit) return 0;
+    auto td = mem<uint32_t>(vehicle+0x288);
+    unsigned armor = mem<unsigned>(td+0x84), unit = mem<unsigned>(vehicle+0x74);
+    if (unsigned(zone) <= 6 && armor < 30 && unit < 94) {
+        uint32_t mask = mem<uint32_t>(0x4696e4 + armor*200 + zone*28);
+        uint32_t row = unitTable + unit*128;
+        int i=0;
+        h.result = predict(*score, mask, mem<int>(row+108), mem<int>(row+112), [&] {
+            if (*score>100 && h.detail.enhanced)
+                return i++ ? damage::crewRoll(100) : damage::killRoll(100);
+            return reinterpret_cast<int(__cdecl*)(int)>(0x41e640)(100);
+        });
+        if (h.detail.enhanced)
+            h.result.crew=h.result.killed ? h.detail.crewBefore : h.result.crew & h.detail.crewBefore;
+    }
+    return 1;
+}
+
+// At 0x4092dc ESI is the target, stack +18h the resolved zone and +1ch
+// the score. Replay the displaced mov/cmp with flags intact on normal hits.
+__attribute__((naked)) static void resolveThunk() {
+    asm volatile(
+        "pushal\n\t"
+        "leal 60(%%esp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "pushl 60(%%esp)\n\t"
+        "pushl %%esi\n\t"
+        "call _RangeResolve\n\t"
+        "addl $12, %%esp\n\t"
+        "cmpl $3, %%eax\n\t"
+        "je 3f\n\t"
+        "cmpl $2, %%eax\n\t"
+        "je 2f\n\t"
+        "testl %%eax, %%eax\n\t"
+        "popal\n\t"
+        "jnz 1f\n\t"
+        "movl 28(%%esp), %%eax\n\t"
+        "cmpl $80, %%eax\n\t"
+        "pushl $0x4092e3\n\t"
+        "ret\n\t"
+        "1: pushl $0x409749\n\t"
+        "ret\n\t"
+        "2: popal\n\t"
+        "pushl $0x409330\n\t"
+        "ret\n\t"
+        // Abandonment enters the loss notifications after the four KIA writes.
+        "3: popal\n\t"
+        "movl 16(%%esp), %%ebx\n\t"
+        "addl $168, %%ebx\n\t"
+        "movl $3, %%edi\n\t"
+        "pushl $0x409356\n\t"
+        "ret\n\t" ::: "memory"
+    );
+}
+
+bool endHit(Hit& h, bool dead, uint32_t newBits) {
+    current = h.previous;
+    if (h.zone < 0) return false;
+    damage::complete(h,dead);
+    if (!active()) return false;
+    if (!h.protectedHit) h.result = {newBits,dead,h.detail.casualties};
+    auto& result = h.result;
+    const char* zones[] = {"front hull","side hull","rear hull","front turret","side turret","rear turret","top"};
+    const char* zone = unsigned(h.zone) < 7 ? zones[h.zone] : "unknown";
+    uint32_t shooter = object(h.owner);
+    ++impacts;
+    record("hit",shooter,h.vehicle,h.projectile,h.weapon,&h,zone);
+    char weapon[48], dist[32] = "";
+    CombatAIWeaponName(h.weapon, weapon, sizeof weapon);
+    if (shooter) {
+        float dx = (mem<int>(shooter+0x40) - mem<int>(h.vehicle+0x40))/256.f;
+        float dz = (mem<int>(shooter+0x48) - mem<int>(h.vehicle+0x48))/256.f;
+        std::snprintf(dist,sizeof dist," %.0fm",std::hypot(dx,dz));
+    }
+    std::string description;
+    if (result.killed) description = "kill";
+    else {
+        if (result.bits & 1) description += "track ";
+        if (result.bits & 2) description += "engine ";
+        // These match the seven crew callouts in ApplyHit at 0x409616..0x4096e6.
+        if (result.bits & 4) description += "laser ";
+        if (result.bits & 8) description += "thermal ";
+        if (result.bits & 16) description += "TC viewer ";
+        if (result.bits & 32) description += "computer ";
+        if (result.bits & 64) description += "gunner sight ";
+        if (result.crew) description += "crew ";
+        if (!description.empty()) description.pop_back();
+        if (description.empty()) description = "no new damage";
+    }
+    if (h.detail.rejected) description += h.protectedHit ? " / ERA stopped round (panel preserved)" : " / ERA";
+    if (h.detail.fire!=damage::Fire::None) {
+        static const char* risks[]={"","fire","evacuation","burnout","cook-off"};
+        description += " / ";
+        description += h.protectedHit ? risks[int(h.detail.fire)] : "fire";
+    }
+    ++hits;
+    Entry& entry = history[lines++ % IM_ARRAYSIZE(history)];
+    entry.danger = result.killed || result.bits || result.crew || h.detail.fire!=damage::Fire::None;
+    if (result.killed) ++lethal;
+    else if (entry.danger) ++damaged;
+    std::snprintf(entry.text,sizeof entry.text,"%s > %s  |  %s%s%s  |  %s  |  %s%s",
+                  unitName(shooter),unitName(h.vehicle),weapon,dist,h.splash ? " splash" : "",zone,
+                  h.protectedHit ? "SIM: " : "",description.c_str());
+    LogPrintf("[RANGE] t=%u %s (score=%d bits=%08X crew=%X)\n",mem<unsigned>(addr::g_GameTicks),
+              entry.text,h.score,result.bits,result.crew);
+    return h.protectedHit && entry.danger;
+}
+
+namespace {
+bool showLabels = true;
+struct Tag { Anchor at; bool blue; char text[80]; };
+Tag tags[8]; // one player plus up to four opponents
+unsigned tagCount;
+
+void drawLabels(int height) {
+    unsigned count = tagCount;
+    tagCount = 0; // never reuse a projection after a view change
+    if (!count || !live() || !showLabels || mem<int>(addr::g_CurrentView)==2) return;
+    int vx,vy,w,h;
+    VideoGetViewport(true,vx,vy,w,h);
+    float sx=w/640.f, sy=h/480.f, top=float(height-vy-h);
+    bool sight = RealisticSightActive();
+    if (sight && RealisticSightBlankState()) return;
+    auto geo = RealisticSightGetGeometry();
+    auto* draw = ImGui::GetBackgroundDrawList();
+    struct Box { float l,t,r,b; const char* text; ImU32 color; };
+    Box placed[IM_ARRAYSIZE(tags)];
+    int n = 0;
+    for (unsigned i=0;i<count;++i) {
+        auto& tag = tags[i];
+        float x = vx+sx*tag.at.x, y = top+sy*tag.at.y;
+        auto size = ImGui::CalcTextSize(tag.text);
+        float hw = size.x*.5f+6, bottom = y-10, line = size.y+6;
+        // Raise overlapping labels together with their leader lines.
+        for (int j=0;j<n;++j) {
+            auto& a = placed[j];
+            if (a.l < x+hw+2 && x-hw-2 < a.r && bottom > a.t-2 && bottom-line < a.b+2) {
+                bottom = a.t-3;
+                j = -1;
+            }
+        }
+        ImU32 color = tag.blue ? IM_COL32(143,213,255,255) : IM_COL32(255,185,122,255);
+        Box box{x-hw,bottom-line,x+hw,bottom,tag.text,color};
+        if (box.l < vx || box.r > vx+w || box.t < top || y > top+h) continue;
+        if (sight && std::hypot(std::abs(x-vx-geo.cx*sx)+hw,
+                               std::max(std::abs(box.t-top-geo.cy*sy),std::abs(y-top-geo.cy*sy))) > kSightRadius*sy) continue;
+        // Stock binoculars mask the top and bottom of the world pass.
+        if (mem<int>(addr::g_CurrentView)==7) {
+            auto inLens = [&](float u,float v) {
+                return std::hypot(std::abs(u-vx-w*.5f)-140*sy,v-top-195*sy)<143*sy;
+            };
+            if (!inLens(x,y) || !inLens(box.l,box.t) || !inLens(box.r,box.t)) continue;
+        }
+        placed[n++] = box;
+        draw->AddLine({x,bottom},{x,y},color,1.4f);
+    }
+    for (int i=0;i<n;++i) {
+        const auto& box = placed[i];
+        draw->AddRectFilled({box.l,box.t},{box.r,box.b},IM_COL32(8,13,17,204),4);
+        draw->AddText({box.l+6,box.t+3},box.color,box.text);
+    }
+}
+} // namespace
+
+void collectLabels(Project project) {
+    tagCount = 0;
+    if (!showLabels || !live()) return;
+    int view = mem<int>(addr::g_CurrentView);
+    if (view == 2) return;
+    auto player = object(mem<unsigned>(addr::g_PlayerVehicleId));
+    vehicles([&](uint32_t p,uint32_t td) {
+        if (!mem<uint8_t>(td+0x30) || tagCount == IM_ARRAYSIZE(tags)) return;
+        if (view != 8 && p == player) return;
+        auto& tag = tags[tagCount];
+        if (!project(mem<int>(p+0x40)/256.f,mem<int>(p+0x44)/256.f+3.5f,mem<int>(p+0x48)/256.f,tag.at)) return;
+        tag.blue = (mem<unsigned>(td+0x30)&0xc000)==0x8000;
+        if (player && player != p) {
+            float dx = (mem<int>(p+0x40)-mem<int>(player+0x40))/256.f;
+            float dz = (mem<int>(p+0x48)-mem<int>(player+0x48))/256.f;
+            std::snprintf(tag.text,sizeof tag.text,"%s  %.0f m",unitName(p),std::hypot(dx,dz));
+        } else std::snprintf(tag.text,sizeof tag.text,"%s",unitName(p));
+        ++tagCount;
+    });
+}
+
+void menuItem() {
+    if (available && offline() && (active() || !g_stats.inGlide3D))
+        ImGui::MenuItem("Range", nullptr, &panel);
+}
+
+void draw(bool menu, int width, int height) {
+    if (!available || !offline() || (g_stats.inGlide3D && !active())) return;
+    if (!menu) drawLabels(height);
+    else tagCount = 0;
+    auto showLines = [](unsigned maxLines) {
+        for (unsigned i=0; i<std::min(lines,maxLines); ++i) {
+            auto& line = history[(lines-1-i) % IM_ARRAYSIZE(history)];
+            if (line.danger) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1,.72f,.38f,1));
+            ImGui::TextWrapped("%s",line.text);
+            if (line.danger) ImGui::PopStyleColor();
+        }
+    };
+    if (!menu && active() && g_stats.inGlide3D && feed) {
+        ImGui::SetNextWindowPos({float(width)-12,52},ImGuiCond_Always,{1,0});
+        ImGui::SetNextWindowSize({std::min(510.f,width*.49f),0});
+        ImGui::SetNextWindowBgAlpha(.77f);
+        if (ImGui::Begin("##rangeFeed",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextColored({.56f,.92f,.7f,1},"PROVING GROUNDS    F12    %u impacts",hits);
+            ImGui::TextDisabled("Player %s   /   Targets %s",setup.protect?"protected":"live",setup.targets?"protected":"live");
+            showLines(4);
+        }
+        ImGui::End();
+    }
+    if (!menu || !panel) return;
+    ImGui::SetNextWindowPos({width*.5f,height*.52f},ImGuiCond_Appearing,{.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(580.f,width-24.f),std::min(592.f,height-60.f)},ImGuiCond_Appearing);
+    if (ImGui::Begin("Proving Grounds",&panel,ImGuiWindowFlags_NoSavedSettings)) {
+        if (!active()) {
+            ImGui::Checkbox("Use Proving Grounds for the first Training mission",&armed);
+            ImGui::TextWrapped("Choose Training, then the first gunnery range. This setting lasts until you close the game.");
+        } else {
+            ImGui::TextColored({.56f,.92f,.7f,1},"ON RANGE    %d x %s    %d m    %s",
+                running.count,enemies[running.enemy].name,running.distance*100,skies[running.sky].name);
+            ImGui::TextDisabled("Terrain, time, orders and placement take effect on reset.");
+        }
+        ImGui::SeparatorText("Range setup");
+        controls(setup);
+        if (active() && (running.protect != setup.protect || running.targets != setup.targets ||
+                         running.unlimited != setup.unlimited || running.returnFire != setup.returnFire)) {
+            running.protect = setup.protect;
+            running.targets = setup.targets;
+            running.unlimited = setup.unlimited;
+            running.returnFire = setup.returnFire;
+            record("settings");
+        }
+        ImGui::Checkbox("Show impact feed", &feed);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show vehicle labels", &showLabels);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Training aid. Labels can reveal vehicles behind cover.");
+        if (active() && csv) ImGui::TextDisabled("Recording to RangeLogs   /   %u shots   /   %u impacts",shots,impacts);
+        if (live()) {
+            if (ImGui::Button("Reset range and apply setup")) {
+                // Let the original loop perform its full teardown before re-entering training.
+                // Stock "end battle" computes the debrief data and schedules exit.
+                // Skip its ten-second countdown in this single-player exercise.
+                endBattle();
+                restart = true;
+                OverlayToggle();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rearm")) { rearm(); record("rearm"); }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear feed")) clearHistory();
+            ImGui::TextDisabled("Continue through the debrief and briefing when resetting.");
+        }
+        ImGui::SeparatorText("Impact history");
+        ImGui::Text("%u impacts   /   %u damaged   /   %u lethal",hits,damaged,lethal);
+        ImGui::TextDisabled("SIM = predicted outcome on a protected vehicle.");
+        if (ImGui::BeginChild("##rangeLog",{0,std::max(120.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_Borders))
+            showLines(IM_ARRAYSIZE(history));
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+void install() {
+    bool resolver = compatible() && InstallJump(0x4092dc,reinterpret_cast<void*>(&resolveThunk));
+    if (resolver) damage::install();
+    available = resolver &&
+                InstallCallVerified(0x452717,0x452240,reinterpret_cast<void*>(&train)) &&
+                InstallCallVerified(0x4523f8,0x422ac0,reinterpret_cast<void*>(&trainingListHook));
+    char options[128]{};
+    auto n = GetEnvironmentVariableA("M1TP2_RANGE",options,sizeof options);
+    armed = available && n && n < sizeof options && setup.decode(options);
+    initWorker();
+    LogPrintf("[RANGE] Hooks %s, training override %s\n",available?"ready":"unavailable",armed?"on":"off");
+}
+} // namespace m1::range

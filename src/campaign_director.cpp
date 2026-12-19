@@ -113,6 +113,7 @@ struct ParsedBattle {
     int bx = 0, bz = 0, a3 = 0, tm = 0, wx = 0, vis = 0;
     bool hasBlueObj = false;
     bool isBlueDefense = false;
+    bool redBreakthrough = false;
     bool hasBlueArty = false;
     bool hasBlueHeli = false;
     bool hasBlueFixedWing = false;
@@ -146,6 +147,7 @@ ParsedBattle      g_parsed{};
 DirectorBoardState g_board{};
 DirectorOpOffer   g_activeOffer{};
 bool              g_hasActiveOffer = false;
+bool              g_activeDefenseBoard = false;
 DirectorOpInfo    g_activeOp{};
 DynamicSiteReq    g_pendingSite{};
 
@@ -173,10 +175,13 @@ static const std::string& GetGameRoot() {
     return g_gameRootCached;
 }
 
+// Battles run with the working folder set to Game\, so always use the game folder's full path.
+static std::string TheaterFile() { return GetGameRoot() + "\\" + TheaterStateStore::kFileName; }
+
 static void EnsureTheaterLoadedLocked() {
     if (!g_theaterLoaded) {
         g_theaterLoaded = true;
-        g_theaterStore.Load();
+        g_theaterStore.Load(TheaterFile().c_str());
     }
 }
 
@@ -901,6 +906,10 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
             out.world = worldBuf;
             continue;
         }
+        if (l.rfind("ENGAGEMENT: RED", 0) == 0) {
+            out.redBreakthrough = l.find("MISSION_RED_BREAKTHRU") != std::string::npos;
+            continue;
+        }
         if (l.rfind("ENGAGEMENT: BLUE", 0) == 0) {
             if (l.find("DEFEND") != std::string::npos || l.find("COUNTER_RECON") != std::string::npos) {
                 out.isBlueDefense = true;
@@ -1002,6 +1011,7 @@ static void FillTheaterSummary(const TheaterSlot& ts, DirectorTheaterSummary& ou
     out.fuelDegradedTurns = ts.fuelDegradedTurns;
     out.airbaseControlTurns = ts.airbaseControlTurns;
     out.reconIntelTurns = ts.reconIntelTurns;
+    out.lastDefenseBattle = ts.lastDefenseBattle;
     std::snprintf(out.lastAfterAction, sizeof out.lastAfterAction, "%s", ts.lastAfterAction);
 }
 
@@ -1060,7 +1070,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
-    g_theaterStore.Save();
+    g_theaterStore.Save(TheaterFile().c_str());
 
     // Anchor objective near battlefield center (bx, bz) rather than far off-map delayed rear-echelon units
     // so the target town/SAM/airfield and 1 km objective ring always sit comfortably inside the 10 km map!
@@ -1072,6 +1082,15 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         int dRz = std::clamp(g_parsed.redZ - g_parsed.bz, -16, 16);
         objX = ClampGrid(g_parsed.bx + dRx);
         objZ = ClampGrid(g_parsed.bz + dRz);
+    }
+    // A native defensive objective can be right under the player. Place
+    // the optional spoiling raid out toward the enemy instead.
+    if (g_parsed.isBlueDefense && std::hypot(objX-g_parsed.blueX,objZ-g_parsed.blueZ)<18) {
+        double dx=g_parsed.redX-g_parsed.blueX, dz=g_parsed.redZ-g_parsed.blueZ;
+        double length=std::hypot(dx,dz);
+        if (length<1) { dx=0; dz=-1; length=1; }
+        objX=ClampGrid(g_parsed.blueX+int(std::lround(30*dx/length)));
+        objZ=ClampGrid(g_parsed.blueZ+int(std::lround(30*dz/length)));
     }
     const bool lateCampaign = (snap.wins >= 4);
     const int shapeDur = ts.ShapingDuration();
@@ -1103,7 +1122,11 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
 
     g_board = DirectorBoardState{};
     g_board.ready = true;
-    g_board.isDefense = g_parsed.isBlueDefense;
+    if (auto reason = ts.DefenseReason(snap,g_parsed.isBlueDefense,g_parsed.redBreakthrough)) {
+        g_board.isDefense = true;
+        std::snprintf(g_board.postureReason,sizeof g_board.postureReason,"%s",reason);
+        LogPrintf("[DIRECTOR] Defense after %d battles (%s)\n",snap.totalBattles-ts.lastDefenseBattle,reason);
+    }
     g_board.serviceBranch = snap.serviceBranch;
     std::snprintf(g_board.world, sizeof g_board.world, "%s", g_parsed.world.c_str());
     FillTheaterSummary(ts, g_board.theater);
@@ -1230,7 +1253,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         return o;
     };
 
-    if (!g_parsed.isBlueDefense) {
+    if (!g_board.isDefense) {
         // ---- ATTACK / MANEUVER TURN: 4 Offers (Easy, SEAD, Depot/Fuel, Hard Breakthrough) ----
 
         // Slot 0: [EASY] Recon Probe / Convoy Ambush
@@ -1374,7 +1397,9 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         }
 
         // Slot 1: [MEDIUM] Spoiling Raid (SEAD if IADS Active, else SRBM/MLRS Depot)
-        addOffer((ts.iadsStatus == IADS_ACTIVE) ? makeSeadOffer() : makeDeepStrikeOffer());
+        auto raid=(ts.iadsStatus == IADS_ACTIVE) ? makeSeadOffer() : makeDeepStrikeOffer();
+        std::snprintf(raid.posture,sizeof raid.posture,"SPOILING RAID");
+        addOffer(raid);
 
         // Slot 2: [HARD] Fortified Berm Line Defense
         {
@@ -1447,7 +1472,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     }
 
     LogPrintf("[DIRECTOR] Prepared %d ops on %s (%s) | IADS=%d(%dt) ARTY=%dt FUEL=%dt AB=%dt | default=#%d (%s)\n",
-              g_board.offerCount, g_parsed.world.c_str(), g_parsed.isBlueDefense ? "DEFEND" : "ATTACK",
+              g_board.offerCount, g_parsed.world.c_str(), g_board.isDefense ? "DEFEND" : "ATTACK",
               ts.iadsStatus, ts.iadsTurns, ts.artyDisruptedTurns, ts.fuelDegradedTurns, ts.airbaseControlTurns,
               g_board.selectedIdx, g_board.offers[g_board.selectedIdx].title);
     return true;
@@ -1489,7 +1514,6 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     int selIdx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
     const DirectorOpOffer sel = g_board.offers[selIdx];
     g_activeOffer = sel;
-    g_hasActiveOffer = true;
 
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
@@ -1502,27 +1526,46 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
     const int shiftX = sel.shiftX;
     const int shiftZ = sel.shiftZ;
-    int objX = g_parsed.hasBlueObj ? g_parsed.blueObjX : g_parsed.bx;
-    int objZ = g_parsed.hasBlueObj ? g_parsed.blueObjZ : g_parsed.bz;
-    if (!g_parsed.hasBlueObj && g_parsed.redCount > 0) {
-        objX = ClampGrid(g_parsed.bx + std::clamp(g_parsed.redX - g_parsed.bx, -16, 16));
-        objZ = ClampGrid(g_parsed.bz + std::clamp(g_parsed.redZ - g_parsed.bz, -16, 16));
-    }
-    const int finalObjX  = ClampGrid(objX + shiftX);
-    const int finalObjZ  = ClampGrid(objZ + shiftZ);
+    const int finalObjX  = sel.objGridX;
+    const int finalObjZ  = sel.objGridZ;
     const int finalBlueX = ClampGrid(g_parsed.blueX + shiftX);
     const int finalBlueZ = ClampGrid(g_parsed.blueZ + shiftZ);
     const int finalRedX  = ClampGrid(g_parsed.redX + shiftX);
     const int finalRedZ  = ClampGrid(g_parsed.redZ + shiftZ);
-    // Keep BATTLEFIELD center balanced between BLUFOR and Objective so both + landmark stay well inside the 10 km map!
-    const int finalBfX   = ClampGrid((finalBlueX + finalObjX) / 2);
-    const int finalBfZ   = ClampGrid((finalBlueZ + finalObjZ) / 2);
-
-    float dirX = float(finalObjX - finalBlueX);
-    float dirZ = float(finalObjZ - finalBlueZ);
+    const bool defending = sel.opKind==6 || sel.opKind==9;
+    const bool spoiling = g_board.isDefense && !defending;
+    float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
+    float dirZ = float((defending ? finalRedZ : finalObjZ) - finalBlueZ);
     float dirL = std::sqrt(dirX * dirX + dirZ * dirZ);
     if (dirL < 1.0f) { dirX = 0.0f; dirZ = -1.0f; dirL = 1.0f; }
     dirX /= dirL; dirZ /= dirL;
+    // Keep the line and the incoming echelons inside the same 10 km battle box.
+    const int finalBfX = ClampGrid(defending ? finalBlueX + int(std::lround(dirX*14)) : (finalBlueX+finalObjX)/2);
+    const int finalBfZ = ClampGrid(defending ? finalBlueZ + int(std::lround(dirZ*14)) : (finalBlueZ+finalObjZ)/2);
+    const auto terrain = defending ? LoadWorldTerrain(gameRoot,g_parsed.world) : WorldTerrainMap{};
+    std::vector<std::pair<int,int>> starts;
+    auto approach = [&](int depth,int lateral,int& x,int& z) {
+        int ax=finalBlueX+int(std::lround(dirX*depth+dirZ*lateral));
+        int az=finalBlueZ+int(std::lround(dirZ*depth-dirX*lateral));
+        for (int r=0;r<=16;++r) for (int u=-r;u<=r;++u) for (int v=-r;v<=r;++v) {
+            if (std::max(std::abs(u),std::abs(v))!=r) continue;
+            int px=ax+u, pz=az+v;
+            if (std::abs(px-finalBfX)>39 || std::abs(pz-finalBfZ)>39 ||
+                ClampGrid(px)!=px || ClampGrid(pz)!=pz ||
+                (px-finalBlueX)*dirX+(pz-finalBlueZ)*dirZ<21 ||
+                !terrain.isOpenSite(px,pz,130)) continue;
+            bool occupied=false;
+            for (auto [sx,sz] : starts)
+                if ((px-sx)*(px-sx)+(pz-sz)*(pz-sz)<16) occupied=true;
+            if (occupied) continue;
+            starts.emplace_back(px,pz);
+            x=px; z=pz;
+            return true;
+        }
+        return false;
+    };
+    const int attackHeading = (360+int(std::lround(std::atan2(dirX,dirZ)*57.29577951)))%360;
+    const int blueHeading = defending ? (attackHeading+180)%360 : g_parsed.blueHdg;
 
     int reserveTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 37 : 35) : 41;
     int garrisonTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 39 : 37) : 41;
@@ -1594,6 +1637,16 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int delaySec = artyDisrupted ? 420 : (sel.difficulty == OP_DIFF_HARD ? 150 : 210);
     char delayCmd[64];
     std::snprintf(delayCmd, sizeof delayCmd, "ORDER_WPT_SETDELAYTIME: %d", delaySec);
+    // Native delay applies on arrival at the selected waypoint. Give the
+    // reserve an explicit staging point before the objective. LOGIC_* would
+    // replace this route as soon as the engagement AI initializes.
+    auto addReserve = [&](int pid,int x,int z,int skill,int slot,int seconds) {
+        addPlt(pid,x,z,attackHeading,6,x,z,skill,slot,
+               "ORDER_MODE_WAYPT:","ORDER_ADV_MED:","ORDER_TRVL_ASSAULT:");
+        injectLines.push_back("ADDWAYPT: "+std::to_string(finalBlueX)+" "+std::to_string(finalBlueZ));
+        injectLines.push_back("ORDER_WPT_CURRENT: 1");
+        injectLines.push_back("ORDER_WPT_SETDELAYTIME: "+std::to_string(seconds));
+    };
     auto clampInMapX = [&](int x) { return ClampGrid(std::clamp(x, finalBfX - 36, finalBfX + 36)); };
     auto clampInMapZ = [&](int z) { return ClampGrid(std::clamp(z, finalBfZ - 36, finalBfZ + 36)); };
 
@@ -1690,17 +1743,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         // Hard: Fortified Position Defense — Clamp OPFOR breakthrough & MLRS cleanly inside map bounds
         if (!useCustomRequisition) {
             int allyPid = IsEuroOrGulfWorld(g_parsed.world) ? (sel.useGermanCoalition ? 33 : 31) : 2;
-            addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, g_parsed.blueHdg, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+            addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, blueHeading, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         }
-        int atkX = clampInMapX(finalRedX + 3);
-        int atkZ = clampInMapZ(finalRedZ);
-        addPlt(reserveTankPid, atkX, atkZ, 180, 7, finalBlueX, finalBlueZ, 2, 20,
-               "LOGIC: LOGIC_TANK_ASSAULT", "ORDER_WPT_CURRENT: 1", delayCmd);
-        if (!artyDisrupted) {
-            int mlrsX = clampInMapX(finalRedX - 4);
-            int mlrsZ = clampInMapZ(finalRedZ - 4);
-            addPlt(mlrsPid, mlrsX, mlrsZ, 180, 9, mlrsX, mlrsZ, 2, 21);
-        }
+        int ax,az;
+        if (approach(43,5,ax,az))
+            addReserve(reserveTankPid,ax,az,2,20,delaySec+90);
+        if (!artyDisrupted && approach(48,-6,ax,az))
+            addPlt(mlrsPid,ax,az,attackHeading,9,ax,az,2,21);
         if (!g_parsed.hasBlueArty) addOffMapSupport(85, 2);
     }
 
@@ -1713,7 +1762,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             if (pid <= 0) continue;
             int ax = clampInMapX(finalBlueX + kFlankOff[ri][0]);
             int az = clampInMapZ(finalBlueZ + kFlankOff[ri][1]);
-            addPlt(pid, ax, az, g_parsed.blueHdg, form, ax, az, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+            addPlt(pid, ax, az, blueHeading, form, ax, az, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         }
     }
 
@@ -1743,9 +1792,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     out.reserve(g_parsed.raw.size() + 2048);
     bool injectedObj = false;
     bool injectedPlt = false;
-    const bool replaceBlueObj = (sel.opKind >= 1 && sel.opKind <= 8); // All targeted ops get a crisp 1 km objective right on target!
+    const bool replaceBlueObj = (sel.opKind >= 1 && sel.opKind <= 9); // All targeted ops get a crisp 1 km objective right on target!
 
-    int keptRedPlatoons = 0;
+    int keptRedPlatoons = 0, placedAttackers = 0;
     int trimmedRedTanks = 0;
     // Cap stock OPFOR maneuver platoons by difficulty so injected HVT/garrison forces + stock waves stay balanced
     // and keep the 512-object engine pool healthy (avoids 54+ OPFOR death-balls on Medium shaping raids).
@@ -1758,12 +1807,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     bool sawRedCas = hasInjectedRedCas;
 
     for (const auto& origLine : g_parsed.lines) {
+        if (g_board.isDefense && origLine.rfind("OBJECTIVE: RED",0)==0) continue;
         // Replace any stock OBJECTIVE: BLUE line on targeted ops so the 1 km objective always matches the chosen landmark
         if (replaceBlueObj && origLine.rfind("OBJECTIVE: BLUE", 0) == 0) {
             continue;
         }
         // Check if this line is a follow-up LOGIC:/ORDER_* directive for a skipped platoon
-        bool isFollowUp = (origLine.rfind("LOGIC:", 0) == 0 || origLine.rfind("ORDER_", 0) == 0);
+        bool isFollowUp = (origLine.rfind("LOGIC:", 0) == 0 || origLine.rfind("ORDER_", 0) == 0 || origLine.rfind("ADDWAYPT:",0)==0);
         if (isFollowUp) {
             if (skippingOrderLines) continue;
             // Preserve two distinct staggered waves instead of collapsing Wave 1 & Wave 2 to the same timestamp!
@@ -1832,6 +1882,15 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     skippingOrderLines = true;
                     continue;
                 }
+                if (defending && nRead==9 && pid==0) {
+                    char player[128];
+                    std::snprintf(player,sizeof player,"PLATOON: 0 %d %d %d %d %d %d %d %d\r\n",
+                                  finalBlueX,finalBlueZ,blueHeading,pform,finalBlueX,finalBlueZ,pc7,pslot);
+                    out+=player;
+                    skippingOrderLines=true;
+                    out+="ORDER_MODE_WAYPT:\r\n";
+                    continue;
+                }
             } else if (nRead >= 1 && !IsBluePlatoonId(pid)) {
                 if (keptRedPlatoons >= maxStockRedPlt) {
                     skippingOrderLines = true;
@@ -1857,12 +1916,43 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     }
                     keptRedPlatoons++;
                 }
+                if (defending && nRead==9) {
+                    // Replace the old outpost and reserve routes as a unit,
+                    // otherwise the attackers still sit on the old objective.
+                    skippingOrderLines=true;
+                    // Don't turn stationary AAA, artillery or supply units into assault columns.
+                    int role=overridePid<0 ? pid : overridePid;
+                    if (role<35 || role>60 || (role>=55 && role<=57)) role=45;
+                    const int index=keptRedPlatoons-1;
+                    constexpr int lane[]={0,-9,9,-15,15,-5,5};
+                    int ax,az;
+                    if (!approach(27+index*2,lane[index],ax,az)) continue;
+                    bool delayed=placedAttackers++>=3;
+                    const char* logic=role<=42 ? "LOGIC: LOGIC_TANK_ASSAULT" :
+                                      role>=58 && role<=60 ? "LOGIC: LOGIC_RECON" : "LOGIC: LOGIC_MECH_ASSAULT";
+                    if (delayed) addReserve(role,ax,az,pc7,pslot,delaySec);
+                    else addPlt(role,ax,az,attackHeading,6,finalBlueX,finalBlueZ,pc7,pslot,logic);
+                    continue;
+                }
             }
         }
 
         std::string line = ShiftLineCoords(origLine, shiftX, shiftZ, overridePid, finalBfX, finalBfZ);
 
+        if (g_board.isDefense && line.rfind("ENGAGEMENT: RED",0)==0) {
+            if (defending) {
+                out += "ENGAGEMENT: RED MISSION_RED_BREAKTHRU 0 0 "+std::to_string(attackHeading)+"\r\n";
+                out += "OBJECTIVE: RED OBJECTIVE_ONEKRADIUS "+std::to_string(finalBlueX)+" "+std::to_string(finalBlueZ)+"\r\n";
+            } else {
+                out += "ENGAGEMENT: RED MISSION_RED_DEFEND_POS 0 0 "+std::to_string(attackHeading)+"\r\n";
+            }
+            continue;
+        }
         if (replaceBlueObj && !injectedObj && line.rfind("ENGAGEMENT: BLUE", 0) == 0) {
+            if (defending || spoiling) {
+                const char* mission=spoiling ? "DELIBERATE" : sel.opKind==6 ? "DEFEND_POS" : "DEFEND_SECTOR";
+                line=std::string("ENGAGEMENT: BLUE MISSION_BLUE_")+mission+" 0 0 "+std::to_string((attackHeading+180)%360);
+            }
             // For targeted offensive site-clearing raids (SEAD/Deep Strike/Fuel/Airfield/Strongpoint),
             // upgrade MISSION_BLUE_CONTACT -> MISSION_BLUE_DELIBERATE so M1TP2's victory check (0x40EDDB)
             // enforces redInObj == 0 (cannot declare early victory while SA-3s/HVTs are still alive inside the 1km objective!).
@@ -1893,7 +1983,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     }
 
     std::string outPath = gameRoot + "\\Game\\m1tp2_director_battle.txt";
+    if (defending && !placedAttackers) return false;
     if (!WriteTextFile(outPath, out)) return false;
+    g_hasActiveOffer = true;
+    g_activeDefenseBoard = g_board.isDefense;
 
     // Update active operation info & HVT tracking mask
     g_activeOp = DirectorOpInfo{};
@@ -2031,6 +2124,9 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
         const bool hvtCleared = (g_hvtStatus.total > 0 && g_hvtStatus.destroyed * 100 >= g_hvtStatus.total * 60);
         const int shapeDur = ts.ShapingDuration();
 
+        if (op.opKind==6 || op.opKind==9 || (g_activeDefenseBoard && won && !playerKia))
+            ts.lastDefenseBattle = snap.totalBattles;
+
         // Decay existing timers before applying this battle's new outcomes
         ts.TickDecay();
 
@@ -2138,7 +2234,7 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
             }
         }
 
-        g_theaterStore.Save();
+        g_theaterStore.Save(TheaterFile().c_str());
         LogPrintf("[DIRECTOR] PostBattle won=%d kia=%d hvt=%d/%d -> bonusAdv=%d | %s\n",
                   won ? 1 : 0, playerKia ? 1 : 0, g_hvtStatus.destroyed, g_hvtStatus.total,
                   bonusAdvance, ts.lastAfterAction);
@@ -2554,7 +2650,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     }
 
     static const char* kDiffStr[3] = { "EASY - ROUTINE", "MEDIUM - SHAPING", "HARD - BREAKTHROUGH" };
-    const char* diffLabel = kDiffStr[std::clamp(sel.difficulty, 0, 2)];
+    const char* diffLabel = sel.opKind==6 ? "HARD - DEFENSE" : kDiffStr[std::clamp(sel.difficulty, 0, 2)];
 
     const char* iadsLine = (th.iadsStatus == 2 && th.iadsTurns > 0) ? "SUPPRESSED (Full Air Superiority)"
                          : (th.iadsStatus == 1 && th.iadsTurns > 0) ? "DEGRADED (Heli-Only Window)"
@@ -2612,6 +2708,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         sumClean.c_str(),
         (sel.difficulty == OP_DIFF_HARD && sel.airPolicy == AIR_POLICY_DENIED)
             ? "WARNING - Friendly air support is LOCKED OUT by enemy SAMs. Expect OPFOR Su-25 CAS!"
+            : (sel.opKind==6 || sel.opKind==9) ? "Keep the enemy out of the marked sector. Expect follow-on forces."
             : "Coordinate fire support, smoke, and maneuver elements to neutralize all primary targets.",
         rewardClean.c_str());
 

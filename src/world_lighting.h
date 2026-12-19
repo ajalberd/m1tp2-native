@@ -2,6 +2,8 @@
 #include "common.h"
 #include "gl_loader.h"
 #include "foliage_mesh.h"
+#include "gunfire.h"
+#include "vehicle_damage.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -141,42 +143,15 @@ struct Scene {
         // outside the frame if their illuminated area extends into the view.
         const float left = -cx / (focalX * zoom), right = (640.f - cx) / (focalX * zoom);
         const float top = -cy / (512.f * zoom), bottom = (480.f - cy) / (512.f * zoom);
-        auto now = mem<uint32_t>(addr::g_GameTicks);
-        int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
-        for (int i = 0; i < n; ++i) {
-            uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
-            if (p < 0x10000 || p >= 0x80000000u) continue;
-            int type = mem<int>(p + 0x38), model = mem<int>(p + 0x3c);
-            if ((type != 2 && type != 3) || model < 0) continue;
-            if (model == 3) continue; // smoke screen
-            // Wrecks start with smok0..2 (102) and loop smok3..8 (103).
-            // Both animations have flames at their base, unlike the smoke screen.
-            bool fire = model == 2 || model == 27 || (type == 3 && (model == 102 || model == 103));
-            Pulse pulse;
-            float flicker = 1.f;
-            if (fire) {
-                if (!g_cfg.wreckLighting) continue;
-                float phase = (now % 100000) * .01f + (mem<uint32_t>(p) & 255) * .73f;
-                flicker = .83f + .11f * std::sin(phase * 9.4f) + .06f * std::sin(phase * 23.2f);
-                pulse = {model == 27 ? 17.f : 32.f, night ? 1.15f : .77f, 0};
-            } else {
-                if (type != 2 || !g_cfg.effectLighting) continue;
-                float age = float(now - mem<uint32_t>(p + 0x138));
-                pulse = pulseFor(mem<int>(p + 0x74));
-                if (age >= pulse.lifetime) continue;
-                float fade = 1.f - age / pulse.lifetime;
-                pulse.intensity *= fade * fade;
-            }
-            Vec v{mem<int>(p + 0x40) / 256.f - eye.x, mem<int>(p + 0x44) / 256.f - eye.y + 1.25f,
-                  mem<int>(p + 0x48) / 256.f - eye.z};
+        auto addLight = [&](Vec v, Pulse pulse, float flicker) {
             auto axis = [&](int k) { return v.x * camera[k] + v.y * camera[3 + k] + v.z * camera[6 + k]; };
             float forward = axis(2) * zoom, x = axis(0), y = axis(1);
-            if (forward < -pulse.radius) continue;
+            if (forward < -pulse.radius) return;
             auto outside = [&](float gap, float slope) {
                 return gap > 0.f && gap * gap > pulse.radius * pulse.radius * (1.f + slope * slope);
             };
             if (outside(left * forward - x, left) || outside(x - right * forward, right) ||
-                outside(top * forward - y, top) || outside(y - bottom * forward, bottom)) continue;
+                outside(top * forward - y, top) || outside(y - bottom * forward, bottom)) return;
             bool visible = forward > 0 && x >= left * forward && x <= right * forward &&
                            y >= top * forward && y <= bottom * forward;
             float strength = pulse.intensity * (night ? 1.f : .42f);
@@ -193,6 +168,70 @@ struct Scene {
                 lights[j] = {v, inv, strength * flicker, priority};
                 count = std::min(count + 1, maxLights);
             }
+        };
+        auto now = mem<uint32_t>(addr::g_GameTicks);
+        if (g_cfg.wreckLighting) {
+            for (unsigned i=0;i<damage::flameCount;i++) {
+                auto& f=damage::flames[i];
+                addLight({f.x-eye.x,f.y-eye.y,f.z-eye.z},{18.f,.86f*f.heat,0},
+                         .89f+.11f*std::sin(f.phase*14.f));
+            }
+        }
+        auto& shots = gunfire::pool;
+        if (g_cfg.effectLighting) {
+            for (unsigned i = 0; i < shots.count; ++i) {
+                const auto& shot = shots.recent(i);
+                if (now - shot.tick >= 8) break;
+                float intensity = shot.flash(now) * (.95f + .3f * shot.variation);
+                if (intensity <= 0) continue;
+                auto m = shot.muzzle;
+                addLight({m.x - eye.x, m.y - eye.y, m.z - eye.z},
+                         {16.f * shot.scale, intensity * shot.scale, 0}, 1.f);
+            }
+        }
+        int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+        for (int i = 0; i < n; ++i) {
+            uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+            if (p < 0x10000 || p >= 0x80000000u) continue;
+            int type = mem<int>(p + 0x38), model = mem<int>(p + 0x3c);
+            if ((type != 2 && type != 3) || model < 0) continue;
+            if (model == 3) continue; // smoke screen
+            // Wrecks start with smok0..2 (102) and loop smok3..8 (103).
+            // Both animations have flames at their base, unlike the smoke screen.
+            bool fire = model == 2 || model == 27 || (type == 3 && (model == 102 || model == 103));
+            Pulse pulse;
+            int kind = mem<int>(p + 0x74);
+            float flicker = 1.f;
+            if (fire) {
+                if (!g_cfg.wreckLighting) continue;
+                float phase = (now % 100000) * .01f + (mem<uint32_t>(p) & 255) * .73f;
+                flicker = .83f + .11f * std::sin(phase * 9.4f) + .06f * std::sin(phase * 23.2f);
+                pulse = {model == 27 ? 17.f : 32.f, night ? 1.15f : .77f, 0};
+            } else {
+                if (type != 2 || !g_cfg.effectLighting) continue;
+                float age = float(now - mem<uint32_t>(p + 0x138));
+                pulse = pulseFor(kind);
+                if (age >= pulse.lifetime) continue;
+                float fade = 1.f - age / pulse.lifetime;
+                pulse.intensity *= fade * fade;
+            }
+            Vec v{mem<int>(p + 0x40) / 256.f - eye.x, mem<int>(p + 0x44) / 256.f - eye.y,
+                  mem<int>(p + 0x48) / 256.f - eye.z};
+            // The original kind-19 sprite can still exist when the game has
+            // spare slots. Don't light the same muzzle twice or spend two lights.
+            if (!fire && kind == 19) {
+                bool matched = false;
+                for (unsigned j = 0; j < shots.count; ++j) {
+                    const auto& shot = shots.recent(j);
+                    if (now - shot.tick >= 10) break;
+                    auto m = shot.muzzle;
+                    float dx = m.x - eye.x - v.x, dy = m.y - eye.y - v.y, dz = m.z - eye.z - v.z;
+                    if (dx*dx + dy*dy + dz*dz < 9.f) { matched = true; break; }
+                }
+                if (matched) continue;
+            }
+            v.y += 1.25f;
+            addLight(v, pulse, flicker);
         }
     }
 };

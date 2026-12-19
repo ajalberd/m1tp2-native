@@ -1,6 +1,7 @@
 param(
     [string]$GameDir = "",
     [string]$ZigExe  = "",
+    [switch]$TestCampaign,
     [switch]$TestFoliage
 )
 
@@ -118,8 +119,8 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\patch.cpp" `
     "$src\heap_guard.cpp" `
     "$src\vfs_mod.cpp" `
-    "$src\campaign_hud.cpp" `
-    "$src\campaign_director.cpp" `
+    "$src\campaign_hud.cpp" "$src\crew.cpp" "$src\deployment.cpp" "$src\dynamic_campaign.cpp" "$src\campaign_worker.cpp" `
+    "$src\campaign_director.cpp" "$src\campaign_tactics.cpp" `
     "$src\gunnery.cpp" `
     "$src\combat_ai.cpp" `
     "$src\hit_feedback.cpp" "$src\ricochet_sfx.cpp" "$src\realistic_sight.cpp" `
@@ -135,7 +136,7 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\foliage_mesh.cpp" `
     "$src\glide_gl.cpp" `
     "$src\diagnostics.cpp" `
-    "$src\radio_chatter.cpp" `
+    "$src\radio_chatter.cpp" "$src\proving_grounds.cpp" "$src\vehicle_damage.cpp" `
     "$src\net_lan.cpp" `
     $imguiObjs `
     "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -luser32 -lkernel32 -lshell32 -lws2_32 -liphlpapi `
@@ -161,6 +162,19 @@ Write-Host "Building m1tp2_native.exe GUI Launcher (SDL3 + OpenGL 3.3 + Dear ImG
 if ($LASTEXITCODE -ne 0) { throw "Failed to build m1tp2_native.exe" }
 
 Copy-Item -Force "$sdlRoot\bin\SDL3.dll" "$build\SDL3.dll"
+
+if ($TestCampaign) {
+    & $ZigExe c++ -target x86-windows-gnu -O2 -UNDEBUG -std=c++20 `
+        -I"$src" "$repoRoot\tests\campaign_test.cpp" -o "$build\campaign_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw "Campaign test compilation failed" }
+    Push-Location -LiteralPath $build
+    try {
+        & "$build\campaign_test.exe"
+        if ($LASTEXITCODE -ne 0) { throw "Campaign tests failed, skipping staging" }
+    } finally {
+        Pop-Location
+    }
+}
 
 if ($TestFoliage) {
     Write-Host "Testing 3D foliage in a hidden OpenGL context..."

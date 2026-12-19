@@ -25,7 +25,7 @@ void HitFeedbackOnMissionStart();
 // was applied; aliveBefore/dmgBefore are the target's state before it.
 void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weaponId,
                            int32_t dx, int32_t dy, int32_t dz, bool splash,
-                           bool aliveBefore, uint32_t dmgBefore);
+                           bool aliveBefore, uint32_t dmgBefore, bool simulatedDamage, bool penetrated);
 
 // Before ImpactExplosion(round, hitVehicleId) runs (round still valid).
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery);

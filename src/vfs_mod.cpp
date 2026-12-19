@@ -1,3 +1,4 @@
+#include "proving_grounds.h"
 #include "vfs_mod.h"
 #include "campaign_director.h"
 #include "common.h"
@@ -504,6 +505,7 @@ void* __cdecl Hook_CrtFopen(const char* path, const char* mode) {
             if (std::strpbrk(mode, "wWaA+") != nullptr) {
                 CampaignDirectorOnBattleWrite();
             } else if (mode[0] == 'r') {
+                if (const char* rangeFile = range::battleOverride()) return fsopen(rangeFile, mode, 0x40);
                 std::string dirPath = CampaignDirectorMaybeRedirectRead(path, g_gameRoot);
                 if (!dirPath.empty()) {
                     void* f = fsopen(dirPath.c_str(), mode, 0x40);

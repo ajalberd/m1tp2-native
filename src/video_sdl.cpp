@@ -1,4 +1,5 @@
 #include "video_sdl.h"
+#include "proving_grounds.h"
 #include "overlay_ui.h"
 #include "glide_gl.h"
 #include "gunnery.h"
@@ -449,7 +450,8 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
 
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (g_cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+    if (range::automated()) flags |= SDL_WINDOW_HIDDEN;
+    else if (g_cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
 
     g_window = SDL_CreateWindow("M1 Tank Platoon II [Native SDL3/OpenGL]", g_winW, g_winH, flags);
     if (!g_window) {
@@ -471,8 +473,10 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
     }
 
     SDL_GetWindowSizeInPixels(g_window, &g_winW, &g_winH);
-    SDL_HideCursor();
-    SDL_StartTextInput(g_window);
+    if (!range::automated()) {
+        SDL_HideCursor();
+        SDL_StartTextInput(g_window);
+    }
 
     SDL_PropertiesID props = SDL_GetWindowProperties(g_window);
     g_hwnd = reinterpret_cast<HWND>(
@@ -480,7 +484,7 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
 
     mem<HWND>(addr::g_hWnd) = g_hwnd;
     mem<uint32_t>(addr::g_AppActive) = 1;
-    StartPrintScreenHook();
+    if (!range::automated()) StartPrintScreenHook();
 
     int32_t* rc = reinterpret_cast<int32_t*>(addr::g_ClientRect);
     rc[0] = 0; rc[1] = 0; rc[2] = 640; rc[3] = 480;
@@ -488,6 +492,72 @@ HWND __cdecl Hook_CreateGameWindow(HINSTANCE /*hInst*/) {
     LogPrintf("[VIDEO] SDL3 window created (%dx%d native, fs=%d, hwnd=%p)\n",
               g_winW, g_winH, g_cfg.fullscreen, g_hwnd);
     return g_hwnd;
+}
+
+// 0x411690 consumes one scan code per frame. SDL can deliver several
+// presses in a single pump. Preserve drive orders across unrelated keys
+// and snapshot modifiers before a later Shift release can change the order.
+struct DriveKey { unsigned vehicle, tick, mods; int scan; };
+DriveKey driveKeys[8];
+unsigned driveCount;
+bool driveHook;
+bool driveMode() {
+    return driveHook && g_stats.inGlide3D && !OverlayIsOpen() &&
+           !mem<int>(addr::g_GamePaused) && !mem<int>(0x4810f8) && !NetLanSessionActive();
+}
+bool queueDrive(int scan,const SDL_KeyboardEvent& key) {
+    if (!(scan==0x1f || (scan>=0x2e && scan<=0x30) || scan==0x48 ||
+          scan==0x50 || scan==0x4b || scan==0x4d) ||
+        (key.mod & (SDL_KMOD_ALT|SDL_KMOD_CTRL|SDL_KMOD_GUI)) || !driveMode()) return false;
+    unsigned mods=(key.mod & SDL_KMOD_SHIFT)?3:0;
+    if (mem<int>(addr::g_CurrentView)==2) return false;
+    if (mods && scan!=0x1f) return false; // formation shortcuts
+    if (key.repeat && (driveCount || scan==0x1f || (scan>=0x2e && scan<=0x30))) return true;
+    if (scan==0x1f || driveCount==std::size(driveKeys)) driveCount=0;
+    driveKeys[driveCount++]={mem<unsigned>(addr::g_PlayerVehicleId),mem<unsigned>(addr::g_GameTicks),mods,scan};
+    range::driveInput(scan,false);
+    return true;
+}
+void __cdecl driveCommand(unsigned p,unsigned control) {
+    auto original=reinterpret_cast<decltype(&driveCommand)>(0x437fc0);
+    if (!p || !control || !driveMode() || mem<unsigned>(p)!=mem<unsigned>(addr::g_PlayerVehicleId) ||
+        mem<int>(p+0x38)!=1 || !mem<unsigned>(p+0x288)) return original(p,control);
+    int command=mem<int>(control);
+    bool speed=command==19 || (command>=26 && command<=28);
+    bool arrow=command>=41 && command<=44;
+    if (!speed && !arrow) return original(p,control);
+    // Stock arrows send MANUAL (0x4b) before the speed order. Direct
+    // speed/stop shortcuts omit it and can lose to the waypoint controller.
+    // Use the same transition and let the stock driver do all braking.
+    if (speed) {
+        using Order=void(__cdecl*)(unsigned,int,int,unsigned,int,int,int,int);
+        reinterpret_cast<Order>(0x457740)(mem<unsigned>(p),0x4b,0,mem<unsigned>(p+0x4c),0,0,0,0);
+    }
+    original(p,control);
+    if (mem<int>(p+0x294)==0x22) {
+        // 0x41c9c6 normally waits up to one second after a player order.
+        mem<unsigned>(mem<unsigned>(p+0x288)+0x10)=mem<unsigned>(addr::g_GameTicks)-1;
+        range::driveInput(mem<int>(control+0x2c),true);
+    }
+}
+void __cdecl dispatchControls(unsigned surface,unsigned table,unsigned vehicle,int x,int y,int buttons,int scan,int offset) {
+    auto original=reinterpret_cast<decltype(&dispatchControls)>(0x426460);
+    auto& mods=mem<unsigned>(addr::g_KeyModFlags);
+    unsigned saved=mods;
+    bool injected=false;
+    if (driveCount && (!driveMode() || mem<int>(addr::g_CurrentView)==2)) driveCount=0;
+    if (driveCount && (!scan || scan==0x2a || scan==0x1d || scan==0x38)) {
+        auto key=driveKeys[0];
+        std::move(driveKeys+1,driveKeys+driveCount,driveKeys);
+        --driveCount;
+        if (vehicle && key.vehicle==mem<unsigned>(vehicle) && mem<unsigned>(addr::g_GameTicks)-key.tick<=30) {
+            scan=key.scan;
+            mods=key.mods;
+            injected=true;
+        }
+    }
+    original(surface,table,vehicle,x,y,buttons,scan,offset);
+    if (injected) mods=saved;
 }
 
 int __cdecl Hook_MsgPump() {
@@ -517,6 +587,8 @@ int __cdecl Hook_MsgPump() {
             continue;
         }
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            driveCount=0;
+            mem<unsigned>(addr::g_KeyScanCode)=0;
             mem<uint32_t>(addr::g_AppActive) = 0;
             mem<uint32_t>(addr::g_KeyModFlags) = 0;
             mem<uint16_t>(addr::g_KeyVkCode) = 0;
@@ -534,6 +606,8 @@ int __cdecl Hook_MsgPump() {
 
         // Let the F12 Recomp Settings Overlay intercept events first
         if (OverlayHandleEvent(ev)) {
+            driveCount=0;
+            mem<unsigned>(addr::g_KeyModFlags)=0;
             continue;
         }
 
@@ -585,6 +659,7 @@ int __cdecl Hook_MsgPump() {
 
                 KeyMap km = MapSDLKey(ev.key.scancode);
                 if (km.vk != 0) {
+                    if (!isPaused && queueDrive(km.atScan,ev.key)) break;
                     uint32_t lParam = (uint32_t(km.atScan) << 16) | 1u;
                     reinterpret_cast<SetLastKeyFn>(addr::SetLastKey)(km.vk);
                     mem<uint16_t>(addr::g_KeyVkCode) = km.vk;
@@ -1049,7 +1124,7 @@ void VideoRequestScreenshotToClipboard() {
 
 void VideoPresentSwap() {
     if (!g_window) return;
-    GunnerySyncRelativeMouse(g_window, OverlayIsOpen());
+    if (!range::automated()) GunnerySyncRelativeMouse(g_window, OverlayIsOpen());
     if (g_prtscRequested.exchange(false)) g_pendingScreenshot = true;
     bool takeShot = g_pendingScreenshot;
     if (takeShot) {
@@ -1065,6 +1140,18 @@ void VideoPresentSwap() {
         }
     } else {
         OverlayRender(g_winW, g_winH);
+    }
+    if (range::captureFrame()) {
+        // The worker only reads its own back buffer. Leave the desktop and clipboard alone.
+        SDL_Surface* frame = SDL_CreateSurface(g_winW,g_winH,SDL_PIXELFORMAT_RGBA32);
+        if (frame) {
+            gl::BindFramebuffer(GL_READ_FRAMEBUFFER,0);
+            glPixelStorei(GL_PACK_ALIGNMENT,4);
+            glReadPixels(0,0,g_winW,g_winH,GL_RGBA,GL_UNSIGNED_BYTE,frame->pixels);
+            SDL_FlipSurface(frame,SDL_FLIP_VERTICAL);
+            SDL_SaveBMP(frame,"range-shot.bmp");
+            SDL_DestroySurface(frame);
+        }
     }
     SDL_GL_SwapWindow(g_window);
 
@@ -1131,6 +1218,8 @@ void VideoPresent2DNow() {
 }
 
 void VideoSDLInstallHooks() {
+    driveHook=InstallCallVerified(0x4264ea,0x437fc0,reinterpret_cast<void*>(&driveCommand)) &&
+              InstallCallVerified(0x426e3c,0x426460,reinterpret_cast<void*>(&dispatchControls));
     InstallJump(addr::CreateGameWindow,   reinterpret_cast<void*>(&Hook_CreateGameWindow));
     InstallJump(addr::MsgPump,            reinterpret_cast<void*>(&Hook_MsgPump));
 

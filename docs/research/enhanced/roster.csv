@@ -1,0 +1,46 @@
+id,name,kind,armor,weapons
+24,SA-3,ground,12,SA15
+25,P15 FLAT FACE,ground,12,Unarmed
+26,ZPU-23 AAA,ground,12,23mm HE
+27,T-90E MBT,ground,29,AT11 / 125mm APFSDS / 125mm HEAT / 125mm FRAG / 12.7mm AP / COAX
+28,T-80U MBT,ground,13,AT8 / 125mm APFSDS / 125mm HEAT / 125mm FRAG / 12.7mm AP / COAX
+29,T-72B1 MBT,ground,14,AT8 / 125mm APDS / 125mm HEAT / 125mm FRAG / 12.7mm AP / COAX
+30,T-72M1 MBT,ground,15,125mm APDS / 125mm HEAT / 125mm FRAG / 12.7mm AP / COAX
+31,BMP-3 IFV,ground,16,AT10 / 100mm FRAG / 30mm AP / 30mm HE / 12.7mm AP / COAX
+32,BMP-2 IFV,ground,17,AT5 / 30mm AP / 30mm HE / COAX
+33,BMP-1 IFV,ground,17,AT4 / 73mm HEAT / COAX
+34,BTR-90 APC,ground,19,30mm AP / 30mm HE / COAX
+35,BTR-80 APC,ground,19,12.7mm AP / COAX
+36,MT-LB APC,ground,18,12.7mm AP / COAX
+37,MT-LB TOC,ground,18,COAX
+38,BRDM-3 TD,ground,20,AT5
+39,BRDM-2,ground,20,12.7mm AP / COAX
+40,2S6 ADV,ground,16,SA19 / 30mm API
+41,ZSU-23/4 ADV,ground,17,23mm HE
+42,ZIL TRUCK,ground,11,Unarmed
+43,ZIL FUELER,ground,11,Unarmed
+44,SM-240 SPG,ground,17,155mm HE
+45,2S19 SPG,ground,17,155mm HE
+46,SRBM TEL,ground,10,Unarmed
+47,BM9A52 MLRS,ground,10,Unarmed
+48,BM-24 MLRS,ground,10,Unarmed
+49,SA-13 ADV,ground,18,SA13
+50,SA-15 ADV,ground,18,SA15
+66,Mi-24F,helicopter,23,AT5 / SA16 / 2.7in ROCKET / 30mm API
+67,Mi-28,helicopter,22,AT9 / SA16 / 30mm AP / 30mm HE / 2.7in ROCKET
+68,Ka-36,helicopter,22,AT9 / SA16 / 30mm AP / 30mm HE / 2.7in ROCKET
+69,Mi-8,helicopter,25,Unarmed
+70,SU-25,aircraft,27,AT9 / SA16 / 2.7in ROCKET / 30mm API / 155mm DPICM
+71,INF,infantry,21,AT4 / AK74
+72,INF,infantry,21,PKM
+73,INF,infantry,21,AT4 / AK74
+74,INF,infantry,21,SA16 / AK74
+80,BMP-3 IFV,ground,16,AT10 / 100mm FRAG / 30mm AP / 30mm HE / COAX
+81,BMP-2 IFV,ground,17,AT5 / 30mm AP / 30mm HE / COAX
+82,BMP-1 IFV,ground,17,AT4 / 73mm HEAT / COAX
+83,BTR-90 APC,ground,19,30mm AP / 30mm HE / COAX
+84,BTR-80 APC,ground,19,12.7mm AP / COAX
+85,MT-LB APC,ground,18,12.7mm AP / COAX
+86,BMP-2,ground,17,AT5 / 30mm AP / 30mm HE / COAX
+87,BMP-1,ground,17,AT4 / 73mm HEAT / COAX
+88,T-72 TARGET,ground,15,Unarmed

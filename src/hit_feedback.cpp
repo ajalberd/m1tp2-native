@@ -351,7 +351,7 @@ void HitFeedbackOnMissionStart() {
 
 void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weaponId,
                            int32_t dx, int32_t dy, int32_t dz, bool splash,
-                           bool aliveBefore, uint32_t dmgBefore) {
+                           bool aliveBefore, uint32_t dmgBefore, bool simulatedDamage, bool penetrated) {
     int32_t playerId = mem<int32_t>(addr::g_PlayerVehicleId);
     if (targetId == 0 || targetId != playerId) return;
     const uint8_t* player = FindObject(playerId);
@@ -387,12 +387,19 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
                   Rd<uint8_t>(td, 0x30), wname, dir.clock);
         return;
     }
-    if (dmgAfter != dmgBefore) {
+    if (simulatedDamage) {
+        PlayAt(kSndHitLarge, player, dirX, dirZ, 4.f, 100, 92);
+        Flash(Kind::Damaged, srcXm, srcZm);
+        AddShake(player, srcXm, srcZm, splash ? 5.5f : 9.f);
+        KickSightEye(player, srcXm, srcZm, splash ? 2.2f : 3.6f);
+        return; // Keep the physical tank intact and avoid a false deflection callout.
+    }
+    if (dmgAfter != dmgBefore || penetrated) {
         PlayAt(kSndHitLarge, player, dirX, dirZ, 4.f, 100, 92);
         Flash(Kind::Damaged, srcXm, srcZm);
         AddShake(player, srcXm, srcZm, splash ? 5.5f : 9.0f);
         KickSightEye(player, srcXm, srcZm, splash ? 2.2f : 3.6f);
-        Rock(player, dx, dy, dz, 0x0E38E380); // ~4x main-gun recoil, shoved away from the strike
+        if (dmgAfter != dmgBefore) Rock(player, dx, dy, dz, 0x0E38E380); // ~4x main-gun recoil, shoved away from the strike
         LogPrintf("[HITFX] DAMAGED (vehicle %08X) by %s%s (%s) from %d o'clock, dmg %08X->%08X\n", static_cast<uint32_t>(playerId),
                   wname, from, splash ? "blast" : "direct", dir.clock, dmgBefore, dmgAfter);
         if (SubtitleReady(Kind::Damaged, 150)) {

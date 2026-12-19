@@ -1,0 +1,10 @@
+{
+  "exe_sha256": "7e394ff18c21abfdb1c86e8b2f83e7b5f15dfc9291799283d66d4084e5f12f0e",
+  "damage_model": "stock",
+  "enhanced": true,
+  "states": 16777216,
+  "enemies": 45,
+  "intervals": 7264,
+  "grid_rows": 121680,
+  "unique_damage_cases": 228
+}

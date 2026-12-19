@@ -10,6 +10,7 @@
 #include "patch.h"
 #include "diagnostics.h"
 #include "radio_chatter.h"
+#include "proving_grounds.h"
 #include "combat_ai.h"
 #include "hit_feedback.h"
 #include "realistic_sight.h"
@@ -125,7 +126,7 @@ int    g_msaaH   = 0;
 int    g_msaaCur = 0;
 bool   g_fboDirty = true;
 
-GLint g_uMode        = -1; // 0=const, 1=iterated, 2=tex*iterated, 3=tex, 4=tex*const, 5=black
+GLint g_uMode        = -1; // 0=const, 1=iterated, 2=tex*iterated, 3=tex, 4=tex*const, 5=black, 6/7/8=gas/trail/core
 GLint g_uConstColor  = -1;
 GLint g_uChromakeyEn = -1;
 GLint g_uBlendEn     = -1;
@@ -260,6 +261,19 @@ void main() {
         rgb = uConstColor.rgb;
     } else if (uMode == 1) {
         rgb = vCol.rgb;
+    } else if (uMode == 6) {
+        // A soft, uneven cloud of propellant gas, rendered before the hot core.
+        vec2 q = vUV + .075*sin(vUV.yx*7. + vUV.xy*3.);
+        alpha *= 1. - smoothstep(.02, .84, dot(q,q));
+        rgb = vCol.rgb;
+    } else if (uMode == 7) {
+        float t = .5+.5*vUV.x;
+        alpha *= t*(1.-smoothstep(0., .25+.75*t, abs(vUV.y)));
+        rgb = mix(vCol.rgb, uConstColor.rgb, .35*t*(1.-abs(vUV.y)));
+    } else if (uMode == 8) {
+        float r2 = dot(vUV,vUV);
+        alpha *= (1.-smoothstep(.02,.18,r2))*.65 + .35*(1.-smoothstep(0.,1.,r2));
+        rgb = mix(vCol.rgb, uConstColor.rgb, 1.-smoothstep(.012,.085,r2));
     } else if (uMode == 5) {
         rgb = vec3(0.0);
     } else {
@@ -286,14 +300,15 @@ void main() {
     }
     if (uFogEn != 0 && uFogFar > uFogNear) {
         float f = clamp((vW - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-        rgb = mix(rgb, uFogColor, f);
+        if (uMode >= 6) alpha *= 1. - f;
+        else rgb = mix(rgb, uFogColor, f);
     }
 
     if (uGamma > 0.05 && abs(uGamma - 1.0) > 0.01) {
         rgb = pow(max(rgb, vec3(0.0)), vec3(1.0 / uGamma));
     }
 
-    if (uThermalSmokeBoost != 0 && uBlendEn != 0) {
+    if (uThermalSmokeBoost != 0 && uBlendEn != 0 && uMode < 6) {
         // In TIS thermal view, hot muzzle/impact/wreck smoke plumes glow warm and obscure sightlines
         float sl = dot(rgb, vec3(0.299, 0.587, 0.114));
         float hotMask = smoothstep(0.06, 0.30, sl);
@@ -1099,6 +1114,7 @@ FxBool __stdcall gl_grSstWinOpen(uint32_t, int32_t res, int32_t, int32_t, int32_
     g_lastPlayerShotTick = -1000000;
     EnsureMsaaFbo();
     ClearLfbOverlay();
+    gunfire::pool = {};
     DiagnosticsOnMissionStart();
     RadioOnMissionStart();
     CombatAIOnMissionStart();
@@ -1111,6 +1127,10 @@ FxBool __stdcall gl_grSstWinOpen(uint32_t, int32_t res, int32_t, int32_t, int32_
 
 void __stdcall gl_grSstWinClose() {
     FlushTriBatch();
+    auto& shots = gunfire::pool;
+    LogPrintf("[GUNFIRE] Autocannon shots %u, visual pool peak %u/%u, replaced %u\n",
+              shots.total, shots.peak, gunfire::capacity, shots.replaced);
+    shots = {};
     DiagnosticsOnMissionEnd();
     RadioOnMissionEnd();
     SpatialAudioOnMissionEnd();
@@ -1885,20 +1905,204 @@ static void BeginWorldLighting(float focalX) {
     worldLighting.bind();
 }
 
+// Project the actual muzzle and shell in the same camera space as the 3D
+// foliage. Keep a small optical bloom at range without widening the trajectory.
+struct GunfireBatch {
+    using Vec = plants::Vec;
+    struct Point { float x, y, w, pixelsPerMetre; };
+    std::vector<GLVert> smoke, tails, cores;
+    float aspect, pixel, range;
+    bool blackHot;
+    Vec hot;
+
+    bool project(Vec p, Point& out) const {
+        auto& s = lighting3d::scene;
+        float x = p.x - s.eye.x, y = p.y - s.eye.y, z = p.z - s.eye.z;
+        if (std::max(std::abs(x), std::abs(z)) > range) return false;
+        auto axis = [&](int i) { return x*s.camera[i] + y*s.camera[i+3] + z*s.camera[i+6]; };
+        float depth = axis(2);
+        if (depth * s.zoom < 3.f) return false;
+        float k = 512.f / depth;
+        out = {s.cx + axis(0)*k*aspect, s.cy + axis(1)*k, depth*s.zoom*32.f, k};
+        return true;
+    }
+
+    static void quad(std::vector<GLVert>& batch, Point a, Point b, float dx, float dy, Vec rgb, float alpha) {
+        auto vertex = [&](Point p, float u, float v) -> GLVert {
+            return {(p.x + dx*v)/320.f - 1.f, 1.f - (p.y + dy*v)/240.f,
+                    rgb.x, rgb.y, rgb.z, alpha, u, v, p.w};
+        };
+        auto tl = vertex(a,-1,-1), bl = vertex(a,-1,1), tr = vertex(b,1,-1), br = vertex(b,1,1);
+        batch.insert(batch.end(), {tl, bl, tr, tr, bl, br});
+    }
+
+    void puff(std::vector<GLVert>& batch, Point p, float radius, Vec color, float alpha) {
+        float dx = radius * aspect;
+        if (p.x < -dx || p.x > 640+dx || p.y < -radius || p.y > 480+radius) return;
+        Point a = p, b = p;
+        a.x -= dx;
+        b.x += dx;
+        quad(batch, a, b, 0, radius, color, alpha);
+    }
+
+    void muzzle(const gunfire::Shot& shot, uint32_t now) {
+        auto& s = lighting3d::scene;
+        Point p;
+        float flash = shot.flash(now);
+        if (flash > 0 && project(shot.muzzle, p)) {
+            float size = (.8f + .4f*shot.variation) * shot.scale;
+            float radius = std::max(5.f*pixel, 1.65f*p.pixelsPerMetre) * size;
+            puff(cores, p, radius, s.thermal ? hot : Vec{1,.43f,.075f}, flash);
+        }
+        if (!shot.smoke) return;
+        float t = float(now - shot.tick) / gunfire::lifetime;
+        Vec gas = shot.muzzle;
+        gas.y += 1.28f*t;
+        gas.x += (shot.variation - .5f)*1.6f*t;
+        if (!project(gas, p)) return;
+        float opacity = .36f * (1-t) * std::min(1.f, t*12.f);
+        float grey = s.thermal ? .8f - .34f*t : s.night ? .18f : .62f;
+        if (blackHot) grey = 1.f - grey;
+        float radius = (.52f + 1.65f*t)*shot.scale*p.pixelsPerMetre;
+        puff(smoke, p, radius, {grey,grey,grey}, opacity);
+    }
+
+    void burning(const damage::Flame& f) {
+        auto& scene=lighting3d::scene;
+        Point p;
+        float t=f.phase;
+        Vec base{f.x,f.y,f.z};
+        if (!project(base,p)) return;
+        // Stagger the puffs. Carry the plume away from the hatch as it cools.
+        for (int i=0;i<12;i++) {
+            float age=std::fmod(.27f*t+i/12.f,1.f);
+            Vec pos=base;
+            pos.x+=age*(1.6f+.4f*std::sin(i+t));
+            pos.z+=age*.55f*std::cos(i);
+            pos.y+=age*(4.f+3.f*f.heat);
+            if (!project(pos,p)) continue;
+            float grey=scene.thermal ? .84f-.5f*age : scene.night ? .08f : .15f+.12f*age;
+            if (blackHot) grey=1.f-grey;
+            puff(smoke,p,(.64f+2.f*age)*p.pixelsPerMetre,{grey,grey,grey},.55f*f.heat*(1.f-age));
+        }
+        for (int i=0;i<8;i++) {
+            float age=std::fmod(1.9f*t+i*.38197f,1.f);
+            Vec pos=base;
+            pos.y+=f.heat*age*1.7f;
+            pos.x+=.46f*std::sin(3*t+2*i);
+            pos.z+=.46f*std::cos(4*t+i);
+            if (!project(pos,p)) continue;
+            float radius=(.8f-.55f*age)*(.45f+f.heat)*p.pixelsPerMetre;
+            puff(cores,p,radius,scene.thermal?hot:Vec{1,.35f-.27f*age,.015f},f.heat*(1.f-age));
+        }
+    }
+
+    void tracer(uint32_t obj, int mm) {
+        auto xyz = [&](int offset) -> Vec {
+            return {mem<int>(obj+offset)/256.f, mem<int>(obj+offset+4)/256.f, mem<int>(obj+offset+8)/256.f};
+        };
+        Vec pos = xyz(0x40), vel = xyz(0x58), start = xyz(0x8c);
+        Point head, tail;
+        if (!project(pos, head)) return;
+        float speed2 = vel.x*vel.x + vel.y*vel.y + vel.z*vel.z;
+        if (speed2 < 1.f) return;
+        float dx = pos.x-start.x, dy = pos.y-start.y, dz = pos.z-start.z;
+        // About 12 ms of luminous path, clipped at the muzzle on the first frame.
+        float length = std::min(12.f, std::sqrt(dx*dx + dy*dy + dz*dz));
+        if (length < .5f) return;
+        float k = length / std::sqrt(speed2);
+        float radius = std::max(3.6f*pixel, .095f*head.pixelsPerMetre) * (mm/30.f);
+        Vec glow = lighting3d::scene.thermal ? hot : Vec{1,.24f,.025f};
+        puff(cores, head, radius, glow, 1.f);
+        if (!project({pos.x-k*vel.x, pos.y-k*vel.y, pos.z-k*vel.z}, tail)) return;
+        dx = (head.x-tail.x) / aspect;
+        dy = head.y-tail.y;
+        float span = std::sqrt(dx*dx + dy*dy);
+        if (span < pixel) return; // almost head-on, only the incandescent point is visible
+        if (std::max(head.x,tail.x) < -radius || std::min(head.x,tail.x) > 640+radius ||
+            std::max(head.y,tail.y) < -radius || std::min(head.y,tail.y) > 480+radius) return;
+        float width = radius * .62f / span;
+        quad(tails, tail, head, -dy*width*aspect, dx*width, glow, .95f);
+    }
+
+    bool prepare(float focalX, uint32_t now) {
+        smoke.clear();
+        tails.clear();
+        cores.clear();
+        // Realistic TIS inverts its final display. The stock palette inverts earlier.
+        blackHot = lighting3d::scene.thermal && !g_cfg.realisticThermal && mem<int>(addr::g_ThermalPolarity);
+        hot = blackHot ? Vec{0,0,0} : Vec{1,1,1};
+        aspect = focalX/512.f;
+        int x,y,w,h;
+        VideoGetViewport(true, x,y,w,h);
+        pixel = std::max(.32f, 480.f / std::max(h, 1));
+        constexpr float ranges[] = {2000,3000,4000,6000};
+        range = ranges[std::clamp(g_cfg.drawDistMode, 0, 3)];
+        auto& shots = gunfire::pool;
+        for (unsigned i=0;i<damage::flameCount;i++) burning(damage::flames[i]);
+        for (unsigned i = 0; i < shots.count; ++i) muzzle(shots.recent(i), now);
+        int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+        for (int i = 0; i < n; ++i) {
+            uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + i*4);
+            if (p < 0x10000 || p >= 0x80000000u || mem<int>(p + 0x38) != 5) continue;
+            int mm = gunfire::calibre(mem<int>(p + 0x74));
+            if (mm) tracer(p, mm);
+        }
+        return !smoke.empty() || !tails.empty() || !cores.empty();
+    }
+
+    void draw() {
+        GlideBatchState st;
+        st.blend = true;
+        st.groundDecal = false;
+        st.color = lighting3d::scene.thermal ? (blackHot ? 0xff000000u : 0xffffffffu) : 0xffffffe0u;
+        auto submit = [&](int mode, const std::vector<GLVert>& batch) {
+            st.mode = mode;
+            DrawVerts(GL_TRIANGLES, batch.data(), int(batch.size()), st);
+        };
+        submit(6, smoke);
+        submit(7, tails);
+        submit(8, cores);
+    }
+};
+static GunfireBatch gunfireBatch;
+
+// Project while the real world clip, zoom, Hor+ focal length and hit jolt
+// are still current. The sight pass restores the cockpit clip afterwards.
+static bool RangeAnchor(float x, float y, float z, range::Anchor& out) {
+    GunfireBatch::Point point;
+    if (!gunfireBatch.project({x,y,z},point)) return false;
+    auto& s = lighting3d::scene;
+    float dist = std::hypot(x-s.eye.x,z-s.eye.z);
+    if (dist > gunfireBatch.range) return false;
+    int l = mem<int>(addr::g_ClipLeft), r = mem<int>(addr::g_ClipRight)+1;
+    int t = mem<int>(addr::g_ClipTop), b = mem<int>(addr::g_ClipBottom)+1;
+    auto& j = g_worldJolt;
+    float px = point.x + (point.x-(l+r)*.5f)*(j.scale-1) + j.dx;
+    float py = point.y + (point.y-(t+b)*.5f)*(j.scale-1) + j.dy;
+    if (px < l || px >= r || py < t || py >= b) return false;
+    out = {px,py,dist};
+    return true;
+}
+
 static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
     g_stats.foliageVisible = 0;
     g_stats.infraVisible = 0;
     bool plants = GlideReplacesForests();
     bool infra  = WorldInfraReady();
-    bool useDepth = plants || infra;
     if (!g_glideOpen || !g_glideProg) {
         draw(surface);
         return;
     }
     FlushTriBatch(); // sky
     float focalX = float(ComputeHorPlusFocalX());
+    auto now = mem<uint32_t>(addr::g_GameTicks);
+    gunfire::pool.expire(now);
     lighting3d::scene.collect(focalX);
+    bool gunfireVisible = gunfireBatch.prepare(focalX, now);
+    bool useDepth = plants || infra || gunfireVisible;
     BeginWorldJolt();
+    range::collectLabels(RangeAnchor);
     FoliagePrepare(plants, g_frameDrawCalls, g_frameTris);
     BindGlideTargetAndState(GlideBatchState());
     BeginWorldLighting(focalX);
@@ -1946,6 +2150,7 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
     g_pass = WorldPass::Alpha;
+    if (gunfireVisible) gunfireBatch.draw(); // allow the deferred smoke to obscure the flashes
     for (const auto& cmd : g_delayed)
         DrawVerts(cmd.prim, g_delayedVerts.data() + cmd.first, cmd.count, cmd.state);
     g_delayed.clear();
