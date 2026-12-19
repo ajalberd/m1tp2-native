@@ -353,6 +353,12 @@ enum BallisticLeadOpt : int {
     LEAD_STOCK_1998 = 2, // Unmodified 1998 single-frame lead
 };
 
+enum CampaignModeOpt : int {
+    CAMPAIGN_ORIGINAL = 0, // Stock 1998 campaign battles
+    CAMPAIGN_ENHANCED = 1, // Campaign Director v2 (default)
+    CAMPAIGN_DYNAMIC  = 2, // Dynamic Campaign: formations, sectors, mission board, rest/refit & AI
+};
+
 struct Config {
     int  windowWidth      = 0;     // 0 = native monitor resolution
     int  windowHeight     = 0;
@@ -400,6 +406,7 @@ struct Config {
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
     bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
     bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
+    int  campaignMode          = CAMPAIGN_ENHANCED; // 0=Original, 1=Enhanced, 2=Dynamic
     bool treelineSpotting      = false; // 0 = 3D treelines block spotting & AI fire control (default), 1 = native 2D gaps
     bool showMapLakes          = true;  // Draw terrain==7 lake/pond water tiles on the 2D tactical map (fixes 1998 omission)
     bool expandedTowns         = true;  // Procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density

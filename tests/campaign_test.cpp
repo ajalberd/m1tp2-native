@@ -7,6 +7,9 @@
 #include <cassert>
 #include <filesystem>
 #include <cstdarg>
+namespace m1::dynamic {
+int planEnemyPlatoons(int,int,int*,int*,char*,size_t) { return 0; }
+}
 namespace m1 {
 bool InstallCallVerified(unsigned,unsigned,void*) { return false; }
 WorldTheater WorldDynamicGetTheater() { return WorldTheater::Auto; }
@@ -166,7 +169,7 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     assert(loaded.find(0x22222222u)->lastWins==2 && loaded.find(0x22222222u)->clock.lastTick==2);
     assert(loaded.find(0x11111111u)->oobInitialized==1);
 
-    // Build an exact v1 file (12-byte header + 8 * 84-byte slots = 684 bytes) and migrate it.
+    // Build an exact v1 file (12-byte header + 8 * 84-byte slots = 684 bytes) and migrate to v3.
     std::string v1;
     uint32_t v1Hdr[3]={DynamicCampaignStore::kMagic,1u,loaded.nextSeq};
     v1.append(reinterpret_cast<const char*>(v1Hdr),12);
@@ -176,9 +179,23 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     DynamicCampaignStore migrated{};
     assert(migrated.load((path+".v1").c_str()) && migrated.version==DynamicCampaignStore::kVersion);
     auto* migB=migrated.find(0x22222222u);
-    assert(migB && migB->lastWins==2 && migB->clock.lastTick==2 && migB->oobInitialized==0);
+    assert(migB && migB->lastWins==2 && migB->clock.lastTick==2 && migB->oobInitialized==0 && migB->worldInitialized==0);
     migrated.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
-    assert(tick.changed && migB->oobInitialized==1 && migB->formations[0].valid);
+    assert(tick.changed && migB->oobInitialized==1 && migB->worldInitialized==1 && migB->formations[0].valid && migB->sectors[0].valid);
+
+    // Build an exact v2 file (12-byte header + 8 * 760-byte slots = 6092 bytes) and migrate to v3.
+    std::string v2;
+    uint32_t v2Hdr[3]={DynamicCampaignStore::kMagic,2u,loaded.nextSeq};
+    v2.append(reinterpret_cast<const char*>(v2Hdr),12);
+    for (const auto& s : loaded.slots)
+        v2.append(reinterpret_cast<const char*>(&s),DynamicCampaignSlot::legacyV2Size());
+    assert(v2.size()==6092 && WriteTextFile(path+".v2",v2));
+    DynamicCampaignStore mig2{};
+    assert(mig2.load((path+".v2").c_str()) && mig2.version==DynamicCampaignStore::kVersion);
+    auto* m2B=mig2.find(0x22222222u);
+    assert(m2B && m2B->oobInitialized==1 && m2B->worldInitialized==0 && m2B->formations[0].valid);
+    mig2.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
+    assert(tick.changed && m2B->worldInitialized==1 && m2B->sectors[0].valid && m2B->missions[0].valid);
 
     auto raw=ReadTextFile(path);
     assert(raw.size()==sizeof(DynamicCampaignStore));
@@ -300,6 +317,68 @@ static void checkFormations() {
     assert(m[7].totalAlive() == sumBefore);
 
     std::printf("Persistent formations, OOB, downgrade, merge and platoon planning OK\n");
+}
+
+static void checkSectorsAiAndSimulator() {
+    using namespace m1::dynamic;
+
+    // 1. Poland 20-sector map anchored to real airfields (359,855) and (1315,287).
+    Sector sec[kMaxSectors]{};
+    seedSectors(sec, 1);
+    for (const auto& s : sec) assert(s.valid && s.validSector());
+    assert(sec[0].kind == uint8_t(SectorKind::Airfield) && sec[0].gx == 359 && sec[0].gz == 855);
+    assert(sec[4].kind == uint8_t(SectorKind::Airfield) && sec[4].gx == 1315 && sec[4].gz == 287);
+    int b = 0, r = 0, c = 0;
+    countSectorControl(sec, b, r, c);
+    assert(b == 8 && r == 8 && c == 4);
+    assert(sideControlsAirfield(sec, Side::Blue) && sideControlsAirfield(sec, Side::Red));
+    assert(activeSectorForFront(sec, 0) == 2); // Bydgoszcz Hub starts contested
+
+    // Flipping a contested sector pushes the line of contact into the neighbor.
+    auto out = applyBattleToSector(sec, 0, true, 6, true);
+    assert(out.sectorIdx == 2 && out.flipped && out.newOwner == uint8_t(SectorOwner::Blue));
+    assert(sec[3].owner == uint8_t(SectorOwner::Contested));
+    assert(activeSectorForFront(sec, 0) == 3); // Olsztyn Depot now active!
+
+    // Supply bonus reacts to Depot/Airfield ownership.
+    int supBlue0 = sectorSupplyBonus(sec, Side::Blue, 0);
+    int supRed0  = sectorSupplyBonus(sec, Side::Red, 0);
+    assert(supBlue0 >= 3 && supRed0 >= 2);
+
+    // 2. Dynamic mission board generation & expiration consequences.
+    Formation oob[kMaxFormations]{};
+    seedOrderOfBattle(oob, 1, 1);
+    DynamicMission board[kMaxMissions]{};
+    DynamicEconomy eco{};
+    int mn = generateMissionBoard(board, sec, oob, eco, 0, 0, 1);
+    assert(mn == 4 && board[0].valid && board[0].sectorIdx == 3);
+    int beforeCtrl = sec[board[0].sectorIdx].control;
+    int exp = expireMissions(board, sec, eco, 10);
+    assert(exp == 4 && sec[board[0].sectorIdx].control < beforeCtrl);
+    assert(eco.lastEventKind == uint8_t(EventKind::MissionExpire));
+
+    // 3. Headless balance simulation: 500 Poland campaigns across Easy/Medium/Hard (10 days each).
+    int totalBattles = 0, totalOffscreen = 0, totalExpired = 0, totalReserves = 0;
+    for (int diff = 0; diff <= 2; ++diff) {
+        int bSum = 0, rSum = 0, bVeh = 0, rVeh = 0;
+        const int runs = 167;
+        for (int k = 0; k < runs; ++k) {
+            auto sr = simulateHeadlessCampaign(1, diff, 40, 0x10000u + uint32_t(diff * 1000 + k));
+            assert(sr.valid && sr.blueSectors + sr.redSectors + sr.contested == 20);
+            bSum += sr.blueSectors;
+            rSum += sr.redSectors;
+            bVeh += sr.blueVehicles;
+            rVeh += sr.redVehicles;
+            totalBattles += sr.battles;
+            totalOffscreen += sr.offscreen;
+            totalExpired += sr.expired;
+            totalReserves += sr.reserves;
+        }
+        std::printf("Headless sim diff=%d (%d runs, 10d): avg sectors NATO=%.1f OPFOR=%.1f | avg veh NATO=%.1f OPFOR=%.1f\n",
+                    diff, runs, double(bSum)/runs, double(rSum)/runs, double(bVeh)/runs, double(rVeh)/runs);
+    }
+    assert(totalBattles > 0 && totalOffscreen > 0 && totalExpired > 0 && totalReserves > 0);
+    std::printf("Sector map, mission expiry, strategic AI and 501-campaign headless sim OK\n");
 }
 
 int main(int argc,char** argv) {
@@ -452,4 +531,5 @@ int main(int argc,char** argv) {
     checkDeployment();
     checkDynamicCampaign(work);
     checkFormations();
+    checkSectorsAiAndSimulator();
 }

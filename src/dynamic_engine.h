@@ -1,0 +1,429 @@
+#pragma once
+// Headless dynamic campaign engine: mission board generation & expiration,
+// resource economy, enemy strategic AI, emergent events, and headless simulation.
+// Zero Win32/ImGui/engine dependencies. See docs/DYNAMIC_CAMPAIGN.md sections 5.4-5.10.
+#include "sectors.h"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace m1::dynamic {
+
+inline constexpr int kMaxMissions = 4;
+
+// Deterministic PRNG for strategic AI, offscreen battles, and emergent events.
+inline uint32_t stratRand(uint32_t& seed) {
+    seed = seed * 1664525u + 1013904223u;
+    return seed >> 8;
+}
+
+struct DynamicMission {
+    uint8_t valid           = 0;
+    uint8_t sectorIdx       = kNoSector;
+    uint8_t front           = 0;
+    uint8_t redFormation    = kNoFormation;
+    uint8_t blueFormation   = kNoFormation;
+    uint8_t opKind          = 0; // 0=Maneuver, 1=SEAD/Raid, 2=Defense, 3=Airfield/Depot
+    uint8_t intelConfidence = 70; // 0..100
+    uint8_t priority        = 1;  // 0=Low, 1=Normal, 2=Critical
+    int16_t expiresAtTick   = 0;
+    int16_t estimatedEnemy  = 0;
+    int16_t rewardCp        = 2;
+    int16_t expiryPenalty   = 14;
+    char    title[36]{};
+    char    consequence[64]{};
+
+    bool validMission() const {
+        if (!valid) return true;
+        return valid == 1 &&
+               (sectorIdx < kMaxSectors) &&
+               front <= 3 &&
+               intelConfidence <= 100 &&
+               priority <= 2 &&
+               rewardCp >= 0 && rewardCp <= 20 &&
+               expiryPenalty >= 0 && expiryPenalty <= 60 &&
+               std::memchr(title, 0, sizeof title) != nullptr &&
+               std::memchr(consequence, 0, sizeof consequence) != nullptr;
+    }
+};
+static_assert(sizeof(DynamicMission) == 116);
+
+enum class EventKind : uint8_t {
+    None          = 0,
+    Reinforce     = 1,
+    SectorPress   = 2,
+    IntelWindfall = 3,
+    VetRecovery   = 4,
+    AiReserve     = 5,
+    RestRefit     = 6,
+    MissionExpire = 7,
+};
+
+struct DynamicEconomy {
+    int16_t  commandPoints    = 6;
+    int16_t  salvage          = 0;
+    int16_t  manpower         = 100;
+    uint16_t restCount        = 0;
+    uint8_t  intelAccuracy    = 70;
+    uint8_t  aiPressure       = 25;
+    uint8_t  lastEventKind    = 0;
+    uint8_t  pad              = 0;
+    int32_t  aiLastActionTick = -1;
+    uint32_t rngSeed          = 0x20261219u;
+    char     lastEventText[96]{};
+
+    bool validEconomy() const {
+        return commandPoints >= 0 && commandPoints <= 500 &&
+               salvage >= 0 && salvage <= 500 &&
+               manpower >= 0 && manpower <= 500 &&
+               intelAccuracy <= 100 &&
+               aiPressure <= 100 &&
+               lastEventKind <= 7 &&
+               std::memchr(lastEventText, 0, sizeof lastEventText) != nullptr;
+    }
+    void setEvent(EventKind kind, const char* text) {
+        lastEventKind = static_cast<uint8_t>(kind);
+        std::snprintf(lastEventText, sizeof lastEventText, "%s", text ? text : "");
+    }
+};
+static_assert(sizeof(DynamicEconomy) == 116);
+
+// Computes fuzzy enemy count shown on the mission board (never reveals exact armor tweaks).
+inline int estimateForce(int actual, int intelConfidence, uint32_t& seed) {
+    if (actual <= 0) return 0;
+    int spread = std::max(0, (100 - std::clamp(intelConfidence, 15, 100)) * actual / 180);
+    if (spread == 0) return actual;
+    int delta = int(stratRand(seed) % uint32_t(2 * spread + 1)) - spread;
+    return std::max(1, actual + delta);
+}
+
+// Rebuilds the dynamic mission board from live sectors and persistent formations.
+inline int generateMissionBoard(DynamicMission out[kMaxMissions],
+                                const Sector sectors[kMaxSectors],
+                                const Formation oob[kMaxFormations],
+                                DynamicEconomy& eco,
+                                int playerFront,
+                                int currentTick,
+                                int difficulty) {
+    for (int i = 0; i < kMaxMissions; ++i) out[i] = DynamicMission{};
+    int baseIntel = (difficulty == 2) ? 85 : (difficulty == 1 ? 70 : 55);
+    if (sideControlsAirfield(sectors, Side::Blue)) baseIntel += 10;
+    eco.intelAccuracy = uint8_t(std::clamp(baseIntel, 30, 98));
+
+    // Order fronts: player's front first, then contested/threatened fronts.
+    int frontOrder[4] = {0, 1, 2, 3};
+    int pf = std::clamp(playerFront, 0, 3);
+    std::swap(frontOrder[0], frontOrder[pf]);
+
+    int count = 0;
+    for (int oi = 0; oi < 4 && count < kMaxMissions; ++oi) {
+        int f = frontOrder[oi];
+        int sIdx = activeSectorForFront(sectors, f);
+        if (sIdx < 0 || !sectors[sIdx].valid) continue;
+        int ri = pickEngagedFormation(oob, Side::Red, f);
+        int bi = pickEngagedFormation(oob, Side::Blue, f);
+        if (ri < 0 || bi < 0) continue;
+
+        const Sector& sec = sectors[sIdx];
+        const Formation& redF = oob[ri];
+
+        DynamicMission& m = out[count++];
+        m.valid           = 1;
+        m.sectorIdx       = uint8_t(sIdx);
+        m.front           = uint8_t(f);
+        m.redFormation    = uint8_t(ri);
+        m.blueFormation   = uint8_t(bi);
+        m.intelConfidence = uint8_t(std::clamp(int(eco.intelAccuracy) + (oi == 0 ? 8 : -5), 25, 98));
+        m.estimatedEnemy  = int16_t(estimateForce(redF.totalAlive(), m.intelConfidence, eco.rngSeed));
+
+        bool redAttacking = (static_cast<Posture>(redF.posture) == Posture::Attack && redF.canAttack());
+        if (redAttacking) {
+            m.opKind        = 2; // Defense
+            m.priority      = (sec.value >= 2 || oi == 0) ? 2 : 1;
+            m.expiresAtTick = int16_t(currentTick + (oi == 0 ? 4 : 3));
+            m.rewardCp      = int16_t(2 + sec.value);
+            m.expiryPenalty = int16_t(oi == 0 ? (10 + 2 * sec.value) : 6);
+            std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d ctrl (%s probes)", m.expiryPenalty, redF.name);
+        } else if (sec.kind == uint8_t(SectorKind::Depot) || sec.kind == uint8_t(SectorKind::Airfield)) {
+            m.opKind        = 3; // High-value objective
+            m.priority      = 2;
+            m.expiresAtTick = int16_t(currentTick + 5);
+            m.rewardCp      = 4;
+            m.expiryPenalty = int16_t(oi == 0 ? 8 : 4);
+            std::snprintf(m.title, sizeof m.title, "Seize %s", sec.name);
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: OPFOR keeps supply hub");
+        } else {
+            m.opKind        = (oi == 2) ? 1 : 0; // Raid/SEAD or Maneuver
+            m.priority      = (oi == 0) ? 1 : 0;
+            m.expiresAtTick = int16_t(currentTick + 4 + (oi % 2));
+            m.rewardCp      = int16_t(1 + sec.value);
+            m.expiryPenalty = int16_t(oi == 0 ? 6 : 0);
+            std::snprintf(m.title, sizeof m.title, "%s %s", m.opKind == 1 ? "Raid" : "Push", sec.name);
+            std::snprintf(m.consequence, sizeof m.consequence,
+                          m.expiryPenalty > 0 ? "Ignore: -%d ctrl, OPFOR digs in" : "Quiet sector: allied units hold",
+                          m.expiryPenalty);
+        }
+    }
+    return count;
+}
+
+// Expires missions whose deadline passed at `currentTick` and applies stated penalties.
+inline int expireMissions(DynamicMission board[kMaxMissions],
+                          Sector sectors[kMaxSectors],
+                          DynamicEconomy& eco,
+                          int currentTick) {
+    int expired = 0;
+    for (int i = 0; i < kMaxMissions; ++i) {
+        auto& m = board[i];
+        if (!m.valid || currentTick < m.expiresAtTick) continue;
+        if (m.sectorIdx < kMaxSectors && sectors[m.sectorIdx].valid && m.expiryPenalty > 0) {
+            Sector& sec = sectors[m.sectorIdx];
+            sec.control = uint8_t(std::max(0, int(sec.control) - m.expiryPenalty));
+            if (sec.control <= 30) sec.owner = uint8_t(SectorOwner::Red);
+            else if (sec.control < 70) sec.owner = uint8_t(SectorOwner::Contested);
+            char msg[96];
+            std::snprintf(msg, sizeof msg, "Expired: %s (-%d ctrl -> %d%%)", m.title, m.expiryPenalty, sec.control);
+            eco.setEvent(EventKind::MissionExpire, msg);
+        }
+        m.valid = 0;
+        ++expired;
+    }
+    return expired;
+}
+
+struct AiTickSummary {
+    int  reservesCommitted = 0;
+    int  offscreenBattles  = 0;
+    int  fortified         = 0;
+    bool eventTriggered    = false;
+};
+
+// Offscreen skirmish power score based purely on real formation stats (no cheating).
+inline float formationPower(const Formation& f, const Sector& sec, bool defending) {
+    float base = float(f.totalAlive()) * (0.75f + 0.15f * float(f.quality));
+    float mods = (0.5f + 0.005f * float(f.readiness)) * (0.6f + 0.004f * float(f.supply));
+    if (defending) {
+        mods *= (1.0f + 0.08f * float(sec.fortified));
+        if (sec.kind == uint8_t(SectorKind::Crossing) || sec.kind == uint8_t(SectorKind::City))
+            mods *= 1.12f;
+    }
+    return base * mods;
+}
+
+// Runs one 6-hour Enemy Strategic AI + offscreen front resolution + emergent event tick.
+inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
+                                     Sector sectors[kMaxSectors],
+                                     DynamicEconomy& eco,
+                                     int playerFront,
+                                     int currentTick,
+                                     int difficulty,
+                                     bool resolveOffscreen = true) {
+    AiTickSummary sum{};
+    // Sector depot/airfield bonuses feed supply to both sides' formations.
+    for (int i = 0; i < kMaxFormations; ++i) {
+        if (!oob[i].valid || oob[i].front >= 4) continue;
+        int bonus = sectorSupplyBonus(sectors, static_cast<Side>(oob[i].side), oob[i].front);
+        oob[i].supply = uint8_t(std::min(100, int(oob[i].supply) + bonus));
+    }
+
+    // Hard AI checks more aggressively for threatened sectors and reserve commits.
+    int commitThreshold = (difficulty == 0) ? 55 : (difficulty == 1 ? 45 : 35);
+    for (int f = 0; f < 4; ++f) {
+        int ri = pickEngagedFormation(oob, Side::Red, f);
+        if (ri >= 0 && oob[ri].front == f && oob[ri].strengthPct() < commitThreshold) {
+            // Find a fresh RED reserve formation to rotate onto this front.
+            for (int r = 0; r < kMaxFormations; ++r) {
+                if (oob[r].valid && oob[r].side == uint8_t(Side::Red) &&
+                    oob[r].front == kFrontReserve && oob[r].canAttack()) {
+                    oob[r].front   = uint8_t(f);
+                    oob[r].posture = uint8_t(Posture::Attack);
+                    oob[ri].front  = kFrontReserve;
+                    oob[ri].posture = uint8_t(Posture::Reserve);
+                    ++sum.reservesCommitted;
+                    eco.aiLastActionTick = currentTick;
+                    char msg[96];
+                    std::snprintf(msg, sizeof msg, "OPFOR committed %s to front %d", oob[r].name, f + 1);
+                    eco.setEvent(EventKind::AiReserve, msg);
+                    break;
+                }
+            }
+        }
+        // NATO HQ also rotates reserves onto badly battered sectors so allied fronts don't collapse passively.
+        int bi = pickEngagedFormation(oob, Side::Blue, f);
+        if (bi >= 0 && oob[bi].front == f && oob[bi].strengthPct() < 45) {
+            for (int r = 0; r < kMaxFormations; ++r) {
+                if (oob[r].valid && oob[r].side == uint8_t(Side::Blue) &&
+                    oob[r].front == kFrontReserve && oob[r].combatCapable() && oob[r].strengthPct() >= 60) {
+                    oob[r].front   = uint8_t(f);
+                    oob[r].posture = uint8_t(Posture::Defend);
+                    oob[bi].front  = kFrontReserve;
+                    oob[bi].posture = uint8_t(Posture::Reserve);
+                    char msg[96];
+                    std::snprintf(msg, sizeof msg, "NATO rotated %s onto front %d", oob[r].name, f + 1);
+                    eco.setEvent(EventKind::Reinforce, msg);
+                    break;
+                }
+            }
+        }
+        // Defending RED on key sectors digs in slowly.
+        int sIdx = activeSectorForFront(sectors, f);
+        if (sIdx >= 0 && sectors[sIdx].owner == uint8_t(SectorOwner::Red) &&
+            sectors[sIdx].fortified < 3 && (stratRand(eco.rngSeed) % 100) < (difficulty == 0 ? 22u : 12u)) {
+            ++sectors[sIdx].fortified;
+            ++sum.fortified;
+        }
+    }
+
+    // Resolve occasional offscreen clashes on non-player fronts so the whole theater lives.
+    if (resolveOffscreen) {
+        for (int f = 0; f < 4; ++f) {
+            if (f == playerFront) continue;
+            if ((stratRand(eco.rngSeed) % 100) >= 35u) continue;
+            int sIdx = activeSectorForFront(sectors, f);
+            int bi = pickEngagedFormation(oob, Side::Blue, f);
+            int ri = pickEngagedFormation(oob, Side::Red, f);
+            if (sIdx < 0 || bi < 0 || ri < 0) continue;
+            const Sector& sec = sectors[sIdx];
+            bool redAtk = oob[ri].canAttack() && (static_cast<Posture>(oob[ri].posture) == Posture::Attack);
+            float bp = formationPower(oob[bi], sec, redAtk);
+            float rp = formationPower(oob[ri], sec, !redAtk);
+            float roll = 0.80f + float(stratRand(eco.rngSeed) % 41u) * 0.01f; // 0.80 .. 1.20
+            bool blueWon = (bp * roll) >= rp;
+
+            BattleLoss bl{}, rl{};
+            int bLost = 1 + int(stratRand(eco.rngSeed) % 2u) + (blueWon ? 0 : 1);
+            int rLost = 1 + int(stratRand(eco.rngSeed) % 2u) + (blueWon ? 1 : 0);
+            bl.add(oob[bi].pools[0].unitType, bLost);
+            rl.add(oob[ri].pools[0].unitType, rLost);
+            applyLosses(oob[bi], bl, blueWon, currentTick);
+            applyLosses(oob[ri], rl, !blueWon, currentTick);
+            applyBattleToSector(sectors, f, blueWon, bLost + rLost, false);
+            ++sum.offscreenBattles;
+        }
+    }
+
+    // Update theater threat gauge.
+    int redAlive = 0, blueAlive = 0;
+    for (int i = 0; i < kMaxFormations; ++i) {
+        const auto& f = oob[i];
+        if (!f.valid) continue;
+        if (f.side == uint8_t(Side::Red)) redAlive += f.totalAlive();
+        else blueAlive += f.totalAlive();
+    }
+    int denom = std::max(1, redAlive + blueAlive);
+    eco.aiPressure = uint8_t(std::clamp((redAlive * 100) / denom, 0, 100));
+
+    // Small pool of emergent events (~12% per tick) for replayability.
+    if ((stratRand(eco.rngSeed) % 100) < 12u) {
+        sum.eventTriggered = true;
+        uint32_t ev = stratRand(eco.rngSeed) % 4u;
+        if (ev == 0) {
+            eco.commandPoints = int16_t(std::min(500, int(eco.commandPoints) + 3));
+            eco.intelAccuracy = uint8_t(std::min(98, int(eco.intelAccuracy) + 8));
+            eco.setEvent(EventKind::IntelWindfall, "Intel windfall: recon flights updated (+3 CP, sharper estimates).");
+        } else if (ev == 1) {
+            int bi = pickEngagedFormation(oob, Side::Blue, playerFront);
+            if (bi >= 0) {
+                oob[bi].readiness = uint8_t(std::min(100, int(oob[bi].readiness) + 12));
+                char msg[96];
+                std::snprintf(msg, sizeof msg, "Veteran crew rotation raised %s readiness (+12).", oob[bi].name);
+                eco.setEvent(EventKind::VetRecovery, msg);
+            }
+        } else if (ev == 2) {
+            for (int i = 0; i < kMaxFormations; ++i) {
+                if (oob[i].valid && oob[i].side == uint8_t(Side::Blue) && oob[i].front == kFrontReserve) {
+                    oob[i].addVehicle(oob[i].pools[0].unitType, 1);
+                    char msg[96];
+                    std::snprintf(msg, sizeof msg, "Theater logistics reinforced %s (+1 veh).", oob[i].name);
+                    eco.setEvent(EventKind::Reinforce, msg);
+                    break;
+                }
+            }
+        } else {
+            int target = (playerFront + 1 + int(stratRand(eco.rngSeed) % 3u)) % 4;
+            int sIdx = activeSectorForFront(sectors, target);
+            if (sIdx >= 0) {
+                sectors[sIdx].control = uint8_t(std::max(0, int(sectors[sIdx].control) - 8));
+                char msg[96];
+                std::snprintf(msg, sizeof msg, "Enemy probing attack pressured %s (-8 ctrl).", sectors[sIdx].name);
+                eco.setEvent(EventKind::SectorPress, msg);
+            }
+        }
+    }
+    return sum;
+}
+
+// Result of a headless multi-day campaign simulation (used for balance testing).
+struct SimResult {
+    int blueSectors = 0;
+    int redSectors  = 0;
+    int contested   = 0;
+    int blueVehicles = 0;
+    int redVehicles  = 0;
+    int battles      = 0;
+    int offscreen    = 0;
+    int expired      = 0;
+    int reserves     = 0;
+    int merges       = 0;
+    bool valid       = true;
+};
+
+inline SimResult simulateHeadlessCampaign(int theaterId, int difficulty, int ticks, uint32_t seed) {
+    Formation oob[kMaxFormations]{};
+    Sector sectors[kMaxSectors]{};
+    DynamicMission board[kMaxMissions]{};
+    DynamicEconomy eco{};
+    eco.rngSeed = seed;
+    seedOrderOfBattle(oob, theaterId, difficulty);
+    seedSectors(sectors, theaterId);
+    SimResult res{};
+    int playerFront = 0;
+    generateMissionBoard(board, sectors, oob, eco, playerFront, 0, difficulty);
+
+    for (int t = 1; t <= ticks; ++t) {
+        // Player fights roughly every 2 ticks (12h).
+        if (t % 2 == 0) {
+            int bi = pickEngagedFormation(oob, Side::Blue, playerFront);
+            int ri = pickEngagedFormation(oob, Side::Red, playerFront);
+            if (bi >= 0 && ri >= 0) {
+                int sIdx = activeSectorForFront(sectors, playerFront);
+                const Sector& sec = sectors[sIdx];
+                float bp = formationPower(oob[bi], sec, true);
+                float rp = formationPower(oob[ri], sec, true);
+                float roll = 0.78f + float(stratRand(eco.rngSeed) % 45u) * 0.01f;
+                bool won = (bp * roll) >= (rp * 0.90f);
+                BattleLoss bl{}, rl{};
+                int bLoss = won ? 1 : 2 + int(stratRand(eco.rngSeed) % 2u);
+                int rLoss = won ? 3 + int(stratRand(eco.rngSeed) % 3u) : 1;
+                bl.add(oob[bi].pools[0].unitType, bLoss);
+                rl.add(oob[ri].pools[0].unitType, rLoss);
+                applyLosses(oob[bi], bl, won, res.battles + 1);
+                applyLosses(oob[ri], rl, !won, res.battles + 1);
+                applyBattleToSector(sectors, playerFront, won, bLoss + rLoss, false);
+                if (won) eco.commandPoints = int16_t(std::min(500, int(eco.commandPoints) + 2));
+                ++res.battles;
+                generateMissionBoard(board, sectors, oob, eco, playerFront, t, difficulty);
+            }
+        }
+        auto ft = tickFormations(oob, 0, 0);
+        res.merges += ft.merged;
+        auto ai = tickStrategicAi(oob, sectors, eco, playerFront, t, difficulty, true);
+        res.offscreen += ai.offscreenBattles;
+        res.reserves  += ai.reservesCommitted;
+        res.expired   += expireMissions(board, sectors, eco, t);
+    }
+
+    countSectorControl(sectors, res.blueSectors, res.redSectors, res.contested);
+    for (const auto& f : oob) {
+        if (!f.validFormation()) res.valid = false;
+        if (f.side == uint8_t(Side::Blue)) res.blueVehicles += f.totalAlive();
+        else res.redVehicles += f.totalAlive();
+    }
+    for (const auto& s : sectors) if (!s.validSector()) res.valid = false;
+    if (!eco.validEconomy()) res.valid = false;
+    return res;
+}
+
+} // namespace m1::dynamic

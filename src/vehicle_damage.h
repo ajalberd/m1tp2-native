@@ -32,6 +32,8 @@ bool warning();
 void draw();
 // The saved repair record, if it belongs to the open campaign as it is now.
 bool campaignRepairs(Repairs& r);
+// Advance repairs on disk by `hours` (for Rest & Refit) without changing native elapsedHours.
+bool advanceRepairs(int hours);
 // Full path of a file in the game folder (battles run with Game\ as the working folder).
 std::string gameFile(const char* name);
 // Repair state used to rank tanks: total suppression wear, 0 = ready.

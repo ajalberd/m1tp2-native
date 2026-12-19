@@ -5,6 +5,8 @@
 // See docs/DYNAMIC_CAMPAIGN.md section 5.1.
 #include "campaign_hud.h"
 #include "formations.h"
+#include "sectors.h"
+#include "dynamic_engine.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -116,13 +118,33 @@ struct DynamicCampaignSlot {
     uint8_t                 lastRedFormation  = kNoFormation;
     uint8_t                 oobPad            = 0;
     Formation               formations[kMaxFormations]{};
+    // v3 strategic map, dynamic mission board, economy & enemy AI state
+    uint8_t                 worldInitialized  = 0;
+    uint8_t                 selectedMission   = 0;
+    uint8_t                 lastBattleSector  = kNoSector;
+    uint8_t                 extPad            = 0;
+    Sector                  sectors[kMaxSectors]{};
+    DynamicMission          missions[kMaxMissions]{};
+    DynamicEconomy          economy{};
 
     static constexpr size_t legacyV1Size() { return 84; }
+    static constexpr size_t legacyV2Size() { return 760; }
 
     void ensureOob() {
         if (oobInitialized) return;
         seedOrderOfBattle(formations, theaterId, difficulty);
         oobInitialized = 1;
+    }
+
+    void ensureWorld() {
+        ensureOob();
+        if (worldInitialized) return;
+        seedSectors(sectors, theaterId);
+        economy = DynamicEconomy{};
+        economy.rngSeed = campaignKey ? (campaignKey ^ 0xA5A55A5Au) : 0x20261219u;
+        generateMissionBoard(missions, sectors, formations, economy, playerFront, clock.lastTick, difficulty);
+        selectedMission = 0;
+        worldInitialized = 1;
     }
 
     bool validSlot() const {
@@ -138,13 +160,20 @@ struct DynamicCampaignSlot {
               playerFront >= 0 && playerFront <= 3 &&
               clock.valid() &&
               theater.valid() &&
-              oobInitialized <= 1)) {
+              oobInitialized <= 1 &&
+              worldInitialized <= 1 &&
+              selectedMission < kMaxMissions)) {
             return false;
         }
         if (oobInitialized) {
             for (const auto& f : formations) {
                 if (!f.validFormation()) return false;
             }
+        }
+        if (worldInitialized) {
+            for (const auto& s : sectors) if (!s.validSector()) return false;
+            for (const auto& m : missions) if (!m.validMission()) return false;
+            if (!economy.validEconomy()) return false;
         }
         return true;
     }
@@ -172,7 +201,7 @@ struct DynamicCampaignSlot {
         lastBattles   = lastWins + lastLosses;
         playerFront   = std::clamp(snap.playerFront, 0, 3);
         clock.advanceTo(snap.elapsedHours);
-        ensureOob();
+        ensureWorld();
     }
 };
 
@@ -190,7 +219,7 @@ struct DynamicCampaignTick {
 
 struct DynamicCampaignStore {
     static constexpr uint32_t kMagic    = 0x3143444Du; // "MDC1"
-    static constexpr uint32_t kVersion  = 2u;
+    static constexpr uint32_t kVersion  = 3u;
     static constexpr int      kMaxSlots = 8;
     static inline constexpr const char* kFileName = "m1tp2_dynamic_campaign.bin";
 
@@ -230,9 +259,11 @@ struct DynamicCampaignStore {
         DynamicCampaignStore tmp{};
         bool ok = std::fread(&tmp, 12, 1, f) == 1 &&
                   tmp.magic == kMagic &&
-                  (tmp.version == 1u || tmp.version == kVersion) &&
+                  (tmp.version >= 1u && tmp.version <= kVersion) &&
                   tmp.nextSeq > 0;
-        const size_t stride = (tmp.version == 1u) ? DynamicCampaignSlot::legacyV1Size() : sizeof(DynamicCampaignSlot);
+        const size_t stride = (tmp.version == 1u) ? DynamicCampaignSlot::legacyV1Size()
+                            : (tmp.version == 2u) ? DynamicCampaignSlot::legacyV2Size()
+                            : sizeof(DynamicCampaignSlot);
         for (auto& slot : tmp.slots) {
             ok = ok && std::fread(&slot, stride, 1, f) == 1;
         }
@@ -347,8 +378,8 @@ struct DynamicCampaignStore {
             s->theater = *ts;
             theaterChanged = true;
         }
-        if (!s->oobInitialized) {
-            s->ensureOob();
+        if (!s->worldInitialized) {
+            s->ensureWorld();
             theaterChanged = true;
         }
 
@@ -363,6 +394,7 @@ static_assert(offsetof(DynamicCampaignStore, slots) == 12);
 static_assert(sizeof(StrategicClock) == 16);
 static_assert(sizeof(StrategicTheaterSummary) == 28);
 static_assert(offsetof(DynamicCampaignSlot, oobInitialized) == DynamicCampaignSlot::legacyV1Size());
-static_assert(sizeof(DynamicCampaignSlot) == 760);
+static_assert(offsetof(DynamicCampaignSlot, worldInitialized) == DynamicCampaignSlot::legacyV2Size());
+static_assert(sizeof(DynamicCampaignSlot) == 1984);
 
 } // namespace m1::dynamic

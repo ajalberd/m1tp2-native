@@ -333,6 +333,7 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         ImGui::TextColored(g_cfg.enhancedCampaignMissions ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
                                                           : ImVec4(0.62f, 0.68f, 0.64f, 1.0f),
                            g_cfg.enhancedCampaignMissions ? "Campaign Director: Active" : "Campaign Director: Stock");
+        dynamic::drawSidebarSummary();
         ImGui::TextDisabled("Press F12 for Native Settings");
     }
     ImGui::End();
@@ -1162,11 +1163,14 @@ static void DrawCampaignModsWindow() {
     if (ImGui::Checkbox("Show Campaign Intel HUD (Map & Briefing Sidebar)", &g_cfg.campaignIntelHud)) {
         changed = true;
     }
-    if (ImGui::Checkbox("Enhanced Campaign Ops (SA-3 SAM / SRBM / Airfields / Towns)", &g_cfg.enhancedCampaignMissions)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Dynamically injects SAM site strikes, SRBM/MLRS raids, airfield/town assaults,\nand NATO coalition armor into campaign battles with persistent theater effects.");
+    {
+        const char* modes[] = {"Original (1998 Stock)", "Enhanced (Director v2)", "Dynamic Campaign (Beta)"};
+        if (ImGui::Combo("Campaign Mode", &g_cfg.campaignMode, modes, 3)) {
+            g_cfg.enhancedCampaignMissions = (g_cfg.campaignMode != CAMPAIGN_ORIGINAL);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Original: stock 1998 battles.\nEnhanced: Campaign Director v2 (default).\nDynamic: persistent formations drive enemy platoons, sectors, Rest & Refit, and enemy AI.");
     }
     if (g_cfg.enhancedCampaignMissions) {
         if (ImGui::Checkbox("Interactive Ops Tasking Board (Pre-Battle Mission Choice)", &g_cfg.interactiveOpsBoard)) {

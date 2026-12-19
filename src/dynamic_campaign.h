@@ -1,23 +1,28 @@
 #pragma once
-// Runtime glue for the Dynamic Campaign strategic save and 6-hour clock.
-// See docs/DYNAMIC_CAMPAIGN.md section 5.1.
+// Runtime glue for the Dynamic Campaign strategic layer:
+// save/clock (Phase 1), persistent formations (Phase 2), Poland sector map (Phase 3),
+// dynamic mission board (Phase 4), rest & refit (Phase 5), enemy strategic AI & events (Phase 6).
 #include "dynamic_campaign_state.h"
 
 namespace m1::dynamic {
 
 void install();
-// Sync (and create/save if needed) when entering a campaign.
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts = nullptr);
-// Sync after a campaign battle resolves, run any crossed 6-hour strategic ticks, and save.
-// Returns the number of strategic ticks processed.
 int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia);
-// Clear transient runtime state when exiting the campaign loop (disk save persists).
 void onCampaignLeave();
-// Snapshot destroyed vehicles by unit type from g_ObjectSlots at debrief (before world teardown).
 void captureBattleLosses();
-// Copy the active campaign's strategic slot, lazily loading/syncing if needed.
 bool current(DynamicCampaignSlot& out);
-// Compact ImGui status line for the active campaign.
+// Player Rest & Refit action (+12h / +24h): repairs tanks, ticks formations/AI, expires overdue missions.
+int  restAndRefit(int hours);
+// Select a mission offer on the dynamic mission board (0..kMaxMissions-1).
+void selectMission(int idx);
+// Plan enemy combat platoons drawn from the engaged RED formation on `front`.
+// Returns platoon count (0 if unavailable).
+int  planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
+                       char* outFormationName = nullptr, size_t nameCap = 0);
+// Full ImGui panel for F12 -> Crew.
 void draw();
+// Compact read-only strategic summary & mini-map for the campaign map sidebar.
+void drawSidebarSummary();
 
 } // namespace m1::dynamic

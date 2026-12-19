@@ -88,6 +88,7 @@ struct LauncherCfg {
     bool  campaignIntelHud      = true;
     bool  enhancedCampaignMissions = true;
     bool  interactiveOpsBoard   = true;
+    int   campaignMode          = 1;    // 0=Original, 1=Enhanced, 2=Dynamic
     bool  treelineSpotting      = false; // 3D treelines & groves block spotting / AI fire control
     bool  showMapLakes          = true;
     bool  expandedTowns         = true;
@@ -240,6 +241,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "CampaignIntelHud") == 0)      c.campaignIntelHud      = (std::atoi(v) != 0);
             if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
             if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
+            if (_stricmp(k, "CampaignMode") == 0)          c.campaignMode          = std::clamp(std::atoi(v), 0, 2);
             if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
             if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);
             if (_stricmp(k, "ExpandedTowns") == 0)         c.expandedTowns         = (std::atoi(v) != 0);
@@ -336,6 +338,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "CampaignIntelHud = %d\n", c.campaignIntelHud ? 1 : 0);
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
+    std::fprintf(f, "CampaignMode = %d\n", c.campaignMode);
     std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
@@ -1557,11 +1560,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Show Launcher", &cfg.showLauncherOnStartup);
                         ImGui::Checkbox("Fix 1998 Campaign AI Bug", &cfg.fixCampaignFrontBug);
                         ImGui::Checkbox("Campaign Intel Sidebar", &cfg.campaignIntelHud);
-                        ImGui::Checkbox("Enhanced Campaign Ops", &cfg.enhancedCampaignMissions);
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("Injects SA-3 SAM strikes, SRBM/MLRS raids, airfield/town assaults,\ncoalition armor, and persistent Theater State into dynamic campaigns.");
-                        if (cfg.enhancedCampaignMissions) {
-                            ImGui::SameLine();
+                        {
+                            const char* modes[] = {"Original (1998 Stock)", "Enhanced (Director v2)", "Dynamic Campaign (Beta)"};
+                            ImGui::SetNextItemWidth(220.0f);
+                            if (ImGui::Combo("Campaign Mode", &cfg.campaignMode, modes, 3)) {
+                                cfg.enhancedCampaignMissions = (cfg.campaignMode != 0);
+                            }
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Original: stock 1998 campaign.\nEnhanced: Campaign Director v2 (SAM/SRBM/airfield/coalition ops).\nDynamic: persistent formations, 20-sector map, mission expiry, Rest & Refit, enemy AI.");
+                        }
+                        if (cfg.campaignMode != 0) {
                             ImGui::Checkbox("Ops Board", &cfg.interactiveOpsBoard);
                             if (ImGui::IsItemHovered())
                                 ImGui::SetTooltip("Interactive 3-4 mission Tasking Board on the Pre-Battle Briefing screen\nwith Easy/Medium/Hard choices and IADS Air Support gating.");

@@ -173,43 +173,51 @@ Implemented in `src/formations.h` (pure headless header) and integrated into `sr
   - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium copy, crews `124,124`, `--kill-red 5,2` via test-only `damage::testKill` calling real `0x408FC0`): confirmed native death preserves side bits (`0x00005001/5003 → 0x00005000`), captured `red=5` and `red=2` at debrief, deducted all 7 losses from `42nd Tank Rgt` (`25/25 → 20/25 → 18/25`, T-80U pool `9→2`, `rdy=56 sup=82` after tick 2), saved `m1tp2_dynamic_campaign.bin` v2 (6,092 bytes) in the game root (none in `Game\`), and left Phase 0 short-handed deployment, hull swap, and crew 3 preservation intact.
 - **Tracking:** work now lives on branch `dynamic-campaign` off `experimental` (`v2.0.0-rc.1`). `build.ps1` generates `build/build_info.h` so `m1tp2_native.exe` (`v2.0.0-rc.2-dev (<sha>)`) and the DLL startup log (`[BUILD] m1tp2-native <branch>@<sha>`) identify every build.
 
-### 5.3 Territory and strategic map — 📐
+### 5.3 Territory and strategic map — ✅ (Phase 3, 2026-12-19)
 
-- 15–25 sectors along Poland's fronts, each built around towns, crossings, depots or the airfield.
-- Sector control changes on battle outcomes and offscreen resolution.
-- Map drawn in the existing ImGui overlay on the campaign map screen.
+Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 → Crew (`Strategic Map`) and the campaign map sidebar when `CampaignMode = 2` (*Dynamic*).
 
-### 5.4 Mission board — 🔧 (partial)
+- **20 Poland sectors** (4 corridors × 5 depths, `depth 0` NATO rear → `depth 2` contested line of contact → `depth 4` OPFOR rear). Both Poland airfields are anchored to the real `TOWN 4` coordinates in `World/poland/objects.txt`: **West Airbase** `(359, 855)` and **East Airbase** `(1315, 287)`.
+- **Sector kinds & logistics:** `Depot` (+4 supply/tick), `Airfield` (+2 supply/tick + intel bonus), `City` (+1 supply/tick, VP 2), `Crossing` (+12% defensive modifier offscreen), `Ridge`, `Town`.
+- **Front movement:** battle outcomes shift control (`+28` / `+42` bonus / `-26`), damage sectors, and push the neighboring sector to `Contested` when control flips past `70%` or `30%`.
 
-Already working in the Enhanced director: 3–4 player-chosen offers, a defense trigger based on breakthroughs, flanks and enemy regrouping, and staged reserves.
+### 5.4 Mission board & Dynamic mode — ✅ (Phase 4, 2026-12-19)
 
-Dynamic version: missions emerge from the strategic situation, carry intelligence estimates instead of Easy/Medium/Hard labels, expire, and have stated consequences for success, failure and being ignored.
+- **Launcher & F12 mode switch:** `CampaignMode` in `m1tp2_recomp.ini` (`0 = Original`, `1 = Enhanced` default, `2 = Dynamic`).
+- **Dynamic Mission Board** (`src/dynamic_engine.h`, persisted in v3 save): 3–4 missions emerge from active frontline sectors and real formations, showing **intel confidence %** with fuzzy enemy counts, **expiration timers** in hours, **CP rewards**, and **stated consequences**. Ignored urgent missions expire on the 6-hour clock and drop sector control; quiet secondary sectors leave allied units to hold them via offscreen resolution.
+- **Live battle integration:** in *Dynamic* mode, `campaign_director.cpp` calls `dynamic::planEnemyPlatoons()` so generated `m1tp2_director_battle.txt` files spawn real platoons from the engaged RED formation's remaining inventory.
 
-### 5.5 Platoon management and logistics — 🔧 (foundations done)
+### 5.5 Platoon management, readiness & Rest/Refit — ✅ (Phase 5, 2026-12-19)
 
-Done: individual crew skills, experience, medals, replacements and persistent suppression wear. 
+- **Rest & Refit (+12h / +24h)** in F12 → Crew advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
+- Combines with Phase 0's crew deployment selection and automatic crew/hull swaps.
+- **Still open / later polish:** manual hull choice, crew transfers between tank slots in `pltrcd.dat`, ammunition stocks, and continuing after total platoon loss.
 
-To do: readiness screen (§4), wounded crew recovery, crew transfers between tanks, ammunition stocks, salvage after battle, continuing the campaign after losing the whole platoon.
+### 5.6 Resource economy — 🔧 (core wired)
 
-### 5.6 Resource economy — 💡
+Command Points (CP), salvage (recovered from destroyed enemy armor on wins), manpower, intel accuracy, and OPFOR threat pressure persist in `DynamicEconomy` (`m1tp2_dynamic_campaign.bin` v3). Next polish: spend CP directly on requisitioned attachments from real nearby friendly formations.
 
-Command points, supply, manpower, intelligence, air superiority. Extends the requisition system. An attachment costs points and also requires an available, non-depleted friendly formation nearby. Requisition findings in `docs/research/requisition.md` set the starting prices.
+### 5.7 Enemy strategic AI — ✅ (Phase 6, 2026-12-19)
 
-### 5.7 Enemy strategic AI — 💡
-
-Evaluates every strategic tick: reinforce, counterattack, commit reserves, withdraw depleted units, dig in, relocate support assets. Difficulty changes decision quality and intelligence accuracy, never armor values or accuracy.
+`tickStrategicAi()` runs every 6-hour tick: applies sector depot/airfield supply bonuses, rotates fresh reserves onto battered fronts (**symmetric for both OPFOR and NATO AI fronts** — caught by the headless sim!), digs in defending RED sectors, resolves offscreen clashes on quiet fronts using real formation strength/quality/readiness/supply/terrain, and updates threat pressure. Difficulty tunes AI reserve thresholds, dig-in rate, and intel accuracy — never armor or weapon stats.
 
 ### 5.8 Battlefield persistence — 💡
 
-Wrecks, destroyed buildings, craters and new earthworks persist in sectors you return to. `ClearedLandmark` already remembers destroyed sites for a few turns. Needs research into spawning static wrecks from a `battle.txt`.
+Sector `damage` (0–100%) and `fortified` (0–3) already persist in `m1tp2_dynamic_campaign.bin` v3, alongside `ClearedLandmark` in `TheaterSlot`. Spawning static wrecks directly from `battle.txt` remains future research.
 
-### 5.9 Events — 💡
+### 5.9 Events — ✅ (core pool wired)
 
-Mostly emergent from state (delayed reinforcements, neighbor sector collapse, intelligence windfall, veteran replacement), with a small random pool for replayability.
+Deterministic emergent event pool inside `tickStrategicAi()`: intel windfalls (+3 CP, sharper estimates), veteran crew rotations (+12 readiness), reserve reinforcements (+1 vehicle), probing pressure on weak sectors, plus reserve commits and mission-expiry alerts. Shown as a live banner in F12 and the campaign sidebar.
 
-### 5.10 Headless simulator — 💡
+### 5.10 Headless simulator — ✅ (Phase 7, 2026-12-19)
 
-The strategic engine compiles into a standalone test runner. Offscreen battles resolve using the weapon-effectiveness data already collected (`docs/research/enhanced`, `requisition-90.csv`). Used to find unwinnable starts, snowballing, runaway reinforcement and campaigns that end too fast or drag on.
+`simulateHeadlessCampaign()` in `src/dynamic_engine.h` runs inside `tests/campaign_test.cpp` with zero renderer/Win32 dependencies. **501 ten-day Poland campaigns** (167 each on Hard/Medium/Easy):
+- **Initial run caught a real balance bug:** OPFOR rotated reserves while NATO AI fronts sat idle (`6.1 vs 11.9` Hard, `7.3 vs 10.7` Medium, `7.0 vs 10.4` Easy).
+- **After adding symmetric NATO reserve rotation:**
+  - Hard (`diff=0`): avg sectors **NATO 7.8 / OPFOR 10.4**, avg vehicles 72.9 / 80.4.
+  - Medium (`diff=1`): avg sectors **NATO 9.1 / OPFOR 9.0**, avg vehicles 74.5 / 79.2.
+  - Easy (`diff=2`): avg sectors **NATO 8.6 / OPFOR 8.9**, avg vehicles 72.0 / 87.8.
+- Zero invalid states, zero overflows, zero crashes across all 501 campaigns.
 
 ## 6. Phases
 
@@ -218,12 +226,12 @@ The strategic engine compiles into a standalone test runner. Offscreen battles r
 | 0 | Prove short-handed deployment keeps crew and repair records correct (§4) | ✅ fixtures and campaign playtest |
 | 1 | Strategic save and campaign clock | ✅ unit tests and campaign playtest |
 | 2 | Persistent formations, both sides | ✅ unit tests and campaign playtest |
-| 3 | Poland sector map and territory | 📐 |
-| 4 | Mission board driven by formations, with consequences | 📐 |
-| 5 | Readiness screen, rest vs. push, logistics | 📐 |
-| 6 | Enemy strategic AI | 💡 |
-| 7 | Battlefield persistence | 💡 |
-| 8 | Events and presentation | 💡 |
+| 3 | Poland sector map and territory | ✅ unit tests, F12 map, campaign playtest |
+| 4 | Mission board driven by formations, with consequences | ✅ Dynamic mode wired & playtested |
+| 5 | Readiness screen, rest vs. push, logistics | ✅ Rest & Refit +12h/+24h wired |
+| 6 | Enemy strategic AI | ✅ symmetric reserve rotation & offscreen fronts |
+| 7 | Headless simulator (501-campaign balance check) | ✅ balanced across Hard/Medium/Easy |
+| 8 | Events & presentation (static wrecks future) | 🔧 core events & sidebar map live |
 
 Phase 0 goes first because the readiness decision depends on it and it's the riskiest engine question.
 
@@ -264,3 +272,4 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-19 | Phase 1 built and verified (`src/dynamic_campaign_state.h`, `src/dynamic_campaign.cpp`): `m1tp2_dynamic_campaign.bin` keyed by `repairKey` with 8 LRU slots, 6-hour strategic clock tracking `nativeHours` and reserved `restHours`, theater summary snapshot, and F12 clock readout. Stays passive until Phases 2–4 plug in formations and the `Dynamic` launcher mode. |
 | 2026-12-19 | Created `dynamic-campaign` branch off `experimental` (`v2.0.0-rc.1`), committed baseline, and added git branch/SHA build stamping (`build/build_info.h`, `v2.0.0-rc.2-dev`). |
 | 2026-12-19 | Phase 2 built and verified (`src/formations.h`, `m1tp2_dynamic_campaign.bin` v2 with v1 migration): 6v6 Poland order of battle, live debrief loss capture (`0x40EFCD`), tick resupply/reinforce/downgrade/return/merge, exact native platoon mapping (`0x4847E0`), and F12 Order of Battle tables. |
+| 2026-12-19 | Phases 3–7 built and verified (`src/sectors.h`, `src/dynamic_engine.h`, `m1tp2_dynamic_campaign.bin` v3 with v1/v2 migration): 20 Poland sectors anchored to real `TOWN 4` airfields, `CampaignMode` switch (Original/Enhanced/Dynamic, default Enhanced), dynamic mission board with intel estimates & expiry, Rest & Refit +12h/+24h advancing `restHours` and `m1tp2_repairs.bin`, enemy & NATO strategic AI with offscreen resolution, emergent events, and live Dynamic-mode OOB spawning in `campaign_director.cpp`. Verified by 501-campaign headless sim and live two-battle Dynamic Mode playtest (`Bydgoszcz Hub` flipped → `Torun Crossing` contested; `11th Gds Tank Rgt` fielded T-90Es and dropped `23→17→14`). |

@@ -1,0 +1,261 @@
+#pragma once
+// Headless Poland strategic sector map & territory control.
+// 20 sectors arranged across the 4 fronts (5 per corridor, depth 0 Blue HQ .. 4 Red HQ).
+// No Win32 UI or engine pointer dependencies. See docs/DYNAMIC_CAMPAIGN.md section 5.3.
+#include "formations.h"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace m1::dynamic {
+
+inline constexpr int kMaxSectors       = 20; // 4 fronts x 5 depths
+inline constexpr int kSectorsPerFront  = 5;
+inline constexpr uint8_t kNoSector     = 0xFF;
+
+enum class SectorKind : uint8_t {
+    Town     = 0,
+    City     = 1,
+    Crossing = 2,
+    Depot    = 3,
+    Airfield = 4,
+    Ridge    = 5,
+};
+
+enum class SectorOwner : uint8_t {
+    Blue      = 0,
+    Red       = 1,
+    Contested = 2,
+};
+
+inline const char* sectorKindName(uint8_t k) {
+    switch (static_cast<SectorKind>(k)) {
+        case SectorKind::Town:     return "Town";
+        case SectorKind::City:     return "City";
+        case SectorKind::Crossing: return "Crossing";
+        case SectorKind::Depot:    return "Depot";
+        case SectorKind::Airfield: return "Airfield";
+        case SectorKind::Ridge:    return "Ridge";
+        default:                   return "?";
+    }
+}
+
+inline const char* sectorOwnerName(uint8_t o) {
+    switch (static_cast<SectorOwner>(o)) {
+        case SectorOwner::Blue:      return "NATO";
+        case SectorOwner::Red:       return "OPFOR";
+        case SectorOwner::Contested: return "Contested";
+        default:                     return "?";
+    }
+}
+
+struct Sector {
+    char    name[16]{};
+    uint8_t valid     = 0;
+    uint8_t front     = 0;  // 0..3 (RED, GRN, YEL, BLU)
+    uint8_t depth     = 0;  // 0=Blue rear .. 4=Red rear
+    uint8_t kind      = 0;  // SectorKind
+    uint8_t owner     = 2;  // SectorOwner
+    uint8_t value     = 1;  // 1=standard, 2=key objective
+    uint8_t control   = 50; // 0=full Red, 50=contested, 100=full Blue
+    uint8_t damage    = 0;  // 0..100 battlefield devastation
+    int16_t gx        = 0;  // Poland world grid X (0..1920)
+    int16_t gz        = 0;  // Poland world grid Z (0..1920)
+    uint8_t fortified = 0;  // 0..3
+    uint8_t battles   = 0;  // battles fought in sector
+    uint8_t pad[2]{};
+
+    bool validSector() const {
+        if (!valid) return true;
+        return valid == 1 &&
+               front <= 3 &&
+               depth < kSectorsPerFront &&
+               kind <= 5 &&
+               owner <= 2 &&
+               value >= 1 && value <= 3 &&
+               control <= 100 &&
+               damage <= 100 &&
+               fortified <= 3 &&
+               std::memchr(name, 0, sizeof name) != nullptr;
+    }
+};
+static_assert(sizeof(Sector) == 32);
+
+inline Sector makeSector(const char* name, uint8_t front, uint8_t depth, SectorKind kind,
+                         int16_t gx, int16_t gz, uint8_t value = 1) {
+    Sector s{};
+    std::snprintf(s.name, sizeof s.name, "%s", name);
+    s.valid   = 1;
+    s.front   = front;
+    s.depth   = depth;
+    s.kind    = static_cast<uint8_t>(kind);
+    s.value   = value;
+    s.gx      = gx;
+    s.gz      = gz;
+    if (depth <= 1) {
+        s.owner   = uint8_t(SectorOwner::Blue);
+        s.control = depth == 0 ? 100 : 85;
+    } else if (depth == 2) {
+        s.owner   = uint8_t(SectorOwner::Contested);
+        s.control = 50;
+    } else {
+        s.owner   = uint8_t(SectorOwner::Red);
+        s.control = depth == 3 ? 15 : 0;
+    }
+    s.fortified = (kind == SectorKind::City || kind == SectorKind::Crossing) ? 1 : 0;
+    return s;
+}
+
+// Seeds the 20-sector theater map. Poland (theaterId == 1) anchors airfields to the
+// two real TOWN 4 coordinates found in World/poland/objects.txt: (359,855) and (1315,287).
+inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
+    for (int i = 0; i < kMaxSectors; ++i) out[i] = Sector{};
+    if (theaterId == 1) {
+        // Front 0 (RED — Northern corridor)
+        out[0]  = makeSector("West Airbase",  0, 0, SectorKind::Airfield, 359,  855, 2);
+        out[1]  = makeSector("Torun Crossing",0, 1, SectorKind::Crossing, 560,  760, 1);
+        out[2]  = makeSector("Bydgoszcz Hub", 0, 2, SectorKind::City,     780,  620, 2);
+        out[3]  = makeSector("Olsztyn Depot", 0, 3, SectorKind::Depot,    1060, 420, 2);
+        out[4]  = makeSector("East Airbase",  0, 4, SectorKind::Airfield, 1315, 287, 2);
+        // Front 1 (GRN — North-Central corridor)
+        out[5]  = makeSector("Poznan Staging",1, 0, SectorKind::Depot,    420,  1040, 2);
+        out[6]  = makeSector("Konin Ridge",   1, 1, SectorKind::Ridge,    650,  990,  1);
+        out[7]  = makeSector("Plock Bridge",  1, 2, SectorKind::Crossing, 920,  890,  2);
+        out[8]  = makeSector("Ostroleka",     1, 3, SectorKind::Town,     1220, 740,  1);
+        out[9]  = makeSector("Bialystok HQ",  1, 4, SectorKind::City,     1520, 620,  2);
+        // Front 2 (YEL — South-Central corridor)
+        out[10] = makeSector("Wroclaw Depot", 2, 0, SectorKind::Depot,    460,  1340, 2);
+        out[11] = makeSector("Lodz West",     2, 1, SectorKind::Town,     720,  1260, 1);
+        out[12] = makeSector("Radom Road",    2, 2, SectorKind::City,     980,  1180, 2);
+        out[13] = makeSector("Siedlce Yard",  2, 3, SectorKind::Depot,    1280, 1080, 2);
+        out[14] = makeSector("Brest Crossing",2, 4, SectorKind::Crossing, 1560, 990,  2);
+        // Front 3 (BLU — Southern quiet corridor)
+        out[15] = makeSector("Opole Valley",  3, 0, SectorKind::Town,     520,  1600, 1);
+        out[16] = makeSector("Kielce Heights",3, 1, SectorKind::Ridge,    780,  1540, 1);
+        out[17] = makeSector("Vistula South", 3, 2, SectorKind::Crossing, 1040, 1460, 2);
+        out[18] = makeSector("Lublin Depot",  3, 3, SectorKind::Depot,    1300, 1380, 2);
+        out[19] = makeSector("Chelm Sector",  3, 4, SectorKind::City,     1560, 1300, 2);
+        return;
+    }
+
+    static const char* const kFrontTag[4] = {"N", "NC", "SC", "S"};
+    for (int f = 0; f < 4; ++f) {
+        for (int d = 0; d < kSectorsPerFront; ++d) {
+            char name[16]{};
+            SectorKind k = (d == 0 || d == 4) ? SectorKind::City
+                         : (d == 2) ? SectorKind::Crossing
+                         : (d == 3) ? SectorKind::Depot : SectorKind::Town;
+            std::snprintf(name, sizeof name, "%s Sector %d", kFrontTag[f], d + 1);
+            out[f * kSectorsPerFront + d] = makeSector(name, uint8_t(f), uint8_t(d), k,
+                                                       int16_t(350 + d * 300), int16_t(450 + f * 350),
+                                                       (k == SectorKind::City || k == SectorKind::Depot) ? 2 : 1);
+        }
+    }
+}
+
+inline int sectorIndex(int front, int depth) {
+    if (front < 0 || front > 3 || depth < 0 || depth >= kSectorsPerFront) return -1;
+    return front * kSectorsPerFront + depth;
+}
+
+// Returns the active frontline sector index (0..19) for `front`.
+inline int activeSectorForFront(const Sector sectors[kMaxSectors], int front) {
+    if (front < 0 || front > 3) return -1;
+    int base = front * kSectorsPerFront;
+    for (int d = 0; d < kSectorsPerFront; ++d)
+        if (sectors[base + d].valid && sectors[base + d].owner == uint8_t(SectorOwner::Contested))
+            return base + d;
+    for (int d = 0; d < kSectorsPerFront - 1; ++d) {
+        uint8_t a = sectors[base + d].owner;
+        uint8_t b = sectors[base + d + 1].owner;
+        if (a != b) return (b == uint8_t(SectorOwner::Red)) ? (base + d + 1) : (base + d);
+    }
+    if (sectors[base].owner == uint8_t(SectorOwner::Blue)) return base + kSectorsPerFront - 1;
+    return base;
+}
+
+struct SectorOutcome {
+    int  sectorIdx = -1;
+    bool flipped   = false;
+    uint8_t oldOwner = 2;
+    uint8_t newOwner = 2;
+};
+
+// Updates control, owner, damage, and front line progression after a battle on `front`.
+inline SectorOutcome applyBattleToSector(Sector sectors[kMaxSectors], int front,
+                                         bool blueWon, int totalLosses, bool bonusAdvance) {
+    SectorOutcome out{};
+    int idx = activeSectorForFront(sectors, front);
+    if (idx < 0) return out;
+    Sector& s = sectors[idx];
+    out.sectorIdx = idx;
+    out.oldOwner  = s.owner;
+
+    int delta = blueWon ? (bonusAdvance ? 42 : 28) : -26;
+    // Crossing / fortified terrain slows attackers.
+    if (delta > 0 && s.fortified > 0) delta = std::max(14, delta - 4 * s.fortified);
+    s.control = uint8_t(std::clamp(int(s.control) + delta, 0, 100));
+    s.battles = uint8_t(std::min(255, int(s.battles) + 1));
+    s.damage  = uint8_t(std::min(100, int(s.damage) + std::clamp(totalLosses * 4 + 6, 6, 28)));
+
+    if (s.control >= 70) s.owner = uint8_t(SectorOwner::Blue);
+    else if (s.control <= 30) s.owner = uint8_t(SectorOwner::Red);
+    else s.owner = uint8_t(SectorOwner::Contested);
+
+    out.newOwner = s.owner;
+    out.flipped  = (out.oldOwner != out.newOwner);
+
+    // Push the line of contact into the neighbor when a sector changes hands cleanly.
+    if (out.flipped && s.owner == uint8_t(SectorOwner::Blue) && s.depth + 1 < kSectorsPerFront) {
+        int next = sectorIndex(front, s.depth + 1);
+        if (next >= 0 && sectors[next].owner == uint8_t(SectorOwner::Red)) {
+            sectors[next].owner   = uint8_t(SectorOwner::Contested);
+            sectors[next].control = 40;
+        }
+    } else if (out.flipped && s.owner == uint8_t(SectorOwner::Red) && s.depth > 0) {
+        int prev = sectorIndex(front, s.depth - 1);
+        if (prev >= 0 && sectors[prev].owner == uint8_t(SectorOwner::Blue)) {
+            sectors[prev].owner   = uint8_t(SectorOwner::Contested);
+            sectors[prev].control = 60;
+        }
+    }
+    return out;
+}
+
+// Counts controlled sectors per side across the theater.
+inline void countSectorControl(const Sector sectors[kMaxSectors], int& blue, int& red, int& contested) {
+    blue = red = contested = 0;
+    for (int i = 0; i < kMaxSectors; ++i) {
+        if (!sectors[i].valid) continue;
+        if (sectors[i].owner == uint8_t(SectorOwner::Blue)) ++blue;
+        else if (sectors[i].owner == uint8_t(SectorOwner::Red)) ++red;
+        else ++contested;
+    }
+}
+
+// Extra supply per 6-hour tick granted by controlled Depots and Airbases on `front`.
+inline int sectorSupplyBonus(const Sector sectors[kMaxSectors], Side side, int front) {
+    uint8_t want = (side == Side::Blue) ? uint8_t(SectorOwner::Blue) : uint8_t(SectorOwner::Red);
+    int bonus = 0;
+    for (int d = 0; d < kSectorsPerFront; ++d) {
+        int idx = sectorIndex(front, d);
+        if (idx < 0 || !sectors[idx].valid || sectors[idx].owner != want) continue;
+        auto k = static_cast<SectorKind>(sectors[idx].kind);
+        if (k == SectorKind::Depot) bonus += 4;
+        else if (k == SectorKind::Airfield) bonus += 2;
+        else if (k == SectorKind::City) bonus += 1;
+    }
+    return bonus;
+}
+
+// True if `side` controls at least one airfield anywhere in the theater.
+inline bool sideControlsAirfield(const Sector sectors[kMaxSectors], Side side) {
+    uint8_t want = (side == Side::Blue) ? uint8_t(SectorOwner::Blue) : uint8_t(SectorOwner::Red);
+    for (int i = 0; i < kMaxSectors; ++i)
+        if (sectors[i].valid && sectors[i].kind == uint8_t(SectorKind::Airfield) && sectors[i].owner == want)
+            return true;
+    return false;
+}
+
+} // namespace m1::dynamic

@@ -1,4 +1,5 @@
 #include "campaign_director.h"
+#include "dynamic_campaign.h"
 #include "foliage_3d.h"
 #include "world_dynamic.h"
 #include "campaign_hud.h"
@@ -1798,9 +1799,22 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     int trimmedRedTanks = 0;
     // Cap stock OPFOR maneuver platoons by difficulty so injected HVT/garrison forces + stock waves stay balanced
     // and keep the 512-object engine pool healthy (avoids 54+ OPFOR death-balls on Medium shaping raids).
-    const int maxStockRedPlt = (sel.difficulty == OP_DIFF_EASY)   ? ((sel.opKind == 9) ? 5 : 4)
-                             : (sel.difficulty == OP_DIFF_MEDIUM) ? 5
-                             : 7; // OP_DIFF_HARD
+    int maxStockRedPlt = (sel.difficulty == OP_DIFF_EASY)   ? ((sel.opKind == 9) ? 5 : 4)
+                       : (sel.difficulty == OP_DIFF_MEDIUM) ? 5
+                       : 7; // OP_DIFF_HARD
+    int dynRedPids[8]{}, dynRedCounts[8]{}, dynRedCount = 0;
+    char dynRedName[32]{};
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+        CampaignSnapshot dynSnap{};
+        CampaignGetSnapshot(dynSnap);
+        int pf = dynSnap.valid ? dynSnap.playerFront : 0;
+        dynRedCount = dynamic::planEnemyPlatoons(pf, std::min(maxStockRedPlt, 8),
+                                                 dynRedPids, dynRedCounts, dynRedName, sizeof dynRedName);
+        if (dynRedCount > 0) {
+            maxStockRedPlt = dynRedCount;
+            LogPrintf("[DIRECTOR] Dynamic OOB: %s supplies %d combat platoon(s)\n", dynRedName, dynRedCount);
+        }
+    }
     const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
     int reconTrimQuota = hasReconIntel ? 1 : 0;
     bool skippingOrderLines = false;
@@ -1896,7 +1910,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     skippingOrderLines = true;
                     continue;
                 }
-                if (sel.difficulty == OP_DIFF_EASY) {
+                if (dynRedCount > 0 && keptRedPlatoons < dynRedCount) {
+                    overridePid = dynRedPids[keptRedPlatoons];
+                    keptRedPlatoons++;
+                } else if (sel.difficulty == OP_DIFF_EASY) {
                     overridePid = LightenRedForEasy(pid);
                     keptRedPlatoons++;
                 } else {

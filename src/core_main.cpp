@@ -244,6 +244,7 @@ void LoadConfig() {
             if (_stricmp(key, "CampaignIntelHud") == 0)      g_cfg.campaignIntelHud      = (std::atoi(val) != 0);
             if (_stricmp(key, "EnhancedCampaignMissions") == 0) g_cfg.enhancedCampaignMissions = (std::atoi(val) != 0);
             if (_stricmp(key, "InteractiveOpsBoard") == 0)   g_cfg.interactiveOpsBoard   = (std::atoi(val) != 0);
+            if (_stricmp(key, "CampaignMode") == 0)          g_cfg.campaignMode          = std::clamp(std::atoi(val), 0, 2);
             if (_stricmp(key, "TreelineSpotting") == 0)      g_cfg.treelineSpotting      = (std::atoi(val) != 0);
             if (_stricmp(key, "ShowMapLakes") == 0)          g_cfg.showMapLakes          = (std::atoi(val) != 0);
             if (_stricmp(key, "ExpandedTowns") == 0)         g_cfg.expandedTowns         = (std::atoi(val) != 0);
@@ -354,8 +355,11 @@ void SaveConfig() {
     std::fprintf(f, "EnableMods = %d\n", g_cfg.enableMods ? 1 : 0);
     std::fprintf(f, "FixCampaignFrontBug = %d\n", g_cfg.fixCampaignFrontBug ? 1 : 0);
     std::fprintf(f, "CampaignIntelHud = %d\n", g_cfg.campaignIntelHud ? 1 : 0);
+    if (g_cfg.campaignMode == CAMPAIGN_ORIGINAL) g_cfg.enhancedCampaignMissions = false;
     std::fprintf(f, "EnhancedCampaignMissions = %d\n", g_cfg.enhancedCampaignMissions ? 1 : 0);
     std::fprintf(f, "InteractiveOpsBoard = %d\n", g_cfg.interactiveOpsBoard ? 1 : 0);
+    std::fprintf(f, "# CampaignMode: 0=Original, 1=Enhanced, 2=Dynamic\n");
+    std::fprintf(f, "CampaignMode = %d\n", g_cfg.campaignMode);
     std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", g_cfg.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");

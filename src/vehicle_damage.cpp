@@ -548,4 +548,25 @@ bool campaignRepairs(Repairs& r) {
     CampaignGetSnapshot(now);
     return now.valid && load(r) && r.matches(now.repairKey,now.wins,now.losses,now.elapsedHours);
 }
+bool advanceRepairs(int hours) {
+    if (hours<=0) return false;
+    Repairs r;
+    if (!campaignRepairs(r)) return false;
+    int pending=0;
+    for (int s=0;s<4;s++) {
+        int total=hours+int(r.rest[s]);
+        r.tank[s].repair(total/12);
+        r.rest[s]=uint8_t(total%12);
+        if (r.tank[s].pending()) ++pending;
+    }
+    auto f=std::fopen(temp.c_str(),"wb");
+    bool ok=f && std::fwrite(&r,sizeof r,1,f)==1;
+    if (f && std::fclose(f)) ok=false;
+    if (!ok || !MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(temp.c_str());
+        return false;
+    }
+    LogPrintf("[DAMAGE] Rested +%dh (%d tank(s) still awaiting repairs)\n",hours,pending);
+    return true;
+}
 } // namespace m1::damage
