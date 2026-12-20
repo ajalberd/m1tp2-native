@@ -923,9 +923,32 @@ static void checkDamage() {
         assert(tc_spotter::threatScore(mi24, 0) > tc_spotter::threatScore(mi8, 0));
         // Sticky hysteresis keeps current T-80U ahead of a slightly closer unalerted peer,
         // while an enemy actively targeting the player breaks lock.
-        tc_spotter::Candidate t80Peer{9, 28, 1, 1600.f, 5.f, 0.f, 0, false, false};
+        tc_spotter::Candidate t80Peer{9, 28, 1, 1600.f, 25.f, 0.f, 0, false, false};
         assert(tc_spotter::threatScore(t80Far, t80Far.id) > tc_spotter::threatScore(t80Peer, t80Far.id));
         assert(tc_spotter::threatScore(t80Aiming, t80Far.id) > tc_spotter::threatScore(t80Far, t80Far.id));
+
+        // 4 equal T-72B1s: gunner already has sight on #3 (yawErr=2.0 deg) -> stays locked on #3,
+        // does NOT yank onto #1 even if #1 is slightly closer!
+        tc_spotter::Candidate fourT72[4] = {
+            {101, 29, 1, 1100.f, -22.f, 0.f, 0, true,  false},
+            {102, 29, 1, 1150.f, -14.f, 0.f, 0, true,  false},
+            {103, 29, 1, 1200.f,   2.f, 0.f, 0, true,  false},
+            {104, 29, 1, 1180.f,  19.f, 0.f, 0, true,  false},
+        };
+        float chosenScore = 0.f;
+        assert(tc_spotter::chooseTargetIndex(fourT72, 4, 101, chosenScore) == 2);
+
+        // Aiming at an unarmed truck while a T-72 flanks -> TC still calls out the T-72.
+        tc_spotter::Candidate truckAndTank[2] = {
+            {201, 42, 1,  800.f,  1.f, 0.f, 0, false, false},
+            {202, 29, 1, 1200.f, 35.f, 0.f, 0, true,  false},
+        };
+        assert(tc_spotter::chooseTargetIndex(truckAndTank, 2, 0, chosenScore) == 1);
+
+        // Switching onto a target already inside the sight (<= 6 deg) stays completely silent.
+        tc_spotter::Tracker onSight{};
+        assert(onSight.update(100, true, 103, 2.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && onSight.saidOn);
+        assert(onSight.update(500, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
     }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));

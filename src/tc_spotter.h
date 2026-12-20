@@ -174,8 +174,45 @@ inline float threatScore(const Candidate& c, uint32_t currentTargetId) {
     if (c.dmgFlags & 0x7Cu)      s -= 15.f;
     else if (c.dmgFlags & 0x03u) s -= 6.f;
     // Sticky hysteresis prevents rapid flip-flopping between similar threats.
-    if (currentTargetId != 0 && c.id == currentTargetId) s += 16.f;
+    if (currentTargetId != 0 && c.id == currentTargetId) s += 24.f;
     return s;
+}
+
+inline constexpr float kEngagingDeg = 8.0f;
+
+// True when the gunner's sight is already laid on a meaningful combat threat.
+inline bool isSightOnThreat(const Candidate& c) {
+    if (std::fabs(c.yawErrDeg) > kEngagingDeg || std::fabs(c.pitchErrDeg) > 10.0f) return false;
+    TargetClass cls = classifyUnit(c.unitType, c.objType);
+    return (cls >= TargetClass::AirDefense) || c.targetingPlayer || c.targetingFriendly;
+}
+
+// Picks the TC's priority target. If the gunner already has their sight on a visible combat threat,
+// keep focus on THAT target (never yank them off onto an equal-value tank).
+inline int chooseTargetIndex(const Candidate* cands, int count, uint32_t currentTargetId, float& outScore) {
+    int bestEng = -1;
+    float bestEngYaw = 1e9f, bestEngScore = -1e9f;
+    int bestIdx = -1;
+    float bestScore = -1e9f;
+
+    for (int i = 0; i < count; ++i) {
+        float sc = threatScore(cands[i], currentTargetId);
+        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+        if (isSightOnThreat(cands[i])) {
+            float ay = std::fabs(cands[i].yawErrDeg);
+            if (ay + 0.5f < bestEngYaw || (std::fabs(ay - bestEngYaw) <= 0.5f && sc > bestEngScore)) {
+                bestEngYaw = ay;
+                bestEngScore = sc;
+                bestEng = i;
+            }
+        }
+    }
+    if (bestEng >= 0) {
+        outScore = bestEngScore;
+        return bestEng;
+    }
+    outScore = bestScore;
+    return bestIdx;
 }
 
 // Pure GHPC-style commander/spotter state machine (ticks at 100 Hz).
@@ -214,12 +251,20 @@ struct Tracker {
             saidSteady  = saidOn = false;
             return Cue::None;
         }
+        float absYaw = std::fabs(yawErrDeg);
         bool switched = (id != targetId);
         if (switched) {
             targetId    = id;
             traverseDir = Cue::None;
             saidSteady  = saidOn = false;
             lastSpoken  = Cue::None;
+            // Already aiming right at the newly prioritized threat: stay quiet and let the gunner engage!
+            if (absYaw <= kOnExitDeg) {
+                saidOn     = true;
+                saidSteady = true;
+                outAligned = true;
+                return Cue::None;
+            }
             if (!voiceBusy &&
                 (lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks) &&
                 (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
@@ -230,7 +275,6 @@ struct Tracker {
             }
         }
 
-        float absYaw = std::fabs(yawErrDeg);
         float onThresh     = saidOn     ? kOnExitDeg     : kOnDeg;
         float steadyThresh = saidSteady ? kSteadyExitDeg : kSteadyDeg;
 

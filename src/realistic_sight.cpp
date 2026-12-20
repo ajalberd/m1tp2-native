@@ -213,97 +213,105 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     }
     s_lastMissionTick = nowTick;
     if (!mem<int32_t>(addr::g_GamePaused)) {
-        using BearingFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
-        constexpr uint32_t kBearing3D = 0x406330u;
+        // Use the live GPS/GAS camera matrix directly (same basis as hit_feedback.cpp ScreenAngle):
+        // right=(c[0],c[3],c[6]), up=(c[1],c[4],c[7]), forward=(c[2],c[5],c[8]).
+        // Guarantees 0 deg = dead center of reticle, +yaw = RIGHT, -yaw = LEFT, +pitch = UP.
+        const int16_t* cm = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(addr::g_CameraMatrix));
+        auto norm3 = [](float& x, float& y, float& z) -> bool {
+            float l = std::sqrt(x * x + y * y + z * z);
+            if (l < 1.f) return false;
+            x /= l; y /= l; z /= l;
+            return true;
+        };
+        float rx = cm[0], ry = cm[3], rz = cm[6];
+        float ux = cm[1], uy = cm[4], uz = cm[7];
+        float fx = cm[2], fy = cm[5], fz = cm[8];
+        if (norm3(rx, ry, rz) && norm3(ux, uy, uz) && norm3(fx, fy, fz)) {
+            uint32_t myId   = *reinterpret_cast<const uint32_t*>(player + 0x00);
+            uint32_t mySide = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
+            int32_t ipx = *reinterpret_cast<const int32_t*>(player + 0x40);
+            int32_t ipy = *reinterpret_cast<const int32_t*>(player + 0x44);
+            int32_t ipz = *reinterpret_cast<const int32_t*>(player + 0x48);
 
-        uint32_t myId   = *reinterpret_cast<const uint32_t*>(player + 0x00);
-        uint32_t mySide = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
-        int32_t ipx = *reinterpret_cast<const int32_t*>(player + 0x40);
-        int32_t ipy = *reinterpret_cast<const int32_t*>(player + 0x44);
-        int32_t ipz = *reinterpret_cast<const int32_t*>(player + 0x48);
-        uint32_t turretYawBam = *reinterpret_cast<const uint32_t*>(player + 0x78);
-        float gunPitchDeg = *reinterpret_cast<const int32_t*>(player + 0x7C) * (360.f / 4294967296.f);
+            int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+            // Gather live friendly IDs so we can boost enemies actively targeting platoon/allies.
+            uint32_t friendlyIds[64]{};
+            int friendlyCount = 0;
+            for (int i = 0; i < objCount && friendlyCount < 64; ++i) {
+                uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
+                const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
+                if (!ValidPtr(obj)) continue;
+                int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
+                if (otype != 1 && otype != 9 && otype != 14) continue;
+                const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
+                if (!ValidPtr(otd) || !otd[0x30]) continue;
+                if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide)
+                    friendlyIds[friendlyCount++] = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+            }
 
-        int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
-        // Gather live friendly IDs so we can boost enemies actively targeting platoon/allies.
-        uint32_t friendlyIds[64]{};
-        int friendlyCount = 0;
-        for (int i = 0; i < objCount && friendlyCount < 64; ++i) {
-            uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
-            const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
-            if (!ValidPtr(obj)) continue;
-            int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
-            if (otype != 1 && otype != 9 && otype != 14) continue;
-            const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
-            if (!ValidPtr(otd) || !otd[0x30]) continue;
-            if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide)
-                friendlyIds[friendlyCount++] = *reinterpret_cast<const uint32_t*>(obj + 0x00);
-        }
+            tc_spotter::Candidate cands[64]{};
+            int candCount = 0;
+            for (int i = 0; i < objCount && candCount < 64; ++i) {
+                uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
+                const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
+                if (!ValidPtr(obj)) continue;
+                int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
+                if (otype != 1 && otype != 9 && otype != 14) continue;
+                const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
+                if (!ValidPtr(otd) || !otd[0x30]) continue;
+                if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide) continue;
+                int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
+                if (nowTick <= 2000u || spottedTick <= 0 || static_cast<int32_t>(nowTick) - spottedTick > 2000) continue;
 
-        tc_spotter::Candidate best{};
-        float bestScore = -1e9f;
-        for (int i = 0; i < objCount; ++i) {
-            uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
-            const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
-            if (!ValidPtr(obj)) continue;
-            int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
-            if (otype != 1 && otype != 9 && otype != 14) continue;
-            const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
-            if (!ValidPtr(otd) || !otd[0x30]) continue;
-            if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide) continue;
-            int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
-            if (nowTick <= 2000u || spottedTick <= 0 || static_cast<int32_t>(nowTick) - spottedTick > 2000) continue;
+                int32_t itx = *reinterpret_cast<const int32_t*>(obj + 0x40);
+                int32_t ity = *reinterpret_cast<const int32_t*>(obj + 0x44);
+                int32_t itz = *reinterpret_cast<const int32_t*>(obj + 0x48);
+                float dx = (itx - ipx) / 256.f, dy = (ity - ipy) / 256.f, dz = (itz - ipz) / 256.f;
+                float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist < 25.f || dist > tc_spotter::Tracker::kMaxCalloutRangeM) continue;
 
-            int32_t itx = *reinterpret_cast<const int32_t*>(obj + 0x40);
-            int32_t ity = *reinterpret_cast<const int32_t*>(obj + 0x44);
-            int32_t itz = *reinterpret_cast<const int32_t*>(obj + 0x48);
-            float dx = (itx - ipx) / 256.f, dy = (ity - ipy) / 256.f, dz = (itz - ipz) / 256.f;
-            float horiz = std::sqrt(dx * dx + dz * dz);
-            float dist = std::sqrt(horiz * horiz + dy * dy);
-            if (dist < 25.f || dist > tc_spotter::Tracker::kMaxCalloutRangeM) continue;
+                uint32_t id = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+                if (!hasCachedLos(nowTick, id, obj, otype)) continue;
 
-            uint32_t id = *reinterpret_cast<const uint32_t*>(obj + 0x00);
-            if (!hasCachedLos(nowTick, id, obj, otype)) continue;
-
-            tc_spotter::Candidate cand{};
-            cand.id        = id;
-            cand.unitType  = *reinterpret_cast<const int32_t*>(obj + 0x74);
-            cand.objType   = otype;
-            cand.distM     = dist;
-            cand.dmgFlags  = *reinterpret_cast<const uint32_t*>(otd + 0xB4);
-            int32_t targetBrg = reinterpret_cast<BearingFn>(kBearing3D)(ipx, ipy, ipz, itx, ity, itz);
-            int32_t relBam = static_cast<int32_t>(static_cast<uint32_t>(targetBrg) - turretYawBam);
-            cand.yawErrDeg   = static_cast<float>(relBam) * (360.f / 4294967296.f);
-            float tPitchDeg  = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
-            cand.pitchErrDeg = tc_spotter::wrapDeg180(tPitchDeg - gunPitchDeg);
-            uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
-            if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
-                if (myId != 0 && enemyTgt == myId) {
-                    cand.targetingPlayer = true;
-                } else {
-                    for (int f = 0; f < friendlyCount; ++f) {
-                        if (friendlyIds[f] == enemyTgt) { cand.targetingFriendly = true; break; }
+                tc_spotter::Candidate cand{};
+                cand.id       = id;
+                cand.unitType = *reinterpret_cast<const int32_t*>(obj + 0x74);
+                cand.objType  = otype;
+                cand.distM    = dist;
+                cand.dmgFlags = *reinterpret_cast<const uint32_t*>(otd + 0xB4);
+                float dotR = dx * rx + dy * ry + dz * rz;
+                float dotU = dx * ux + dy * uy + dz * uz;
+                float dotF = dx * fx + dy * fy + dz * fz;
+                cand.yawErrDeg   = std::atan2(dotR, dotF) * (180.f / 3.14159265f);
+                cand.pitchErrDeg = std::atan2(dotU, std::max(1.f, std::sqrt(dotR * dotR + dotF * dotF))) * (180.f / 3.14159265f);
+                uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
+                if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
+                    if (myId != 0 && enemyTgt == myId) {
+                        cand.targetingPlayer = true;
+                    } else {
+                        for (int f = 0; f < friendlyCount; ++f) {
+                            if (friendlyIds[f] == enemyTgt) { cand.targetingFriendly = true; break; }
+                        }
                     }
                 }
+                cands[candCount++] = cand;
             }
 
-            float score = tc_spotter::threatScore(cand, s_spotter.targetId);
-            if (score > bestScore) {
-                bestScore = score;
-                best = cand;
+            float bestScore = -1e9f;
+            int bestIdx = tc_spotter::chooseTargetIndex(cands, candCount, s_spotter.targetId, bestScore);
+            tc_spotter::Candidate best = (bestIdx >= 0) ? cands[bestIdx] : tc_spotter::Candidate{};
+            bool aligned = false;
+            bool busy = SpatialAudioIsVoicePlaying();
+            auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned, busy);
+            if (cue != tc_spotter::Cue::None) {
+                auto cls = tc_spotter::classifyUnit(best.unitType, best.objType);
+                LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f pitchErr=%.1f tgtP=%d tgtF=%d score=%.1f\n",
+                          tc_spotter::cueLabel(cue), tc_spotter::classLabel(cls),
+                          best.id, best.unitType, int(std::lround(best.distM)),
+                          best.yawErrDeg, best.pitchErrDeg,
+                          best.targetingPlayer ? 1 : 0, best.targetingFriendly ? 1 : 0, bestScore);
+                if (const char* wav = tc_spotter::cueFile(cue)) SpatialAudioPlayVoiceFile(wav);
             }
-        }
-        bool aligned = false;
-        bool busy = SpatialAudioIsVoicePlaying();
-        auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned, busy);
-        if (cue != tc_spotter::Cue::None) {
-            auto cls = tc_spotter::classifyUnit(best.unitType, best.objType);
-            LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f pitchErr=%.1f tgtP=%d tgtF=%d score=%.1f\n",
-                      tc_spotter::cueLabel(cue), tc_spotter::classLabel(cls),
-                      best.id, best.unitType, int(std::lround(best.distM)),
-                      best.yawErrDeg, best.pitchErrDeg,
-                      best.targetingPlayer ? 1 : 0, best.targetingFriendly ? 1 : 0, bestScore);
-            if (const char* wav = tc_spotter::cueFile(cue)) SpatialAudioPlayVoiceFile(wav);
         }
     }
 
