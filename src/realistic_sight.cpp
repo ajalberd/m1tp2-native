@@ -1,4 +1,5 @@
 #include "realistic_sight.h"
+#include "forest_cover.h"
 #include "spatial_audio.h"
 #include "tc_spotter.h"
 #include "common.h"
@@ -185,20 +186,42 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     ImFont* font = ImGui::GetFont();
 
     // GHPC-style TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
-    // Prioritizes already-spotted enemies (obj+0x148 within M1TP2's 20 s sighting window) by threat class,
-    // whether they are targeting you/platoon, range, damage state, and stickiness.
+    // Requires BOTH M1TP2's 20 s sighting window (obj+0x148) AND real line-of-sight from the player's own tank
+    // (terrain, buildings, dense forests, 3D groves, treelines) within visual TC range (2500 m).
     static tc_spotter::Tracker s_spotter{};
     static uint32_t s_lastMissionTick = 0;
+    struct LosCacheEntry { uint32_t id = 0; uint32_t tick = 0; bool visible = false; };
+    static LosCacheEntry s_losCache[32]{};
+    static int s_losNext = 0;
+    auto hasCachedLos = [&](uint32_t now, uint32_t id, const uint8_t* obj, int32_t otype) -> bool {
+        for (auto& e : s_losCache) {
+            if (e.id == id && now - e.tick < 50u) return e.visible;
+        }
+        bool vis = CoverHasLineOfSight(player, obj, static_cast<int32_t>(id), otype);
+        for (auto& e : s_losCache) {
+            if (e.id == id) { e.tick = now; e.visible = vis; return vis; }
+        }
+        s_losCache[s_losNext] = {id, now, vis};
+        s_losNext = (s_losNext + 1) & 31;
+        return vis;
+    };
+
     uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
-    if (nowTick < s_lastMissionTick) s_spotter.reset();
+    if (nowTick < s_lastMissionTick) {
+        s_spotter.reset();
+        for (auto& e : s_losCache) e = {};
+    }
     s_lastMissionTick = nowTick;
     if (!mem<int32_t>(addr::g_GamePaused)) {
+        using BearingFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+        constexpr uint32_t kBearing3D = 0x406330u;
+
         uint32_t myId   = *reinterpret_cast<const uint32_t*>(player + 0x00);
         uint32_t mySide = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
-        float px = *reinterpret_cast<const int32_t*>(player + 0x40) / 256.f;
-        float py = *reinterpret_cast<const int32_t*>(player + 0x44) / 256.f;
-        float pz = *reinterpret_cast<const int32_t*>(player + 0x48) / 256.f;
-        float gunYawDeg = *reinterpret_cast<const uint32_t*>(player + 0x78) * (360.f / 4294967296.f);
+        int32_t ipx = *reinterpret_cast<const int32_t*>(player + 0x40);
+        int32_t ipy = *reinterpret_cast<const int32_t*>(player + 0x44);
+        int32_t ipz = *reinterpret_cast<const int32_t*>(player + 0x48);
+        uint32_t turretYawBam = *reinterpret_cast<const uint32_t*>(player + 0x78);
         float gunPitchDeg = *reinterpret_cast<const int32_t*>(player + 0x7C) * (360.f / 4294967296.f);
 
         int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
@@ -231,23 +254,27 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
             if (nowTick <= 2000u || spottedTick <= 0 || static_cast<int32_t>(nowTick) - spottedTick > 2000) continue;
 
-            float tx = *reinterpret_cast<const int32_t*>(obj + 0x40) / 256.f;
-            float ty = *reinterpret_cast<const int32_t*>(obj + 0x44) / 256.f;
-            float tz = *reinterpret_cast<const int32_t*>(obj + 0x48) / 256.f;
-            float dx = tx - px, dy = ty - py, dz = tz - pz;
+            int32_t itx = *reinterpret_cast<const int32_t*>(obj + 0x40);
+            int32_t ity = *reinterpret_cast<const int32_t*>(obj + 0x44);
+            int32_t itz = *reinterpret_cast<const int32_t*>(obj + 0x48);
+            float dx = (itx - ipx) / 256.f, dy = (ity - ipy) / 256.f, dz = (itz - ipz) / 256.f;
             float horiz = std::sqrt(dx * dx + dz * dz);
             float dist = std::sqrt(horiz * horiz + dy * dy);
-            if (dist < 25.f || dist > 4500.f) continue;
+            if (dist < 25.f || dist > tc_spotter::Tracker::kMaxCalloutRangeM) continue;
+
+            uint32_t id = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+            if (!hasCachedLos(nowTick, id, obj, otype)) continue;
 
             tc_spotter::Candidate cand{};
-            cand.id        = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+            cand.id        = id;
             cand.unitType  = *reinterpret_cast<const int32_t*>(obj + 0x74);
             cand.objType   = otype;
             cand.distM     = dist;
             cand.dmgFlags  = *reinterpret_cast<const uint32_t*>(otd + 0xB4);
-            float tYawDeg  = std::atan2(dx, dz) * (180.f / 3.14159265f);
-            float tPitchDeg = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
-            cand.yawErrDeg   = tc_spotter::wrapDeg180(tYawDeg - gunYawDeg);
+            int32_t targetBrg = reinterpret_cast<BearingFn>(kBearing3D)(ipx, ipy, ipz, itx, ity, itz);
+            int32_t relBam = static_cast<int32_t>(static_cast<uint32_t>(targetBrg) - turretYawBam);
+            cand.yawErrDeg   = static_cast<float>(relBam) * (360.f / 4294967296.f);
+            float tPitchDeg  = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
             cand.pitchErrDeg = tc_spotter::wrapDeg180(tPitchDeg - gunPitchDeg);
             uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
             if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
@@ -267,7 +294,8 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             }
         }
         bool aligned = false;
-        auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned);
+        bool busy = SpatialAudioIsVoicePlaying();
+        auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned, busy);
         if (cue != tc_spotter::Cue::None) {
             auto cls = tc_spotter::classifyUnit(best.unitType, best.objType);
             LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f pitchErr=%.1f tgtP=%d tgtF=%d score=%.1f\n",

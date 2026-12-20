@@ -866,18 +866,36 @@ static void checkDamage() {
         assert(std::fabs(tc_spotter::wrapDeg180(190.f) + 170.f) < 0.01f);
         assert(std::fabs(tc_spotter::wrapDeg180(-190.f) - 170.f) < 0.01f);
         assert(tr.update(100, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::Target && !aligned);
-        assert(tr.update(120, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
-        assert(tr.update(200, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(450, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
-        assert(tr.update(460, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
-        assert(tr.update(570, true, 42, -8.f, 0.f, aligned) == tc_spotter::Cue::Steady && !aligned);
-        assert(tr.update(580, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::On && aligned);
-        assert(tr.update(910, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
-        assert(tr.update(1250, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
-        assert(tr.onRoundFired(1300) == tc_spotter::Cue::None); // inside 1.2 s gap
-        assert(tr.onRoundFired(1400) == tc_spotter::Cue::Over);
-        assert(tr.update(1500, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady);
+        // Global gap prevents TARGET from immediately cutting off into TRAVERSE.
+        assert(tr.update(120, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
+        assert(tr.update(360, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
+        assert(tr.update(600, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(tr.update(820, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
+        // Direction reversal respects global gap (no instant left/right ping-pong).
+        assert(tr.update(840, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(tr.update(1080, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
+        // Voice-busy guard suppresses speaking even past cooldown.
+        assert(tr.update(1600, true, 42, -30.f, 0.f, aligned, /*voiceBusy=*/true) == tc_spotter::Cue::None);
+        assert(tr.update(1600, true, 42, -8.f, 0.f, aligned) == tc_spotter::Cue::Steady && !aligned);
+        // Knife-edge jitter around ±12° stays Steady without flipping back to Traverse.
+        assert(tr.update(1900, true, 42, -14.f, 0.f, aligned) == tc_spotter::Cue::None && tr.saidSteady);
+        assert(tr.update(1920, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::On && aligned);
+        // Knife-edge jitter around ±3.5° stays On without flipping back to Steady.
+        assert(tr.update(2200, true, 42, 5.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && tr.saidOn);
+        assert(tr.update(2400, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
+        assert(tr.update(2870, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
+        assert(tr.onRoundFired(2900) == tc_spotter::Cue::None); // inside 1.2 s gap
+        assert(tr.onRoundFired(3050) == tc_spotter::Cue::Over);
+        assert(tr.update(3100, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
+        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady && tr.traverseDir == tc_spotter::Cue::None);
+
+        // Rear-seam ±180° knife-edge test: stays committed to one direction and never spams flips.
+        tc_spotter::Tracker rear{};
+        assert(rear.update(100, true, 77, -170.f, 0.f, aligned) == tc_spotter::Cue::Target);
+        assert(rear.update(360, true, 77, -170.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
+        assert(rear.update(390, true, 77, 179.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(rear.update(650, true, 77, 175.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(rear.update(820, true, 77, 176.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft); // still Left!
 
         // GHPC-style threat prioritization checks (verified M1TP2 unit IDs).
         assert(tc_spotter::classifyUnit(27, 1) == tc_spotter::TargetClass::Mbt);        // T-90E

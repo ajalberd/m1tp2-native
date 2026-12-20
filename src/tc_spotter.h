@@ -186,32 +186,43 @@ struct Tracker {
     uint32_t lastCallTick   = 0;
     uint32_t lastTargetTick = 0;
     Cue      lastSpoken     = Cue::None;
+    Cue      traverseDir    = Cue::None; // sticky direction across rear ±180° seam
     bool     saidSteady     = false;
     bool     saidOn         = false;
 
-    static constexpr float    kSteadyDeg      = 12.0f;
-    static constexpr float    kOnDeg          = 3.5f;
-    static constexpr float    kPitchCallDeg   = 6.0f;
-    static constexpr uint32_t kRepeatTicks    = 320u; // 3.2 s between repeated traverse calls
-    static constexpr uint32_t kTargetGapTicks = 350u; // 3.5 s minimum between new "Target!" calls
+    static constexpr float    kMaxCalloutRangeM = 2500.0f; // visual TC identification range
+    static constexpr float    kSteadyDeg        = 12.0f;
+    static constexpr float    kSteadyExitDeg    = 16.0f;   // deadband against knife-edge jitter
+    static constexpr float    kOnDeg            = 3.5f;
+    static constexpr float    kOnExitDeg        = 6.0f;    // deadband against knife-edge jitter
+    static constexpr float    kRearLockDeg      = 150.0f;  // keep same traverse direction past ±150°
+    static constexpr float    kPitchCallDeg     = 6.0f;
+    static constexpr uint32_t kMinCallGapTicks  = 250u;    // 2.5 s min gap between ANY two calls
+    static constexpr uint32_t kRepeatTicks      = 450u;    // 4.5 s between repeated traverse calls
+    static constexpr uint32_t kTargetGapTicks   = 500u;    // 5.0 s min between new "Target!" calls
 
     void reset() { *this = {}; }
 
     Cue update(uint32_t now, bool hasTarget, uint32_t id,
-               float yawErrDeg, float pitchErrDeg, bool& outAligned) {
+               float yawErrDeg, float pitchErrDeg, bool& outAligned,
+               bool voiceBusy = false) {
         outAligned = false;
         if (!hasTarget || !id) {
-            targetId   = 0;
-            lastSpoken = Cue::None;
-            saidSteady = saidOn = false;
+            targetId    = 0;
+            lastSpoken  = Cue::None;
+            traverseDir = Cue::None;
+            saidSteady  = saidOn = false;
             return Cue::None;
         }
         bool switched = (id != targetId);
         if (switched) {
-            targetId   = id;
-            saidSteady = saidOn = false;
-            lastSpoken = Cue::None;
-            if (lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks) {
+            targetId    = id;
+            traverseDir = Cue::None;
+            saidSteady  = saidOn = false;
+            lastSpoken  = Cue::None;
+            if (!voiceBusy &&
+                (lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks) &&
+                (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
                 lastTargetTick = now;
                 lastCallTick   = now;
                 lastSpoken     = Cue::Target;
@@ -220,16 +231,21 @@ struct Tracker {
         }
 
         float absYaw = std::fabs(yawErrDeg);
-        if (absYaw <= kOnDeg) {
+        float onThresh     = saidOn     ? kOnExitDeg     : kOnDeg;
+        float steadyThresh = saidSteady ? kSteadyExitDeg : kSteadyDeg;
+
+        if (absYaw <= onThresh) {
             outAligned = true;
-            if (!saidOn) {
+            traverseDir = Cue::None;
+            if (voiceBusy) return Cue::None;
+            if (!saidOn && (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
                 saidOn       = true;
                 saidSteady   = true;
                 lastCallTick = now;
                 lastSpoken   = Cue::On;
                 return Cue::On;
             }
-            if (std::fabs(pitchErrDeg) >= kPitchCallDeg &&
+            if (saidOn && std::fabs(pitchErrDeg) >= kPitchCallDeg &&
                 (lastCallTick == 0 || now - lastCallTick >= kRepeatTicks)) {
                 lastCallTick = now;
                 lastSpoken   = (pitchErrDeg > 0.f) ? Cue::Up : Cue::Down;
@@ -238,9 +254,11 @@ struct Tracker {
             return Cue::None;
         }
 
-        if (absYaw <= kSteadyDeg) {
+        if (absYaw <= steadyThresh) {
             saidOn = false;
-            if (!saidSteady && (lastCallTick == 0 || now - lastCallTick >= 100u)) {
+            traverseDir = Cue::None;
+            if (!voiceBusy && !saidSteady &&
+                (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
                 saidSteady   = true;
                 lastCallTick = now;
                 lastSpoken   = Cue::Steady;
@@ -249,10 +267,19 @@ struct Tracker {
             return Cue::None;
         }
 
-        // Far off-axis: issue traverse left/right cue with natural pacing.
+        // Far off-axis: issue traverse left/right cue with rear-seam hysteresis and strict pacing.
         saidSteady = saidOn = false;
         Cue dir = (yawErrDeg > 0.f) ? Cue::TraverseRight : Cue::TraverseLeft;
-        if (lastSpoken != dir || lastCallTick == 0 || now - lastCallTick >= kRepeatTicks) {
+        if (absYaw >= kRearLockDeg &&
+            (traverseDir == Cue::TraverseLeft || traverseDir == Cue::TraverseRight)) {
+            dir = traverseDir; // stay committed across ±180° instead of flipping left/right
+        }
+        traverseDir = dir;
+
+        if (voiceBusy) return Cue::None;
+        // Global gap prevents immediate TARGET->TRAVERSE cutoffs and knife-edge flip spam.
+        uint32_t neededGap = (lastSpoken == dir) ? kRepeatTicks : kMinCallGapTicks;
+        if (lastCallTick == 0 || now - lastCallTick >= neededGap) {
             lastCallTick = now;
             lastSpoken   = dir;
             return dir;

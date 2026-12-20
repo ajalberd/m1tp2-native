@@ -184,4 +184,19 @@ void InstallForestCoverHooks() {
     LogPrintf("[COVER] %d/10 terrain and treeline checks installed, spotting gaps %s, 3D groves block sight, shells pass thin treelines\n", ok,
               g_cfg.treelineSpotting ? "on" : "off");
 }
+
+bool CoverHasLineOfSight(const uint8_t* observer, const uint8_t* target, int32_t targetId, int32_t targetType) {
+    if (!observer || !target) return false;
+    int sx = *reinterpret_cast<const int32_t*>(observer + 0x40);
+    int sy = *reinterpret_cast<const int32_t*>(observer + 0x44) + 0x1D4; // native eye height (0x415DF4)
+    int sz = *reinterpret_cast<const int32_t*>(observer + 0x48);
+    int ex = *reinterpret_cast<const int32_t*>(target + 0x40);
+    int ey = *reinterpret_cast<const int32_t*>(target + 0x44) + (targetType == 9 ? 0 : 0x1D4);
+    int ez = *reinterpret_cast<const int32_t*>(target + 0x48);
+    uint32_t self = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(observer));
+    int hit = cover::query(reinterpret_cast<cover::Query>(cover::checkLos),
+                           /*spotting=*/true, /*passTreelines=*/false,
+                           &ex, &ey, &ez, sx, sy, sz, self, 0x10);
+    return hit == 0 || hit == targetId;
+}
 } // namespace m1

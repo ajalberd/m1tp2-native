@@ -255,6 +255,7 @@ void SpatialAudioPlayOneShot(int32_t soundIdx, int32_t x, int32_t y, int32_t z,
 // Play a drop-in crew intercom WAV from Sound\tc_spotter\<filename> (or tc_spotter\<filename>).
 // Centered stereo, scaled by Master * Voice volume. Returns false silently if the file is absent.
 bool SpatialAudioPlayVoiceFile(const char* filename);
+bool SpatialAudioIsVoicePlaying();
 
 // Live telemetry for F12 Audio Mixer window.
 struct SpatialAudioStats {

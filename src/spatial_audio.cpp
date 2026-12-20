@@ -781,6 +781,12 @@ bool SpatialAudioPlayVoiceFile(const char* filename) {
     return true;
 }
 
+bool SpatialAudioIsVoicePlaying() {
+    std::lock_guard<std::mutex> lock(g_mtx);
+    return g_voiceIdx >= 0 && g_voiceIdx < static_cast<int>(g_voiceClips.size()) &&
+           g_voicePos < g_voiceClips[g_voiceIdx].clip.pcm.size();
+}
+
 SpatialAudioStats SpatialAudioGetStats() {
     SpatialAudioStats s;
     s.active         = g_cfg.spatialAudio3D && g_audioReady;
