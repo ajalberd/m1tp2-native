@@ -63,8 +63,11 @@ enum : int32_t {
     // Shortened copies without "grid reference updated on IVIS" (kept only on CONTACT, the first report).
     kPhSpotrepShort = 73, kPhShellrepShort = 74, kPhCasrep2Short = 75, kPhCasrep3Short = 76,
     kPhContactNoDir = 77,
+    kPhUpOnly       = 78,
 };
 constexpr uint32_t V = 0x8000; // VAR token flag
+// Loader brief confirmation after same round is loaded twice: "<click> Up!" (uses native V2005 = file 10)
+constexpr uint32_t kRowUpOnly[] = { 378, 10, 0 };
 // "<six>, <cs> <n>, CASREP, <cs> <a> <damaged|destroyed>, out"
 constexpr uint32_t kRowCasrep1[]    = { 379, V|148, 176, V|148, V|172, 194, V|196, V|172, V|225, 185, 0 };
 // "<six>, <cs> <n>, SPOTREP, enemy <type>, out"
@@ -614,6 +617,7 @@ const char* IntercomText(uint32_t phrase) {
         case 18: return "Gunner: Computer out!";
         case 19: return "Gunner: Laser damaged!";
         case 25: return "TC: Viewer hit!";
+        case kPhUpOnly: return "Loader: Up!";
         default: return nullptr;
     }
 }
@@ -713,6 +717,7 @@ void InstallCustomRows() {
         { kPhCasrep2Short,  kRowCasrep2Short,  static_cast<int>(sizeof(kRowCasrep2Short) / 4) },
         { kPhCasrep3Short,  kRowCasrep3Short,  static_cast<int>(sizeof(kRowCasrep3Short) / 4) },
         { kPhContactNoDir,  kRowContactNoDir,  static_cast<int>(sizeof(kRowContactNoDir) / 4) },
+        { kPhUpOnly,        kRowUpOnly,        static_cast<int>(sizeof(kRowUpOnly) / 4) },
     };
     int ok = 0;
     for (const Row& r : rows) {
@@ -975,8 +980,23 @@ using Fwd10Fn = void(__cdecl*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                                uint32_t, uint32_t);
 constexpr uint32_t kIntercomClick = 378;
 
+uint32_t g_lastLoadedAmmo = 0xFFFFFFFFu;
+int      g_sameAmmoCount  = 0;
+
 void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint32_t a1, uint32_t a2,
                             uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    // After the same round is loaded twice in a row, shorten loader callout "<ammo> Up!" (phrase 5) -> "Up!" (kPhUpOnly).
+    if (phrase == 5 && static_cast<int32_t>(sender) == PlayerId()) {
+        if (a0 == g_lastLoadedAmmo) {
+            ++g_sameAmmoCount;
+        } else {
+            g_lastLoadedAmmo = a0;
+            g_sameAmmoCount  = 1;
+        }
+        if (g_sameAmmoCount >= 3 && mem<uint32_t>(kPhraseTable + kPhUpOnly * 0x40) == kIntercomClick) {
+            phrase = kPhUpOnly;
+        }
+    }
     uint32_t busyBefore = SpeechBusyMask();
     reinterpret_cast<Fwd10Fn>(addr::PlayPhrase)(sender, phrase, a0, a1, a2, a3, a4, a5, a6, a7);
     int slot = NewSlot(busyBefore);
@@ -1231,6 +1251,8 @@ void RadioOnMissionStart() {
     g_platoonsBuiltAt = -100000;
     g_lastSent = -1000000;
     g_lastContactReport = -1000000;
+    g_lastLoadedAmmo = 0xFFFFFFFFu;
+    g_sameAmmoCount = 0;
     std::memset(g_traces, 0, sizeof(g_traces));
     g_crewTargetCallAt = -1000000;
     g_lastFriendlyFire = -1000000;
