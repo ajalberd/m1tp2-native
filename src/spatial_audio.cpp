@@ -142,6 +142,14 @@ Voice           g_loops[kSoundCount]; // indexed by soundIdx for O(1) Update/Sto
 SpatialListener g_listener;
 StereoDelayBus  g_interiorBus;
 StereoDelayBus  g_exteriorBus;
+// Cached drop-in crew intercom voice lines (Sound\tc_spotter\<name>).
+struct VoiceClip {
+    std::string name;
+    SoundClip   clip;
+};
+std::vector<VoiceClip> g_voiceClips;
+int    g_voiceIdx = -1;
+size_t g_voicePos = 0;
 
 std::atomic<int> g_statLoaded{0};
 std::atomic<int> g_statOneShots{0};
@@ -408,6 +416,19 @@ static void SDLCALL AudioStreamCallback(void* /*userdata*/, SDL_AudioStream* str
                     g_exteriorBus.Process(extBuf[i * 2], extBuf[i * 2 + 1], eL, eR);
                     float sL = mixBuf[i * 2]     + iL + eL;
                     float sR = mixBuf[i * 2 + 1] + iR + eR;
+                    if (g_voiceIdx >= 0 && g_voiceIdx < static_cast<int>(g_voiceClips.size())) {
+                        const auto& pcm = g_voiceClips[g_voiceIdx].clip.pcm;
+                        if (g_voicePos < pcm.size()) {
+                            float vg = std::clamp(g_cfg.audioMasterVol, 0.f, 1.f) *
+                                       std::clamp(g_cfg.audioVoiceVol, 0.f, 1.f);
+                            float vs = pcm[g_voicePos++] * vg;
+                            sL += vs;
+                            sR += vs;
+                        } else {
+                            g_voiceIdx = -1;
+                            g_voicePos = 0;
+                        }
+                    }
                     // Gentle soft-clipping limiter so dense barrages stay punchy with zero harsh digital clipping.
                     mixBuf[i * 2]     = std::tanh(sL);
                     mixBuf[i * 2 + 1] = std::tanh(sR);
@@ -720,6 +741,44 @@ void SpatialAudioOnSettingsChanged() {
 void SpatialAudioPlayOneShot(int32_t soundIdx, int32_t x, int32_t y, int32_t z,
                              int32_t volPct, int32_t pitchPct) {
     TriggerOneShotInternal(soundIdx, x, y, z, volPct, pitchPct);
+}
+
+bool SpatialAudioPlayVoiceFile(const char* filename) {
+    if (!filename || !filename[0] || g_cfg.audioMute) return false;
+    std::lock_guard<std::mutex> lock(g_mtx);
+    if (!EnsureAudioDeviceLocked()) return false;
+    int idx = -1;
+    for (size_t i = 0; i < g_voiceClips.size(); ++i) {
+        if (g_voiceClips[i].name == filename) { idx = static_cast<int>(i); break; }
+    }
+    if (idx < 0) {
+        VoiceClip vc;
+        vc.name = filename;
+        vc.clip.tried = true;
+        // Resolve relative to executable directory (battle CWD may be Game\).
+        char exePath[MAX_PATH]{};
+        DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+        while (len && exePath[len - 1] != '\\' && exePath[len - 1] != '/') --len;
+        std::string root(exePath, len);
+        const std::string cands[] = {
+            root + "Sound\\tc_spotter\\" + filename,
+            root + "tc_spotter\\" + filename,
+            std::string("Sound\\tc_spotter\\") + filename,
+        };
+        for (const auto& c : cands) {
+            if (FileExistsA(c.c_str()) && LoadWavTo48kMono(c.c_str(), vc.clip.pcm)) {
+                vc.clip.loaded = true;
+                LogPrintf("[SPOTTER] Loaded custom voice line: %s\n", c.c_str());
+                break;
+            }
+        }
+        idx = static_cast<int>(g_voiceClips.size());
+        g_voiceClips.push_back(std::move(vc));
+    }
+    if (!g_voiceClips[idx].clip.loaded || g_voiceClips[idx].clip.pcm.empty()) return false;
+    g_voiceIdx = idx;
+    g_voicePos = 0;
+    return true;
 }
 
 SpatialAudioStats SpatialAudioGetStats() {

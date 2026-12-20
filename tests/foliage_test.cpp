@@ -6,6 +6,7 @@
 #include "realistic_sight.h"
 #include "hit_feedback.h"
 #include "spatial_audio.h"
+#include "tc_spotter.h"
 #undef NDEBUG
 #include <cassert>
 #include <cstdarg>
@@ -858,6 +859,25 @@ static void checkDamage() {
         assert(!proximityCpa({0, 0, 0}, {0, 0, 990}, {0, 0, 1020}, {0, 30, 1005}, 30.f, 22.f, cpa));
         // Too close to muzzle (< 30m arming distance) -> does NOT detonate.
         assert(!proximityCpa({0, 0, 0}, {0, 0, 10}, {0, 0, 25}, {0, 5, 20}, 30.f, 22.f, cpa));
+    }
+    {
+        tc_spotter::Tracker tr{};
+        bool aligned = false;
+        assert(std::fabs(tc_spotter::wrapDeg180(190.f) + 170.f) < 0.01f);
+        assert(std::fabs(tc_spotter::wrapDeg180(-190.f) - 170.f) < 0.01f);
+        assert(tr.update(100, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::Target && !aligned);
+        assert(tr.update(120, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
+        assert(tr.update(200, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(tr.update(450, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
+        assert(tr.update(460, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
+        assert(tr.update(570, true, 42, -8.f, 0.f, aligned) == tc_spotter::Cue::Steady && !aligned);
+        assert(tr.update(580, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::On && aligned);
+        assert(tr.update(910, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
+        assert(tr.update(1250, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
+        assert(tr.onRoundFired(1300) == tc_spotter::Cue::None); // inside 1.2 s gap
+        assert(tr.onRoundFired(1400) == tc_spotter::Cue::Over);
+        assert(tr.update(1500, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
+        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady);
     }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));

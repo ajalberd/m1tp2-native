@@ -1,4 +1,6 @@
 #include "realistic_sight.h"
+#include "spatial_audio.h"
+#include "tc_spotter.h"
 #include "common.h"
 #include "patch.h"
 #include "glide_gl.h"
@@ -165,7 +167,8 @@ void RealisticSightInstallHooks() {
 // GPS data line along the bottom of the field, red LED style: ammo, 4-digit range, ready.
 // GAS (view 4, F5) is a pure mechanical optical backup telescope and has no electronic LED line.
 void RealisticSightDrawOverlay(int winW, int winH) {
-    if (!RealisticSightActive() || mem<int32_t>(addr::g_CurrentView) != 3 || RealisticSightBlankState() == 1) return;
+    int32_t curView = mem<int32_t>(addr::g_CurrentView);
+    if (!RealisticSightActive() || (curView != 3 && curView != 4) || RealisticSightBlankState() == 1) return;
     const uint8_t* player = PlayerObject();
     const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
     if (!ValidPtr(td)) return;
@@ -177,6 +180,92 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     float scale = vh / 480.f;
     float cx = vx + g_geom.cx * vw / 640.f, cy = static_cast<float>(winH - (vy + vh)) + g_geom.cy * scale;
     float R = kSightRadius * scale;
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* font = ImGui::GetFont();
+
+    // GHPC-style TC spotter cue (GPS & GAS): guides the gunner onto the priority ALREADY-SPOTTED enemy
+    // (obj+0x148 within M1TP2's 20 s sighting window). Placeholder voice hooks load Sound\tc_spotter\*.wav.
+    static tc_spotter::Tracker s_spotter{};
+    static uint32_t s_lastMissionTick = 0;
+    uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+    if (nowTick < s_lastMissionTick) s_spotter.reset();
+    s_lastMissionTick = nowTick;
+    if (!mem<int32_t>(addr::g_GamePaused)) {
+        uint32_t mySide = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
+        float px = *reinterpret_cast<const int32_t*>(player + 0x40) / 256.f;
+        float py = *reinterpret_cast<const int32_t*>(player + 0x44) / 256.f;
+        float pz = *reinterpret_cast<const int32_t*>(player + 0x48) / 256.f;
+        float gunYawDeg = *reinterpret_cast<const uint32_t*>(player + 0x78) * (360.f / 4294967296.f);
+        float gunPitchDeg = *reinterpret_cast<const int32_t*>(player + 0x7C) * (360.f / 4294967296.f);
+
+        int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+        uint32_t bestId = 0;
+        float bestScore = 1e9f, bestYawErr = 0.f, bestPitchErr = 0.f, bestDist = 0.f;
+        for (int i = 0; i < objCount; ++i) {
+            uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
+            const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
+            if (!ValidPtr(obj)) continue;
+            int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
+            if (otype != 1 && otype != 9 && otype != 14) continue;
+            const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
+            if (!ValidPtr(otd) || !otd[0x30]) continue;
+            if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide) continue;
+            int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
+            if (nowTick <= 2000u || spottedTick <= 0 || static_cast<int32_t>(nowTick) - spottedTick > 2000) continue;
+
+            float tx = *reinterpret_cast<const int32_t*>(obj + 0x40) / 256.f;
+            float ty = *reinterpret_cast<const int32_t*>(obj + 0x44) / 256.f;
+            float tz = *reinterpret_cast<const int32_t*>(obj + 0x48) / 256.f;
+            float dx = tx - px, dy = ty - py, dz = tz - pz;
+            float horiz = std::sqrt(dx * dx + dz * dz);
+            float dist = std::sqrt(horiz * horiz + dy * dy);
+            if (dist < 25.f || dist > 4500.f) continue;
+            float score = (otype == 9 || otype == 14) ? dist * 0.85f : dist;
+            if (score < bestScore) {
+                bestScore = score;
+                bestId = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+                bestDist = dist;
+                float tYawDeg = std::atan2(dx, dz) * (180.f / 3.14159265f);
+                float tPitchDeg = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
+                bestYawErr = tc_spotter::wrapDeg180(tYawDeg - gunYawDeg);
+                bestPitchErr = tc_spotter::wrapDeg180(tPitchDeg - gunPitchDeg);
+            }
+        }
+        bool aligned = false;
+        auto cue = s_spotter.update(nowTick, bestId != 0, bestId, bestYawErr, bestPitchErr, aligned);
+        if (cue != tc_spotter::Cue::None) {
+            LogPrintf("[SPOTTER] %s id=%u dist=%dm yawErr=%.1f pitchErr=%.1f\n",
+                      tc_spotter::cueLabel(cue), bestId, int(std::lround(bestDist)), bestYawErr, bestPitchErr);
+            if (const char* wav = tc_spotter::cueFile(cue)) SpatialAudioPlayVoiceFile(wav);
+        }
+        if (bestId != 0) {
+            char cueBuf[64];
+            ImU32 col;
+            if (aligned) {
+                std::snprintf(cueBuf, sizeof cueBuf, "TC: ON!   ~%dm", int(std::lround(bestDist)));
+                col = ImGui::GetColorU32(ImVec4(0.38f, 1.0f, 0.48f, 0.92f));
+            } else if (std::fabs(bestYawErr) <= tc_spotter::Tracker::kSteadyDeg) {
+                std::snprintf(cueBuf, sizeof cueBuf, "TC: STEADY   ~%dm", int(std::lround(bestDist)));
+                col = ImGui::GetColorU32(ImVec4(1.0f, 0.90f, 0.36f, 0.92f));
+            } else if (bestYawErr < 0.f) {
+                std::snprintf(cueBuf, sizeof cueBuf, "<  TC: TRAVERSE LEFT   ~%dm", int(std::lround(bestDist)));
+                col = ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.24f, 0.90f));
+            } else {
+                std::snprintf(cueBuf, sizeof cueBuf, "TC: TRAVERSE RIGHT   ~%dm  >", int(std::lround(bestDist)));
+                col = ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.24f, 0.90f));
+            }
+            float cs = std::max(11.f, R * .058f);
+            ImVec2 ts = font->CalcTextSizeA(cs, FLT_MAX, 0.f, cueBuf);
+            float cyTop = cy - R * .76f;
+            dl->AddRectFilled(ImVec2(cx - ts.x * .5f - 7, cyTop - ts.y * .5f - 3),
+                              ImVec2(cx + ts.x * .5f + 7, cyTop + ts.y * .5f + 3),
+                              IM_COL32(8, 12, 8, 168), 3.f);
+            dl->AddText(font, cs, ImVec2(cx - ts.x * .5f, cyTop - ts.y * .5f), col, cueBuf);
+        }
+    }
+
+    if (curView != 3) { (void)winW; return; } // GAS (view 4) has no electronic lower LED line
 
     int32_t sel = *reinterpret_cast<const int32_t*>(td + 0x80);
     bool coax = *reinterpret_cast<const int32_t*>(td + 0xFC) == 1;
@@ -215,8 +304,6 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     char range[8] = "----";
     if (rangeFp > 0) std::snprintf(range, sizeof range, "%04d", std::clamp((rangeFp / 256 + 2) / 5 * 5, 0, 9995));
 
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    ImFont* font = ImGui::GetFont();
     float size = std::max(12.f, R * .085f);
     float baseY = cy + R * .76f;
     const ImU32 lit  = ImGui::GetColorU32(ImVec4(1.f, .16f, .08f, .95f));
