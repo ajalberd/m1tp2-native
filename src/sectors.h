@@ -33,7 +33,7 @@ inline const char* sectorKindName(uint8_t k) {
     switch (static_cast<SectorKind>(k)) {
         case SectorKind::Town:     return "Town";
         case SectorKind::City:     return "City";
-        case SectorKind::Crossing: return "Crossing";
+        case SectorKind::Crossing: return "Junction";
         case SectorKind::Depot:    return "Depot";
         case SectorKind::Airfield: return "Airfield";
         case SectorKind::Ridge:    return "Ridge";
@@ -115,28 +115,28 @@ inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
     if (theaterId == 1) {
         // Front 0 (RED — Northern corridor: real airbases, major cities & 5-11 highway hubs)
         out[0]  = makeSector("West Airbase",   0, 0, SectorKind::Airfield, 359,  855,  2); // stock T4 + T1 river city
-        out[1]  = makeSector("Torun Crossing", 0, 1, SectorKind::Crossing, 423,  375,  1); // real T2 + 5 roads
+        out[1]  = makeSector("Torun Junction", 0, 1, SectorKind::Crossing, 423,  375,  1); // real T2 + 5 highways
         out[2]  = makeSector("Bydgoszcz Hub",  0, 2, SectorKind::City,     746,  393,  2); // real T1 + T4 strip + 7 roads
         out[3]  = makeSector("Olsztyn Depot",  0, 3, SectorKind::Depot,    1046, 329,  2); // real T1 + 11 highways
         out[4]  = makeSector("East Airbase",   0, 4, SectorKind::Airfield, 1315, 287,  2); // stock T4 + T1 + 5 roads
-        // Front 1 (GRN — North-Central corridor: river city -> central highways -> eastern twin city)
-        out[5]  = makeSector("Poznan Staging", 1, 0, SectorKind::Depot,    431,  1038, 2); // real T1 river city (6.7% water, 6 roads)
-        out[6]  = makeSector("Konin Ridge",    1, 1, SectorKind::Ridge,    790,  751,  1); // real T2 + 5 roads
-        out[7]  = makeSector("Plock Bridge",   1, 2, SectorKind::Crossing, 918,  978,  2); // real T2 + 6 roads
-        out[8]  = makeSector("Ostroleka",      1, 3, SectorKind::Town,     1151, 753,  1); // real T1 + 6 roads
+        // Front 1 (GRN — North-Central corridor: river city -> central junctions -> eastern twin city)
+        out[5]  = makeSector("Poznan Staging", 1, 0, SectorKind::Depot,    431,  1038, 2); // real T1 river city (6.7% river, 6 roads)
+        out[6]  = makeSector("Konin Town",     1, 1, SectorKind::Ridge,    790,  751,  1); // real T2 + 5 roads
+        out[7]  = makeSector("Plock Junction", 1, 2, SectorKind::Crossing, 918,  978,  2); // real T2 + 6 highways
+        out[8]  = makeSector("Ostroleka",      1, 3, SectorKind::Town,     1151, 753,  1); // real T1 + 5 roads
         out[9]  = makeSector("Bialystok HQ",   1, 4, SectorKind::City,     1627, 844,  2); // real twin T1 + lakes + 3 roads
-        // Front 2 (YEL — South-Central corridor: staging city -> ridge FOB -> 10-road hub -> 4-cluster citadel)
+        // Front 2 (YEL — South-Central corridor: staging city -> ridge FOB -> 10-road twin city -> 4-district citadel)
         out[10] = makeSector("Wroclaw Depot",  2, 0, SectorKind::Depot,    435,  1369, 2); // real T1 + river + 4 roads
-        out[11] = makeSector("Lodz West",      2, 1, SectorKind::Town,     760,  1280, 1); // real T7 FOB on h=870 ridge
-        out[12] = makeSector("Radom Road",     2, 2, SectorKind::City,     907,  1248, 2); // real twin T1 + T8 works + 10 roads
-        out[13] = makeSector("Siedlce Yard",   2, 3, SectorKind::Depot,    1140, 1162, 2); // real twin T1 + 4 roads (off lake!)
-        out[14] = makeSector("Brest Crossing", 2, 4, SectorKind::Crossing, 1590, 1353, 2); // real 4x T1 mega-city + SAM + 5 roads
+        out[11] = makeSector("Lodz Ridge",     2, 1, SectorKind::Town,     760,  1280, 1); // real T7 FOB on 870m ridge
+        out[12] = makeSector("Radom City",     2, 2, SectorKind::City,     907,  1248, 2); // real twin T1 + T8 works + 10 roads
+        out[13] = makeSector("Siedlce Yard",   2, 3, SectorKind::Depot,    1140, 1162, 2); // real twin T1 + lake + 4 roads
+        out[14] = makeSector("Brest Citadel",  2, 4, SectorKind::Crossing, 1590, 1353, 2); // real 4x T1 mega-city + SAM + 5 roads
         // Front 3 (BLU — Southern highland corridor: highland cities & ridges)
-        out[15] = makeSector("Opole Valley",   3, 0, SectorKind::City,     600,  1601, 2); // real T1 highland city (h=773, 5 roads)
-        out[16] = makeSector("Kielce Heights", 3, 1, SectorKind::Ridge,    870,  1608, 1); // real T3 + h=769 ridge + 4 roads
-        out[17] = makeSector("Vistula South",  3, 2, SectorKind::Crossing, 1106, 1650, 2); // real T2 + h=859 dominant ridge
-        out[18] = makeSector("Lublin Depot",   3, 3, SectorKind::Depot,    1338, 1548, 2); // real twin T1 + 7 roads
-        out[19] = makeSector("Chelm Sector",   3, 4, SectorKind::City,     1413, 1689, 2); // real T7 FOB + 4x T1 city + 5 roads
+        out[15] = makeSector("Opole City",     3, 0, SectorKind::City,     600,  1601, 2); // real T1 highland city (773m, 5 roads)
+        out[16] = makeSector("Kielce Heights", 3, 1, SectorKind::Ridge,    870,  1608, 1); // real T3 + 769m ridge + 4 roads
+        out[17] = makeSector("Tarnow Pass",    3, 2, SectorKind::Crossing, 1106, 1650, 2); // real T2 + 859m highland pass
+        out[18] = makeSector("Lublin Depot",   3, 3, SectorKind::Depot,    1338, 1548, 2); // real twin T1 + 6 roads
+        out[19] = makeSector("Chelm Sector",   3, 4, SectorKind::City,     1413, 1689, 2); // real T7 FOB + SAM + 4x T1 city + 5 roads
         return;
     }
 
