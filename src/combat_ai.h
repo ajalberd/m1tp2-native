@@ -299,5 +299,137 @@ inline NightAimJitter OpforNightAimJitter(float lowVisFactor, bool shooterIsOpfo
     return j;
 }
 
+// ============================================================================
+// Historical FCS, Stabilization & Lead-Computer Aim Dispersion (Daytime + All)
+// ============================================================================
+// Stock 1998 M1TP2 AI gives every vehicle near-perfect laser lead and stabilization
+// even while moving, crossing, or jinking. This models real FCS/stabilizer tiers
+// across all 94 verified UnitTypeTable IDs (0x479A08).
+enum class FcsTier : uint8_t {
+    ModernFcs = 0, // M1A2, Challenger II, Leopard 2A5 (2-plane + full digital lead/cant/wind)
+    Good2Plane,    // T-90E, T-80U, M2A3/M3A3, LAV-25, Warrior, Marder, 2S6
+    Older2Plane,   // T-72B1, T-72M1, BMP-3, BMP-2, BTR-90 (older FCS / weaker move stab)
+    RadarSpaag,    // ZSU-23/4 Shilka (RPK-2 analog lead, bouncy vs ground on the move)
+    Indirect,      // SPG / mortar carriers firing direct-fire backup
+    UnstabManual,  // BRDM-2, BTR-80, MT-LB, BMP-1, ZPU-23, HMMWV, M113, AAV-7 (no stab/lead!)
+};
+
+inline FcsTier ClassifyVehicleFcs(int32_t unitType) {
+    switch (unitType) {
+        case 0: case 51: case 53:
+            return FcsTier::ModernFcs;
+        case 1: case 2: case 9: case 27: case 28: case 40: case 52: case 54:
+        case 80: case 81: case 89: case 91: // note: BMP-3/2 dismount variants below override where listed
+            return (unitType == 80 || unitType == 81) ? FcsTier::Older2Plane : FcsTier::Good2Plane;
+        case 29: case 30: case 31: case 32: case 34: case 83: case 86:
+            return FcsTier::Older2Plane;
+        case 41:
+            return FcsTier::RadarSpaag;
+        case 12: case 18: case 19: case 44: case 45:
+            return FcsTier::Indirect;
+        default:
+            // BRDM-2 (39), BTR-80 (35,84), MT-LB (36,37,85), BMP-1 (33,82,87),
+            // ZPU-23 (26), HMMWV (5,6,90), M113 (15,93), AAV-7 (14,92), etc.
+            return FcsTier::UnstabManual;
+    }
+}
+
+struct FcsAimContext {
+    int32_t unitType     = -1;
+    int32_t objType      = 1;     // 1=ground vehicle, 9=helo, 14=aircraft
+    int32_t guidance     = 0;     // 0=ballistic, 1=wire ATGM, 2=SAM, 3=laser/gun ATGM, 4=radar, 5=F&F
+    float   distM        = 0.f;
+    float   shooterMps   = 0.f;   // shooter ground speed (m/s)
+    float   tgtCrossMps  = 0.f;   // target lateral velocity perpendicular to LOS (m/s)
+    float   tgtAccelMps2 = 0.f;   // target velocity change rate (jinking/braking/turning)
+};
+
+// Pure daytime FCS / stabilization / lead dispersion (triangular half-spread).
+inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
+    NightAimJitter j{};
+    if (ctx.objType != 1 || ctx.distM < 25.f) return j;
+    // Leave SAMs, radar missiles, and F&F missiles untouched.
+    if (ctx.guidance == 2 || ctx.guidance == 4 || ctx.guidance == 5) return j;
+
+    FcsTier tier = ClassifyVehicleFcs(ctx.unitType);
+    // Wire/SALOS ATGMs guide in flight; only penalize unstabilized/older platforms firing on the move.
+    if (ctx.guidance == 1 || ctx.guidance == 3) {
+        if (ctx.shooterMps > 1.5f && (tier == FcsTier::UnstabManual || tier == FcsTier::Older2Plane)) {
+            float m = std::clamp(ctx.shooterMps / 8.0f, 0.25f, 1.8f);
+            float base = (tier == FcsTier::UnstabManual) ? 0.30f : 0.16f;
+            j.yawHalfDeg   = base * m;
+            j.pitchHalfDeg = base * 0.65f * m;
+        }
+        return j;
+    }
+
+    float statYaw = 0.f, statPitch = 0.f, statRng = 0.f;
+    float moveYaw = 0.f, movePitch = 0.f, moveRng = 0.f;
+    float crossYaw = 0.f, crossPitch = 0.f, crossRng = 0.f;
+    float jinkYaw = 0.f, jinkPitch = 0.f;
+
+    switch (tier) {
+        case FcsTier::ModernFcs:
+            statYaw = 0.025f; statPitch = 0.015f; statRng = 0.010f;
+            moveYaw = 0.055f; movePitch = 0.035f; moveRng = 0.012f;
+            crossYaw = 0.035f; crossPitch = 0.015f; crossRng = 0.010f;
+            jinkYaw = 0.080f; jinkPitch = 0.030f;
+            break;
+        case FcsTier::Good2Plane:
+            statYaw = 0.050f; statPitch = 0.030f; statRng = 0.022f;
+            moveYaw = 0.130f; movePitch = 0.085f; moveRng = 0.030f;
+            crossYaw = 0.085f; crossPitch = 0.035f; crossRng = 0.022f;
+            jinkYaw = 0.130f; jinkPitch = 0.045f;
+            break;
+        case FcsTier::Older2Plane:
+            // T-72B1/T-72M1, BMP-2/3: noticeably weaker stabilization on the move & older lead FCS.
+            statYaw = 0.085f; statPitch = 0.050f; statRng = 0.038f;
+            moveYaw = 0.280f; movePitch = 0.175f; moveRng = 0.055f;
+            crossYaw = 0.165f; crossPitch = 0.065f; crossRng = 0.038f;
+            jinkYaw = 0.220f; jinkPitch = 0.075f;
+            break;
+        case FcsTier::RadarSpaag:
+            statYaw = 0.110f; statPitch = 0.075f; statRng = 0.040f;
+            moveYaw = 0.240f; movePitch = 0.160f; moveRng = 0.050f;
+            crossYaw = 0.110f; crossPitch = 0.055f; crossRng = 0.030f;
+            jinkYaw = 0.180f; jinkPitch = 0.070f;
+            break;
+        case FcsTier::Indirect:
+            statYaw = 0.180f; statPitch = 0.120f; statRng = 0.060f;
+            moveYaw = 0.500f; movePitch = 0.300f; moveRng = 0.080f;
+            crossYaw = 0.240f; crossPitch = 0.090f; crossRng = 0.055f;
+            jinkYaw = 0.280f; jinkPitch = 0.100f;
+            break;
+        case FcsTier::UnstabManual:
+        default:
+            // BRDM-2, BTR-80, BMP-1, ZPU-23, HMMWV, M113: NO stabilizer, NO lead computer!
+            statYaw = 0.160f; statPitch = 0.100f; statRng = 0.065f;
+            moveYaw = 0.680f; movePitch = 0.420f; moveRng = 0.100f;
+            crossYaw = 0.360f; crossPitch = 0.140f; crossRng = 0.070f;
+            jinkYaw = 0.340f; jinkPitch = 0.120f;
+            break;
+    }
+
+    // Distance factor scales range-estimation / manual lead errors without erasing close-range stabilizer bounce.
+    float distScale = std::clamp(ctx.distM / 1200.0f, 0.35f, 1.85f);
+    // Shooter moving factor (smooth ramp above 1 m/s; normalized at ~8 m/s = ~29 km/h).
+    float moveF = (ctx.shooterMps > 1.0f) ? std::clamp((ctx.shooterMps - 0.5f) / 7.5f, 0.15f, 1.9f) : 0.0f;
+    // Target lateral crossing factor (normalized at ~8 m/s).
+    float crossF = (ctx.tgtCrossMps > 1.0f) ? std::clamp((ctx.tgtCrossMps - 0.5f) / 7.5f, 0.15f, 1.9f) : 0.0f;
+    // Target maneuvering/acceleration factor (turning, braking, accelerating; normalized at ~2.5 m/s^2).
+    float jinkF = (ctx.tgtAccelMps2 > 0.6f) ? std::clamp((ctx.tgtAccelMps2 - 0.4f) / 2.2f, 0.10f, 1.6f) : 0.0f;
+
+    j.yawHalfDeg   = statYaw * distScale + moveYaw * moveF + crossYaw * crossF * (0.55f + 0.45f * distScale)
+                   + jinkYaw * jinkF * (0.55f + 0.45f * distScale);
+    j.pitchHalfDeg = statPitch * distScale + movePitch * moveF + crossPitch * crossF * (0.55f + 0.45f * distScale)
+                   + jinkPitch * jinkF * (0.55f + 0.45f * distScale);
+    j.rangeFracErr = statRng * distScale + moveRng * moveF + crossRng * crossF * distScale;
+
+    j.yawHalfDeg   = std::min(j.yawHalfDeg, 2.5f);
+    j.pitchHalfDeg = std::min(j.pitchHalfDeg, 1.5f);
+    j.rangeFracErr = std::min(j.rangeFracErr, 0.30f);
+    return j;
+}
+
 } // namespace combat_ai
 } // namespace m1

@@ -2343,6 +2343,41 @@ static void checkCombatAI() {
         assert(jMid.yawHalfDeg > 0.20f && jLong.yawHalfDeg > jMid.yawHalfDeg * 3.5f);
         assert(jTwil.yawHalfDeg > 0.15f && jTwil.yawHalfDeg < jLong.yawHalfDeg);
         assert(jLong.rangeFracErr > 0.20f);
+
+        // Historical daytime FCS / stabilization / lead-computer dispersion checks.
+        assert(ClassifyVehicleFcs(0)  == FcsTier::ModernFcs);    // M1A2
+        assert(ClassifyVehicleFcs(28) == FcsTier::Good2Plane);   // T-80U
+        assert(ClassifyVehicleFcs(40) == FcsTier::Good2Plane);   // 2S6 Tunguska
+        assert(ClassifyVehicleFcs(29) == FcsTier::Older2Plane);  // T-72B1
+        assert(ClassifyVehicleFcs(41) == FcsTier::RadarSpaag);   // ZSU-23/4
+        assert(ClassifyVehicleFcs(39) == FcsTier::UnstabManual); // BRDM-2
+        assert(ClassifyVehicleFcs(33) == FcsTier::UnstabManual); // BMP-1
+        assert(ClassifyVehicleFcs(26) == FcsTier::UnstabManual); // ZPU-23
+
+        auto m1Stat   = VehicleFcsAimJitter({0,  1, 0, 1200.f, 0.f, 0.f, 0.f});
+        auto t80Stat  = VehicleFcsAimJitter({28, 1, 0, 1200.f, 0.f, 0.f, 0.f});
+        auto t72Stat  = VehicleFcsAimJitter({29, 1, 0, 1200.f, 0.f, 0.f, 0.f});
+        auto brdmStat = VehicleFcsAimJitter({39, 1, 0, 1200.f, 0.f, 0.f, 0.f});
+        assert(m1Stat.yawHalfDeg < t80Stat.yawHalfDeg);
+        assert(t80Stat.yawHalfDeg < t72Stat.yawHalfDeg);
+        assert(t72Stat.yawHalfDeg < brdmStat.yawHalfDeg);
+
+        auto m1Move   = VehicleFcsAimJitter({0,  1, 0, 1200.f, 8.f, 0.f, 0.f});
+        auto t72Move  = VehicleFcsAimJitter({29, 1, 0, 1200.f, 8.f, 0.f, 0.f});
+        auto brdmMove = VehicleFcsAimJitter({39, 1, 0, 1200.f, 8.f, 0.f, 0.f});
+        assert(t72Move.yawHalfDeg > t72Stat.yawHalfDeg * 3.0f);
+        assert(brdmMove.yawHalfDeg > t72Move.yawHalfDeg * 1.8f);
+        assert(m1Move.yawHalfDeg < t72Move.yawHalfDeg * 0.3f);
+
+        auto t72Cross = VehicleFcsAimJitter({29, 1, 0, 1200.f, 0.f, 8.f, 0.f});
+        auto t72Jink  = VehicleFcsAimJitter({29, 1, 0, 1200.f, 0.f, 8.f, 2.6f});
+        assert(t72Cross.yawHalfDeg > t72Stat.yawHalfDeg * 2.5f);
+        assert(t72Jink.yawHalfDeg > t72Cross.yawHalfDeg * 1.5f);
+
+        auto sam      = VehicleFcsAimJitter({49, 1, 2, 1800.f, 8.f, 10.f, 3.f});
+        auto atgmStat = VehicleFcsAimJitter({38, 1, 1, 1500.f, 0.f, 0.f, 0.f});
+        auto atgmMove = VehicleFcsAimJitter({38, 1, 1, 1500.f, 8.f, 0.f, 0.f});
+        assert(sam.yawHalfDeg == 0.f && atgmStat.yawHalfDeg == 0.f && atgmMove.yawHalfDeg > 0.25f);
     }
 
     LogPrintf("Combat AI weapon selection & OPFOR night optics/gunnery (30/70=%d/200 overwatch, AH-1W approach) OK\n",

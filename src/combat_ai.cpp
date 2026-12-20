@@ -400,13 +400,11 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     using GetTgtFn = void*(__cdecl*)(void*);
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
-    float lowVis = CombatAIActive() ? CurrentOpforLowVis() : 0.0f;
     if (!ValidPtr(shooterObj)) return fireFn(shooterObj);
+    bool aiActive = CombatAIActive();
+    float lowVis = aiActive ? CurrentOpforLowVis() : 0.0f;
     float heat=damage::fireIntensity(shooterObj);
     auto team=crew::skills(*static_cast<unsigned*>(shooterObj));
-    if (lowVis <= 0.01f && !heat && !team) {
-        return fireFn(shooterObj);
-    }
 
     uint8_t* shooter = static_cast<uint8_t*>(shooterObj);
     uint8_t* sData   = *reinterpret_cast<uint8_t**>(shooter + 0x288);
@@ -415,9 +413,11 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
 
     uint32_t shooterId = *reinterpret_cast<const uint32_t*>(shooter + 0x00);
+    bool isPlayer = (shooterId == mem<unsigned>(addr::g_PlayerVehicleId));
     uint32_t side = *reinterpret_cast<const uint32_t*>(sData + 0x30) & 0xC000u;
-    if (side!=0x4000u || shooterId==mem<unsigned>(addr::g_PlayerVehicleId)) lowVis=0;
-    if (!heat && !lowVis && !team) return fireFn(shooterObj);
+    if (side != 0x4000u || isPlayer) lowVis = 0.0f;
+    bool applyFcs = aiActive && !isPlayer;
+    if (!applyFcs && !heat && !lowVis && !team) return fireFn(shooterObj);
 
     void* tgtPtr = reinterpret_cast<GetTgtFn>(kGetTargetObj)(shooterObj);
     if (!ValidPtr(tgtPtr)) {
@@ -431,13 +431,70 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     float distM = static_cast<float>(reinterpret_cast<Dist3DFn>(kDist3D)(dx, dy, dz)) / 256.0f;
 
     int32_t wid = *reinterpret_cast<const int32_t*>(sData + 0x80);
+    int32_t guidance = 0;
     bool isMissile = false;
     if (wid >= 0 && wid < kWeaponCount) {
         uint32_t wRow = kWeaponTableAddr + static_cast<uint32_t>(wid) * kWeaponStride;
-        isMissile = (mem<int32_t>(wRow + 40u) != 0);
+        guidance = mem<int32_t>(wRow + 40u);
+        isMissile = (guidance != 0);
     }
 
     combat_ai::NightAimJitter j = combat_ai::OpforNightAimJitter(lowVis, true, isMissile, distM);
+    if (applyFcs) {
+        float svx = *reinterpret_cast<const int32_t*>(shooter + 0x58) / 256.0f;
+        float svz = *reinterpret_cast<const int32_t*>(shooter + 0x60) / 256.0f;
+        float tvx = *reinterpret_cast<const int32_t*>(tgt + 0x58) / 256.0f;
+        float tvz = *reinterpret_cast<const int32_t*>(tgt + 0x60) / 256.0f;
+        float fdx = dx / 256.0f, fdz = dz / 256.0f;
+        float horiz = std::sqrt(fdx * fdx + fdz * fdz);
+        float shooterMps = std::sqrt(svx * svx + svz * svz);
+        float tgtCrossMps = (horiz > 1.0f) ? std::fabs((tvx * fdz - tvz * fdx) / horiz) : 0.0f;
+
+        // Track target velocity change rate (turning/braking/jinking) via fixed 16-slot cache.
+        struct VelEntry { uint32_t id = 0; uint32_t tick = 0; float vx = 0.f; float vz = 0.f; float accel = 0.f; };
+        static VelEntry s_vel[16]{};
+        static uint32_t s_velNext = 0;
+        static uint32_t s_lastTick = 0;
+        uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+        if (nowTick < s_lastTick) { for (auto& e : s_vel) e = {}; }
+        s_lastTick = nowTick;
+
+        uint32_t tgtId = *reinterpret_cast<const uint32_t*>(tgt + 0x00);
+        float tgtAccel = 0.0f;
+        int slot = -1;
+        for (int i = 0; i < 16; ++i) {
+            if (s_vel[i].id == tgtId) { slot = i; break; }
+        }
+        if (slot >= 0) {
+            float dt = static_cast<int32_t>(nowTick - s_vel[slot].tick) / 100.0f;
+            if (dt >= 0.12f && dt <= 2.5f) {
+                float dvx = tvx - s_vel[slot].vx, dvz = tvz - s_vel[slot].vz;
+                s_vel[slot].accel = std::sqrt(dvx * dvx + dvz * dvz) / dt;
+                s_vel[slot].vx = tvx; s_vel[slot].vz = tvz; s_vel[slot].tick = nowTick;
+            } else if (dt > 2.5f) {
+                s_vel[slot].accel = 0.0f;
+                s_vel[slot].vx = tvx; s_vel[slot].vz = tvz; s_vel[slot].tick = nowTick;
+            }
+            tgtAccel = s_vel[slot].accel;
+        } else {
+            s_vel[s_velNext & 15u] = {tgtId, nowTick, tvx, tvz, 0.0f};
+            ++s_velNext;
+        }
+
+        combat_ai::FcsAimContext fctx{};
+        fctx.unitType     = *reinterpret_cast<const int32_t*>(shooter + 0x74);
+        fctx.objType      = *reinterpret_cast<const int32_t*>(shooter + 0x38);
+        fctx.guidance     = guidance;
+        fctx.distM        = distM;
+        fctx.shooterMps   = shooterMps;
+        fctx.tgtCrossMps  = tgtCrossMps;
+        fctx.tgtAccelMps2 = tgtAccel;
+
+        combat_ai::NightAimJitter fj = combat_ai::VehicleFcsAimJitter(fctx);
+        j.yawHalfDeg   += fj.yawHalfDeg;
+        j.pitchHalfDeg += fj.pitchHalfDeg;
+        j.rangeFracErr += fj.rangeFracErr;
+    }
     if (team && wid>=22 && wid<=25) {
         float error=team->aim();
         j.yawHalfDeg+=.075f*error;
@@ -447,6 +504,9 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
     j.yawHalfDeg+=.24f*heat;
     j.pitchHalfDeg+=.15f*heat;
+    j.yawHalfDeg   = std::min(j.yawHalfDeg, 3.0f);
+    j.pitchHalfDeg = std::min(j.pitchHalfDeg, 1.8f);
+    j.rangeFracErr = std::min(j.rangeFracErr, 0.35f);
     if (j.yawHalfDeg <= 0.0f && j.pitchHalfDeg <= 0.0f && j.rangeFracErr <= 0.0f) {
         return fireFn(shooterObj);
     }
