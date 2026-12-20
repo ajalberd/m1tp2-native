@@ -10,6 +10,34 @@ void shutdown();
 void reset();
 int selectedMission(const dynamic::DynamicCampaignSlot& slot);
 
+// Human-readable posture matching DynamicMission::opKind.
+inline const char* missionPostureLabel(uint8_t opKind) {
+    switch (opKind) {
+        case 2:  return "DEFENSE";
+        case 1:  return "RAID";
+        case 3:  return "SEIZE";
+        default: return "ASSAULT";
+    }
+}
+
+// Match a Dynamic mission to a compatible Director tactical template instead of
+// blindly indexing by slot number (which paired Hold missions with Convoy Ambush).
+inline int matchDirectorOffer(const DirectorBoardState& board, const dynamic::DynamicMission& m) {
+    if (board.offerCount <= 0) return -1;
+    auto findKind = [&](std::initializer_list<int> kinds) -> int {
+        for (int k : kinds)
+            for (int i = 0; i < board.offerCount; ++i)
+                if (board.offers[i].opKind == k) return i;
+        return -1;
+    };
+    int idx = -1;
+    if (m.opKind == 2)      idx = findKind({6, 9, 2});       // Hold -> Defense / Delay
+    else if (m.opKind == 1) idx = findKind({1, 2, 7, 8});    // Raid -> SEAD / Deep Strike / Fuel
+    else if (m.opKind == 3) idx = findKind({3, 4, 5, 2});    // Seize -> Airfield / Strongpoint / Coalition
+    else                    idx = findKind({4, 3, 5, 8, 1}); // Push -> Assault / Strongpoint / Recon
+    return idx >= 0 ? idx : (board.selectedIdx >= 0 && board.selectedIdx < board.offerCount ? board.selectedIdx : 0);
+}
+
 struct Input {
     const DirectorBoardState& board;
     const dynamic::DynamicCampaignSlot* strategic; // null on the Enhanced board

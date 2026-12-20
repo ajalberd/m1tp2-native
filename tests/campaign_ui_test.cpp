@@ -14,6 +14,25 @@
 using namespace m1;
 
 int main(int argc, char** argv) {
+    // Verify Dynamic mission -> Director offer matching by opKind (never slot index).
+    DirectorBoardState mb{};
+    mb.offerCount = 4;
+    mb.offers[0].opKind = 8; // Recon / Convoy Ambush
+    mb.offers[1].opKind = 1; // SEAD
+    mb.offers[2].opKind = 6; // Fortified Defense
+    mb.offers[3].opKind = 3; // Airfield Assault
+    dynamic::DynamicMission dm{};
+    dm.opKind = 2; // Hold (Defense)
+    assert(campaign_ui::matchDirectorOffer(mb, dm) == 2);
+    dm.opKind = 1; // Raid
+    assert(campaign_ui::matchDirectorOffer(mb, dm) == 1);
+    dm.opKind = 3; // Seize
+    assert(campaign_ui::matchDirectorOffer(mb, dm) == 3);
+    dm.opKind = 0; // Push / Assault
+    assert(campaign_ui::matchDirectorOffer(mb, dm) == 3);
+    assert(std::strcmp(campaign_ui::missionPostureLabel(2), "DEFENSE") == 0);
+    assert(std::strcmp(campaign_ui::missionPostureLabel(1), "RAID") == 0);
+
     campaign_ui::map::View view;
     view.magnify(2, {12, -16});
     assert(view.zoom == 2 && view.center.x == 102 && view.center.y == 88);

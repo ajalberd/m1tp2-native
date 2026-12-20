@@ -1869,7 +1869,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     bool sawRedCas = hasInjectedRedCas;
 
     for (const auto& origLine : g_parsed.lines) {
-        if (g_board.isDefense && origLine.rfind("OBJECTIVE: RED",0)==0) continue;
+        if ((g_board.isDefense || defending) && origLine.rfind("OBJECTIVE: RED",0)==0) continue;
         // Replace any stock OBJECTIVE: BLUE line on targeted ops so the 1 km objective always matches the chosen landmark
         if (replaceBlueObj && origLine.rfind("OBJECTIVE: BLUE", 0) == 0) {
             continue;
@@ -2004,7 +2004,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
         std::string line = ShiftLineCoords(origLine, shiftX, shiftZ, overridePid, finalBfX, finalBfZ);
 
-        if (g_board.isDefense && line.rfind("ENGAGEMENT: RED",0)==0) {
+        if ((g_board.isDefense || defending) && line.rfind("ENGAGEMENT: RED",0)==0) {
             if (defending) {
                 out += "ENGAGEMENT: RED MISSION_RED_BREAKTHRU 0 0 "+std::to_string(attackHeading)+"\r\n";
                 out += "OBJECTIVE: RED OBJECTIVE_ONEKRADIUS "+std::to_string(finalBlueX)+" "+std::to_string(finalBlueZ)+"\r\n";
@@ -2059,7 +2059,11 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     g_activeOp.opKind = sel.opKind;
     g_activeOp.difficulty = sel.difficulty;
     g_activeOp.airPolicy = sel.airPolicy;
-    std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", sel.posture);
+    std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s",
+                  hasDynMission ? (dynMission.opKind == 2 ? "DEFENSE"
+                                  : dynMission.opKind == 1 ? "RAID"
+                                  : dynMission.opKind == 3 ? "SEIZE" : "ASSAULT")
+                                : sel.posture);
     std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s",
                   hasDynMission && dynMission.title[0] ? dynMission.title : sel.title);
     std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s",

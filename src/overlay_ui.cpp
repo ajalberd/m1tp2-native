@@ -398,13 +398,16 @@ static void DrawSelectServiceGuide(int winW, int winH) {
     ImGui::PopStyleColor(2);
 }
 
-// Use the same director offer for the highlighted operation on entry, after
-// rest, and on explicit clicks. Defense boards can have only three offers.
-static void SyncCommandSelection(int offerCount) {
+// Use a matching director offer for the highlighted operation on entry, after
+// rest, and on explicit clicks (matching by mission posture/type, not slot index).
+static void SyncCommandSelection(const DirectorBoardState& board) {
     dynamic::DynamicCampaignSlot slot{};
     if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !dynamic::current(slot) || !slot.worldInitialized) return;
     int index = campaign_ui::selectedMission(slot);
-    if (index >= 0 && offerCount > 0) CampaignDirectorSelectOffer(index % offerCount);
+    if (index >= 0 && board.offerCount > 0) {
+        int matched = campaign_ui::matchDirectorOffer(board, slot.missions[index]);
+        if (matched >= 0) CampaignDirectorSelectOffer(matched);
+    }
 }
 
 static void DrawMissionSelectModal(const DirectorBoardState& board) {
@@ -438,15 +441,22 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
     if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
     if (action.mission >= 0) {
-        if (dynamicMode) dynamic::selectMission(action.mission);
-        CampaignDirectorSelectOffer(action.mission % board.offerCount);
+        if (dynamicMode) {
+            dynamic::selectMission(action.mission);
+            if (action.mission < dynamic::kMaxMissions && slot.missions[action.mission].valid) {
+                int matched = campaign_ui::matchDirectorOffer(board, slot.missions[action.mission]);
+                if (matched >= 0) CampaignDirectorSelectOffer(matched);
+            }
+        } else {
+            CampaignDirectorSelectOffer(action.mission % board.offerCount);
+        }
     }
     if (action.preset >= 0) CampaignDirectorApplyRequisitionPreset(action.preset);
     if (action.delta) CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
     if (action.crews) deploy::request(action.crews);
     if (action.rest) {
         dynamic::restAndRefit(action.rest);
-        SyncCommandSelection(board.offerCount);
+        SyncCommandSelection(board);
     }
     if (action.accept) {
         if (dynamicMode) {
@@ -1573,9 +1583,11 @@ bool OverlayRunMissionSelectModal() {
     DirectorBoardState board{};
     CampaignDirectorGetBoard(board);
     if (!board.ready || board.offerCount <= 0) return true;
+    SyncCommandSelection(board);
+    CampaignDirectorGetBoard(board);
 
     campaign_ui::reset();
-    SyncCommandSelection(board.offerCount);
+    SyncCommandSelection(board);
     g_missionModalState = 1;
     ImGui::GetIO().MouseDrawCursor = true;
     SDL_HideCursor();

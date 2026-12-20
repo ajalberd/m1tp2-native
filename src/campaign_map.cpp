@@ -321,9 +321,20 @@ int Map::overlay(bool hovered, bool click) {
             if (std::abs(c.x - area.x) < area.w + w && std::abs(c.y - area.y) < area.h + .54f * e) return false;
         return true;
     };
-    // Preserve the operation number when a tactical target shares its grid.
-    auto target = project({order.objGridX * .1f, order.objGridZ * .1f});
-    bool showTarget = order.objGridX > 0 && order.objGridZ > 0 && visible(target, .7f * e);
+    // Point the OBJ reticle directly at the selected sector's relocated coordinates
+    // in Dynamic mode (instead of the un-relocated stock Director offer).
+    int objX = order.objGridX, objZ = order.objGridZ;
+    bool onSector = false;
+    if (selected >= 0 && s.missions[selected].valid && s.missions[selected].sectorIdx < kMaxSectors) {
+        const auto& sec = s.sectors[s.missions[selected].sectorIdx];
+        if (sec.valid && sec.gx > 0 && sec.gz > 0) {
+            objX = sec.gx;
+            objZ = sec.gz;
+            onSector = true;
+        }
+    }
+    auto target = project({objX * .1f, objZ * .1f});
+    bool showTarget = !onSector && objX > 0 && objZ > 0 && visible(target, .7f * e);
     Color gold = paper ? rgb(0x8c3812) : rgb(0xffcb69);
     if (showTarget) {
         float r = .62f * e;

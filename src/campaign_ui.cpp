@@ -453,7 +453,10 @@ void Screen::missions(Box b) {
                                               : "EASY");
         Color tint = rank == 2 ? p.red : rank ? p.gold : p.blue;
         float row = std::min(h * .28f, 2.2f * e), top = y + (h - 3.14f * row) * .5f;
-        label({x, top, w * .51f, row}, fmt("%02d   %s", i + 1, priority), tint, .92f, true);
+        label({x, top, w * .56f, row},
+              s ? fmt("%02d   %s   /   %s", i + 1, priority, missionPostureLabel(s->missions[i].opKind))
+                : fmt("%02d   %s", i + 1, priority),
+              tint, .92f, true);
         if (s) {
             const auto& m = s->missions[i];
             int remaining = std::max(0, m.expiresAtTick * StrategicClock::kTickHours - s->clock.totalHours());
@@ -604,9 +607,10 @@ void Screen::details(Box b) {
         if (s && selected >= 0) {
             const auto& m = s->missions[selected];
             const auto& sec = s->sectors[m.sectorIdx];
+            const char* posture = missionPostureLabel(m.opKind);
             static const char* const kCorridorNames[4] = {"RED", "GRN", "YEL", "BLU"};
             text(p.accent,
-                 fmt("%s    /    %s    /    %d%% NATO control", m.title, sectorKindName(sec.kind), sec.control));
+                 fmt("%s    /    %s    /    %d%% NATO control", m.title, posture, sec.control));
             if (m.front != s->playerFront) {
                 text(p.gold, fmt("Relocates platoon: %s -> %s (%s)",
                                  kCorridorNames[std::clamp(s->playerFront, 0, 3)],
@@ -618,20 +622,22 @@ void Screen::details(Box b) {
                 text(p.blue, fmt("THEATER VICTORY    NATO %d / OPFOR %d sectors", bSec, rSec));
             else if (outcome == TheaterOutcome::OpforVictory)
                 text(p.red, fmt("THEATER DEFEAT    NATO %d / OPFOR %d sectors", bSec, rSec));
-            text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
+            text(p.ink, fmt("Target    %s (%s)    /    Grid %04d %04d", sec.name, sectorKindName(sec.kind), sec.gx, sec.gz));
             if (m.blueFormation < kMaxFormations)
                 text(p.blue, fmt("NATO    %s", s->formations[m.blueFormation].name));
             if (m.redFormation < kMaxFormations)
-                text(p.red, fmt("OPFOR    %s    /    Est. %d vehicles", s->formations[m.redFormation].name,
-                                m.estimatedEnemy));
-            ImGui::Separator();
+                text(p.red, fmt("OPFOR    %s    /    Est. %d vehicles (%d%% intel)",
+                                s->formations[m.redFormation].name, m.estimatedEnemy, m.intelConfidence));
+            text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
+            if (o.supportNote[0]) text(p.muted, fmt("Support    %s", o.supportNote));
+        } else {
+            text(p.accent, fmt("%s    /    %s", o.title, board.isDefense ? "DEFENSE" : "OFFENSE"));
+            if (board.postureReason[0]) text(p.muted, board.postureReason);
+            text(p.ink, fmt("Target    %s    /    Grid %d %d", o.landmark, o.objGridX, o.objGridZ));
+            if (o.hvts[0]) text(p.ink, fmt("High-value targets    %s", o.hvts));
+            if (o.supportNote[0]) text(p.ink, fmt("Support    %s", o.supportNote));
+            if (o.rewardNote[0]) text(p.ink, fmt("Payoff    %s", o.rewardNote));
         }
-        text(p.accent, fmt("%s    /    %s", o.title, board.isDefense ? "DEFENSE" : "OFFENSE"));
-        if (board.postureReason[0]) text(p.muted, board.postureReason);
-        text(p.ink, fmt("Target    %s    /    Grid %d %d", o.landmark, o.objGridX, o.objGridZ));
-        if (o.hvts[0]) text(p.ink, fmt("High-value targets    %s", o.hvts));
-        if (o.supportNote[0]) text(p.ink, fmt("Support    %s", o.supportNote));
-        if (o.rewardNote[0]) text(p.ink, fmt("Payoff    %s", o.rewardNote));
         ImGui::Separator();
         if (t.iadsStatus == 2 && t.iadsTurns > 0)
             text(p.blue, fmt("Air defenses suppressed for %d turns. Full air support.", t.iadsTurns));
@@ -814,22 +820,30 @@ void Screen::footer(Box b) {
         act.accept = true;
     float room = b.w - 2 * pad - w - primary - 2 * e, x = b.x + pad + w + e;
     const auto& o = board.offers[board.selectedIdx];
-    if (s && theme >= FieldMap && room > 10.3f * e && o.objGridX > 0 && o.objGridZ > 0) {
+    int footGx = o.objGridX, footGz = o.objGridZ;
+    const char* footTitle = o.title;
+    const char* footPosture = board.isDefense ? "Defense" : "Offense";
+    if (s && selected >= 0 && s->missions[selected].valid && s->missions[selected].sectorIdx < kMaxSectors) {
+        const auto& m = s->missions[selected];
+        const auto& sec = s->sectors[m.sectorIdx];
+        if (sec.valid && sec.gx > 0 && sec.gz > 0) { footGx = sec.gx; footGz = sec.gz; }
+        footTitle = m.title;
+        footPosture = missionPostureLabel(m.opKind);
+    }
+    if (s && theme >= FieldMap && room > 10.3f * e && footGx > 0 && footGz > 0) {
         room -= 10.3f * e;
-        if (button({x + room + .4f * e, y, 9.9f * e, h}, "locate", fmt("OBJ   %04d %04d", o.objGridX, o.objGridZ))) {
+        if (button({x + room + .4f * e, y, 9.9f * e, h}, "locate", fmt("OBJ   %04d %04d", footGx, footGz))) {
             page = Operations;
-            mapView.center = {o.objGridX * .1f, o.objGridZ * .1f};
+            mapView.center = {footGx * .1f, footGz * .1f};
             mapView.zoom = 3.f;
             mapView.measuring = false;
             scrollToMap = true;
         }
-        tooltip("Locate the tactical objective in the game world. Numbered symbols mark the strategic sectors.");
+        tooltip("Center map on the selected sector objective.");
     }
     if (room > 12 * e) {
-        label({x, y - .12f * e, room, 1.38f * e}, s ? fmt("Tactical order    /    %s", o.title) : o.title, p.ink,
-              1.08f, true);
-        label({x, y + 1.25f * e, room, 1.21f * e},
-              fmt("%s   /   %s", board.isDefense ? "Defense" : "Offense", o.supportNote), p.muted, .94f);
+        label({x, y - .12f * e, room, 1.38f * e}, footTitle, p.ink, 1.08f, true);
+        label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, o.supportNote), p.muted, .94f);
     }
 }
 } // namespace
