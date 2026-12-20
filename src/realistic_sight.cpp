@@ -186,13 +186,17 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     ImFont* font = ImGui::GetFont();
 
     // GHPC-style TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
-    // Requires BOTH M1TP2's 20 s sighting window (obj+0x148) AND real line-of-sight from the player's own tank
-    // (terrain, buildings, dense forests, 3D groves, treelines) within visual TC range (2500 m).
+    // Safe from pre-start F3 map spotting because this overlay only executes in GPS (3) / GAS (4) when unpaused.
+    // An enemy is eligible if EITHER the game spotted it (obj+0x148 within 20 s) OR the TC's independent CITV scan
+    // maintains real line-of-sight (terrain, buildings, forests, groves, treelines) for a short dwell window.
     static tc_spotter::Tracker s_spotter{};
     static uint32_t s_lastMissionTick = 0;
     struct LosCacheEntry { uint32_t id = 0; uint32_t tick = 0; bool visible = false; };
     static LosCacheEntry s_losCache[32]{};
     static int s_losNext = 0;
+    struct CitvEntry { uint32_t id = 0; uint32_t lastTick = 0; uint32_t dwellTicks = 0; bool acquired = false; };
+    static CitvEntry s_citv[32]{};
+    static int s_citvNext = 0;
     auto hasCachedLos = [&](uint32_t now, uint32_t id, const uint8_t* obj, int32_t otype) -> bool {
         for (auto& e : s_losCache) {
             if (e.id == id && now - e.tick < 50u) return e.visible;
@@ -205,14 +209,48 @@ void RealisticSightDrawOverlay(int winW, int winH) {
         s_losNext = (s_losNext + 1) & 31;
         return vis;
     };
+    auto updateCitvDwell = [&](uint32_t now, uint32_t id, bool los, float distM, float spdMps, bool tgtUs,
+                               int32_t unitType, int32_t objType) -> bool {
+        CitvEntry* slot = nullptr;
+        for (auto& e : s_citv) {
+            if (e.id == id) { slot = &e; break; }
+        }
+        if (!slot) {
+            if (!los) return false;
+            slot = &s_citv[s_citvNext];
+            *slot = {id, now, 0u, false};
+            s_citvNext = (s_citvNext + 1) & 31;
+        }
+        uint32_t dt = (now > slot->lastTick) ? std::min<uint32_t>(now - slot->lastTick, 50u) : 0u;
+        slot->lastTick = now;
+        if (!los) {
+            slot->dwellTicks = (slot->dwellTicks > dt * 2u) ? (slot->dwellTicks - dt * 2u) : 0u;
+            if (slot->dwellTicks == 0u) slot->acquired = false;
+            return false;
+        }
+        slot->dwellTicks = std::min<uint32_t>(slot->dwellTicks + dt, 1000u);
+        // Realistic CITV thermal acquisition dwell: ~2.5s base @1500m, faster when moving, close, or targeting us.
+        float need = 250.f * std::clamp(distM / 1500.f, 0.55f, 1.35f);
+        if (spdMps > 2.0f) need *= 0.65f;
+        if (tgtUs)         need *= 0.50f;
+        uint32_t needTicks = static_cast<uint32_t>(std::clamp(need, 80.f, 400.f));
+        if (!slot->acquired && slot->dwellTicks >= needTicks) {
+            slot->acquired = true;
+            auto cls = tc_spotter::classifyUnit(unitType, objType);
+            LogPrintf("[SPOTTER] CITV acquired %s id=%u unit=%d dist=%.0fm dwell=%.1fs\n",
+                      tc_spotter::classLabel(cls), id, unitType, distM, slot->dwellTicks / 100.f);
+        }
+        return slot->acquired;
+    };
 
     uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
     if (nowTick < s_lastMissionTick) {
         s_spotter.reset();
         for (auto& e : s_losCache) e = {};
+        for (auto& e : s_citv) e = {};
     }
     s_lastMissionTick = nowTick;
-    if (!mem<int32_t>(addr::g_GamePaused)) {
+    if (!mem<int32_t>(addr::g_GamePaused) && nowTick > 100u) {
         // Use the live GPS/GAS camera matrix directly (same basis as hit_feedback.cpp ScreenAngle):
         // right=(c[0],c[3],c[6]), up=(c[1],c[4],c[7]), forward=(c[2],c[5],c[8]).
         // Guarantees 0 deg = dead center of reticle, +yaw = RIGHT, -yaw = LEFT, +pitch = UP.
@@ -260,9 +298,6 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                 const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
                 if (!ValidPtr(otd) || !otd[0x30]) continue;
                 if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide) continue;
-                int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
-                if (nowTick <= 2000u || spottedTick <= 0 || static_cast<int32_t>(nowTick) - spottedTick > 2000) continue;
-
                 int32_t itx = *reinterpret_cast<const int32_t*>(obj + 0x40);
                 int32_t ity = *reinterpret_cast<const int32_t*>(obj + 0x44);
                 int32_t itz = *reinterpret_cast<const int32_t*>(obj + 0x48);
@@ -271,11 +306,21 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                 if (dist < 25.f || dist > tc_spotter::Tracker::kMaxCalloutRangeM) continue;
 
                 uint32_t id = *reinterpret_cast<const uint32_t*>(obj + 0x00);
-                if (!hasCachedLos(nowTick, id, obj, otype)) continue;
+                int32_t spottedTick = *reinterpret_cast<const int32_t*>(obj + 0x148);
+                bool gameSpotted = (spottedTick > 0 && static_cast<int32_t>(nowTick) - spottedTick <= 2000);
+                bool los = hasCachedLos(nowTick, id, obj, otype);
+                float evx = *reinterpret_cast<const int32_t*>(obj + 0x58) / 256.f;
+                float evz = *reinterpret_cast<const int32_t*>(obj + 0x60) / 256.f;
+                float eSpd = std::sqrt(evx * evx + evz * evz);
+                uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
+                bool tgtPlayer = (myId != 0 && enemyTgt == myId);
+                int32_t unitType = *reinterpret_cast<const int32_t*>(obj + 0x74);
+                bool citvSpotted = updateCitvDwell(nowTick, id, los, dist, eSpd, tgtPlayer, unitType, otype);
+                if (!los || (!gameSpotted && !citvSpotted)) continue;
 
                 tc_spotter::Candidate cand{};
                 cand.id       = id;
-                cand.unitType = *reinterpret_cast<const int32_t*>(obj + 0x74);
+                cand.unitType = unitType;
                 cand.objType  = otype;
                 cand.distM    = dist;
                 cand.dmgFlags = *reinterpret_cast<const uint32_t*>(otd + 0xB4);
@@ -284,14 +329,11 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                 float dotF = dx * fx + dy * fy + dz * fz;
                 cand.yawErrDeg   = std::atan2(dotR, dotF) * (180.f / 3.14159265f);
                 cand.pitchErrDeg = std::atan2(dotU, std::max(1.f, std::sqrt(dotR * dotR + dotF * dotF))) * (180.f / 3.14159265f);
-                uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
-                if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
-                    if (myId != 0 && enemyTgt == myId) {
-                        cand.targetingPlayer = true;
-                    } else {
-                        for (int f = 0; f < friendlyCount; ++f) {
-                            if (friendlyIds[f] == enemyTgt) { cand.targetingFriendly = true; break; }
-                        }
+                if (tgtPlayer) {
+                    cand.targetingPlayer = true;
+                } else if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
+                    for (int f = 0; f < friendlyCount; ++f) {
+                        if (friendlyIds[f] == enemyTgt) { cand.targetingFriendly = true; break; }
                     }
                 }
                 cands[candCount++] = cand;

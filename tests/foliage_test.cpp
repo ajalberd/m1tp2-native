@@ -867,14 +867,14 @@ static void checkDamage() {
         assert(std::fabs(tc_spotter::wrapDeg180(190.f) + 170.f) < 0.01f);
         assert(std::fabs(tc_spotter::wrapDeg180(-190.f) - 170.f) < 0.01f);
         assert(tr.update(100, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::Target && !aligned);
-        // Global gap prevents TARGET from immediately cutting off into TRAVERSE.
+        // Brief breath prevents TARGET from cutting off immediately, then flows cleanly into TRAVERSE.
         assert(tr.update(120, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.update(360, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
+        assert(tr.update(205, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
         assert(tr.update(600, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(820, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
+        assert(tr.update(665, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
         // Direction reversal respects global gap (no instant left/right ping-pong).
-        assert(tr.update(840, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(1080, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
+        assert(tr.update(700, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(tr.update(920, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
         // Voice-busy guard suppresses speaking even past cooldown.
         assert(tr.update(1600, true, 42, -30.f, 0.f, aligned, /*voiceBusy=*/true) == tc_spotter::Cue::None);
         assert(tr.update(1600, true, 42, -8.f, 0.f, aligned) == tc_spotter::Cue::Steady && !aligned);

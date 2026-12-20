@@ -234,9 +234,10 @@ struct Tracker {
     static constexpr float    kOnExitDeg        = 6.0f;    // deadband against knife-edge jitter
     static constexpr float    kRearLockDeg      = 150.0f;  // keep same traverse direction past ±150°
     static constexpr float    kPitchCallDeg     = 6.0f;
-    static constexpr uint32_t kMinCallGapTicks  = 250u;    // 2.5 s min gap between ANY two calls
-    static constexpr uint32_t kRepeatTicks      = 450u;    // 4.5 s between repeated traverse calls
-    static constexpr uint32_t kTargetGapTicks   = 500u;    // 5.0 s min between new "Target!" calls
+    static constexpr uint32_t kMinCallGapTicks          = 250u; // 2.5 s min gap between ANY two calls
+    static constexpr uint32_t kTargetToTraverseGapTicks = 95u;  // 0.95 s breath after "Target!" -> "Traverse!"
+    static constexpr uint32_t kRepeatTicks              = 450u; // 4.5 s between repeated traverse calls
+    static constexpr uint32_t kTargetGapTicks           = 500u; // 5.0 s min between new "Target!" calls
 
     void reset() { *this = {}; }
 
@@ -321,8 +322,11 @@ struct Tracker {
         traverseDir = dir;
 
         if (voiceBusy) return Cue::None;
-        // Global gap prevents immediate TARGET->TRAVERSE cutoffs and knife-edge flip spam.
-        uint32_t neededGap = (lastSpoken == dir) ? kRepeatTicks : kMinCallGapTicks;
+        // Let "Target!" flow cleanly into "Traverse left/right!" after a brief breath;
+        // keep full global gap on direction flips and full repeat gap on repeated calls.
+        uint32_t neededGap = (lastSpoken == dir) ? kRepeatTicks
+                           : (lastSpoken == Cue::Target) ? kTargetToTraverseGapTicks
+                           : kMinCallGapTicks;
         if (lastCallTick == 0 || now - lastCallTick >= neededGap) {
             lastCallTick = now;
             lastSpoken   = dir;
