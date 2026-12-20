@@ -120,11 +120,13 @@ struct ParsedBattle {
     bool hasBlueHeli = false;
     bool hasBlueFixedWing = false;
     bool hasBlueUav = false;
+    bool hasRedArty = false;
     int blueObjX = 0, blueObjZ = 0;
     int blueX = 0, blueZ = 0, blueHdg = 0;
     bool hasBlue = false;
     uint32_t usedBlueSlots = 0;
     uint32_t usedBlueSupSlots = 0;
+    uint32_t usedRedSupSlots = 0;
     int redX = 0, redZ = 0;
     int redCount = 0;
 };
@@ -924,11 +926,14 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
                             &spid, &sx, &sz, &sh, &sf, &stx, &stz, &sc7, &sc8) == 9) {
                 if (IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
                     out.usedBlueSupSlots |= (1u << sc8);
+                } else if (!IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
+                    out.usedRedSupSlots |= (1u << sc8);
                 }
                 if (IsBlueArtySupport(spid))      out.hasBlueArty = true;
                 if (IsBlueHeliSupport(spid))      out.hasBlueHeli = true;
                 if (IsBlueFixedWingSupport(spid)) out.hasBlueFixedWing = true;
                 if (IsBlueUavSupport(spid))       out.hasBlueUav = true;
+                if (IsRedArtySupport(spid))       out.hasRedArty = true;
             }
             continue;
         }
@@ -1695,6 +1700,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const bool useCustomRequisition = g_board.ready && !g_board.useStockAllies;
     uint32_t usedBlueSlots = useCustomRequisition ? 1u : g_parsed.usedBlueSlots;
     uint32_t usedBlueSupSlots = g_parsed.usedBlueSupSlots;
+    uint32_t usedRedSupSlots = g_parsed.usedRedSupSlots | 1u; // reserve slot 0 for RED air support
 
     auto allocBlueSlot = [&]() -> int {
         static const int kPref[] = {12, 18, 6, 3, 9, 15, 21, 10, 14, 16, 20, 22};
@@ -1738,6 +1744,20 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         char buf[160];
         std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d %d 0 %d %d %d %d",
                       pid, ax, az, g_parsed.blueHdg, ax, az, c7, allocBlueSupSlot());
+        injectLines.push_back(buf);
+    };
+    auto allocRedSupSlot = [&]() -> int {
+        for (int s = 4; s < 10; ++s) {
+            if ((usedRedSupSlots & (1u << s)) == 0) {
+                usedRedSupSlots |= (1u << s);
+                return s;
+            }
+        }
+        return 8;
+    };
+    auto addRedOffMapSupport = [&](int pid, int skill) {
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "SUPPORT: %d 0 0 0 0 0 0 %d %d", pid, skill, allocRedSupSlot());
         injectLines.push_back(buf);
     };
     auto addRedAirSupport = [&](int pid) {
@@ -1906,6 +1926,24 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     }
     if (hasReconIntel && !g_parsed.hasBlueUav) {
         addOffMapSupport(91, 2); // Friendly Recon UAV
+    }
+
+    // Inject real OPFOR off-map artillery support when enemy artillery is NOT disrupted!
+    // Gives Medium/Hard battles genuine Soviet fire support (forcing shoot-and-scoot),
+    // and makes winning a Deep Strike raid to disrupt OPFOR artillery feel truly impactful.
+    int injectedRedArty = 0;
+    if (!artyDisrupted && sel.difficulty >= OP_DIFF_MEDIUM && !g_parsed.hasRedArty) {
+        addRedOffMapSupport(92, 2); // 2S19 152mm HE battery
+        ++injectedRedArty;
+        if (sel.difficulty == OP_DIFF_HARD) {
+            if (effectiveOpKind == 6) {
+                addRedOffMapSupport(95, 2); // BM-21 / BM-30 MLRS supporting OPFOR breakthrough
+                ++injectedRedArty;
+            } else if (effectiveOpKind == 3 || effectiveOpKind == 4 || effectiveOpKind == 5) {
+                addRedOffMapSupport(93, 2); // 2S19 152mm DPICM protecting fortified strongpoints
+                ++injectedRedArty;
+            }
+        }
     }
 
     // ---- Reassemble battle.txt with Difficulty & Theater Filters ----
@@ -2164,9 +2202,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
     g_cachedRedirect = outPath;
     g_battleDirty = false;
-    LogPrintf("[DIRECTOR] Built Op #%d (eff=%d def=%d) [%s] (%s) diff=%d airPol=%d on %s grid(%d,%d) [shift %+d,%+d] liveSite=%d -> %s\n",
+    LogPrintf("[DIRECTOR] Built Op #%d (eff=%d def=%d) [%s] (%s) diff=%d airPol=%d redArty=%d on %s grid(%d,%d) [shift %+d,%+d] liveSite=%d -> %s\n",
               sel.opKind, effectiveOpKind, defending ? 1 : 0, sel.posture, g_activeOp.title, sel.difficulty, sel.airPolicy,
-              g_parsed.world.c_str(), finalObjX, finalObjZ, shiftX, shiftZ,
+              injectedRedArty, g_parsed.world.c_str(), finalObjX, finalObjZ, shiftX, shiftZ,
               g_pendingSite.valid ? g_pendingSite.type : 0, outPath.c_str());
     return true;
 }
