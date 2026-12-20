@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "campaign_map.h"
 #include "campaign_styles.h"
+#include "landmarks.h"
 #include <SDL3/SDL_opengl.h>
 #include <cmath>
 #include <cstdio>
@@ -66,6 +67,7 @@ struct Sheet {
     std::string path;
     std::vector<Road> roads;
     std::vector<Site> sites;
+    std::vector<landmarks::Landmark> lms;
     void load(const Input& in, int theme);
 } sheet;
 
@@ -99,6 +101,7 @@ void Sheet::load(const Input& in, int theme) {
         }
         std::fclose(f);
     }
+    lms = landmarks::loadFile(file(in, "landmarks.txt"));
     std::vector<uint32_t> height(65536);
     std::vector<uint16_t> terrain(65536);
     if (!readGrid(file(in, "height.dat"), height) || !readGrid(file(in, "terrain.dat"), terrain)) return;
@@ -334,18 +337,59 @@ void Map::base() {
         for (auto& site : sheet.sites) {
             auto c = project(site.at);
             if (!visible(c)) continue;
-            float r = std::max(1.f, e * (site.type == 1 ? .099f : site.type == 2 ? .078f : .058f) *
+            float r = std::max(1.f, e * (site.type == 1 ? .11f : site.type == 2 ? .082f : site.type >= 6 ? .105f : .058f) *
                                         (classic ? 1.15f : 1.f) * std::sqrt(view.zoom));
             if (site.type == 4) {
                 if (classic) dl->AddCircleFilled(c, 3.2f * r, rgb(0x1e6dd6, 210), 12);
                 dl->AddLine({c.x - 2 * r, c.y + 3 * r}, {c.x + 2 * r, c.y - 3 * r}, p.town, 2 * r);
+                dl->AddLine({c.x - 1.5f * r, c.y - 2 * r}, {c.x + 1.5f * r, c.y + 2 * r}, p.town, std::max(1.f, r));
+            } else if (site.type == 6) {
+                // Fortified SAM site radar circle
+                dl->AddCircleFilled(c, r * 1.1f, rgb(0xff5d55, 225), 12);
+                dl->AddCircle(c, r * 1.9f, rgb(0xff5d55, 130), 12, 1.0f);
+            } else if (site.type == 7) {
+                // Depot / FOB supply block
+                dl->AddRectFilled({c.x - r, c.y - r}, {c.x + r, c.y + r}, rgb(0xc47aff, 220));
+                dl->AddRect({c.x - r, c.y - r}, {c.x + r, c.y + r}, rgb(0x0c0f0a, 220));
+            } else if (site.type == 8) {
+                // Industrial / fuel diamond
+                ImVec2 dm[] = {{c.x, c.y - r * 1.25f}, {c.x + r * 1.25f, c.y}, {c.x, c.y + r * 1.25f}, {c.x - r * 1.25f, c.y}};
+                dl->AddConvexPolyFilled(dm, 4, rgb(0xff9f43, 220));
+                dl->AddPolyline(dm, 4, rgb(0x0c0f0a, 220), ImDrawFlags_Closed, 1.0f);
+            } else if (site.type == 1) {
+                // Major city soft urban footprint + crisp square
+                dl->AddCircleFilled(c, r * 2.2f, alpha(p.town, 42), 14);
+                dl->AddRectFilled({c.x - r - 1, c.y - r - 1}, {c.x + r + 1, c.y + r + 1}, rgb(0x0c0f0a, 220));
+                dl->AddRectFilled({c.x - r, c.y - r}, {c.x + r, c.y + r}, alpha(p.town, 250));
             } else if (classic) {
                 dl->AddRectFilled({c.x - r - 1, c.y - r - 1}, {c.x + r + 1, c.y + r + 1}, rgb(0x0c0f0a, 220));
                 dl->AddRectFilled({c.x - r, c.y - r}, {c.x + r, c.y + r},
-                                  alpha(p.town, site.type == 1 ? 250 : site.type == 2 ? 230 : 185));
+                                  alpha(p.town, site.type == 2 ? 230 : 185));
             } else {
                 dl->AddRectFilled({c.x - r, c.y - r}, {c.x + r, c.y + r}, alpha(p.town, 198));
             }
+        }
+        // Subtle interconnected theater corridor grid linking adjacent strategic sectors.
+        for (int f = 0; f < 4; ++f) {
+            ImVec2 prev{};
+            bool hasPrev = false;
+            for (int d = 0; d < kSectorsPerFront; ++d) {
+                int idx = f * kSectorsPerFront + d;
+                if (idx >= kMaxSectors || !s.sectors[idx].valid) continue;
+                ImVec2 cur = point(idx);
+                if (hasPrev) dl->AddLine(prev, cur, alpha(p.ink, classic ? 52 : 42), std::max(1.f, .075f * e));
+                prev = cur; hasPrev = true;
+            }
+        }
+        // Highlight major cities from landmarks.txt with subtle golden star halos.
+        for (const auto& lm : sheet.lms) {
+            if (lm.tier < 2) continue;
+            ImVec2 c = project({lm.gx * .1f, lm.gz * .1f});
+            if (!visible(c)) continue;
+            float hr = (lm.tier >= 3 ? .52f : .34f) * e;
+            Color gc = lm.tier >= 3 ? rgb(0xffd76a, 185) : rgb(0x7cc4ff, 145);
+            dl->AddCircleFilled(c, hr, alpha(gc, lm.tier >= 3 ? 42 : 28), 16);
+            if (lm.tier >= 3) dl->AddCircle(c, hr * 1.15f, alpha(gc, 120), 16, 1.0f);
         }
     }
     // Square grid in native X/Z kilometres. Density changes with magnification.
@@ -917,16 +961,44 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
         if (s.at.x < km0X - 0.5f || s.at.x > km0X + spanXKm + 0.5f ||
             s.at.y < km0Z - 0.5f || s.at.y > km0Z + kSpanZKm + 0.5f) continue;
         ImVec2 c = toPx(s.at.x, s.at.y);
-        float bw = (s.type == 4) ? 10.f : 6.f;
+        float bw = (s.type == 4) ? 10.f : (s.type == 1) ? 9.f : 6.f;
         if (s.type == 4) {
             dl->AddRectFilled({c.x - bw, c.y - 3}, {c.x + bw, c.y + 3}, rgb(0x3a3e44));
             dl->AddLine({c.x - bw + 2, c.y}, {c.x + bw - 2, c.y}, rgb(0xf0f0e0), 1.0f);
+        } else if (s.type == 6) {
+            dl->AddCircleFilled(c, 6.f, rgb(0xff5d55, 225), 14);
+            dl->AddCircle(c, 10.5f, rgb(0xff5d55, 165), 14, 1.3f);
+            dl->AddCircle(c, 6.f, rgb(0x141814, 220), 14, 1.0f);
+        } else if (s.type == 7) {
+            dl->AddRectFilled({c.x - 5.5f, c.y - 5.5f}, {c.x + 5.5f, c.y + 5.5f}, rgb(0xc47aff, 225));
+            dl->AddRect({c.x - 5.5f, c.y - 5.5f}, {c.x + 5.5f, c.y + 5.5f}, rgb(0x141814, 220), 0.f, 0, 1.2f);
+        } else if (s.type == 8) {
+            ImVec2 dm[] = {{c.x, c.y - 7}, {c.x + 7, c.y}, {c.x, c.y + 7}, {c.x - 7, c.y}};
+            dl->AddConvexPolyFilled(dm, 4, rgb(0xff9f43, 225));
+            dl->AddPolyline(dm, 4, rgb(0x141814, 220), ImDrawFlags_Closed, 1.2f);
+        } else if (s.type == 1) {
+            dl->AddCircleFilled(c, 16.f, alpha(gold, 34), 20);
+            dl->AddRectFilled({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
+                              classic ? rgb(0xf2e9c7) : dark ? rgb(0xd4ccac) : rgb(0x4f4438));
+            dl->AddRect({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
+                        rgb(0x141814, 220));
         } else {
             dl->AddRectFilled({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
                               classic ? rgb(0xf2e9c7) : dark ? rgb(0xd4ccac) : rgb(0x4f4438));
             dl->AddRect({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
                         rgb(0x141814, 220));
         }
+    }
+    // Draw named landmarks inside the tactical window & highlight the primary high-stakes landmark!
+    for (const auto& lm : sheet.lms) {
+        float lx = lm.gx * 0.1f, lz = lm.gz * 0.1f;
+        if (lx < km0X - 0.5f || lx > km0X + spanXKm + 0.5f || lz < km0Z - 0.5f || lz > km0Z + kSpanZKm + 0.5f)
+            continue;
+        ImVec2 lc = toPx(lx, lz);
+        Color lcol = lm.tier >= 3 ? rgb(0xffd76a) : lm.tier == 2 ? rgb(0x7cc4ff) : rgb(0xe0e6dc);
+        if (lm.tier >= 3) dl->AddCircleFilled(lc, pxPerKm * 0.65f, alpha(lcol, 24), 24);
+        dl->AddCircleFilled(lc, lm.tier >= 3 ? 5.5f : 4.f, lcol, 12);
+        dl->AddCircle(lc, lm.tier >= 3 ? 5.5f : 4.f, rgb(0x141814), 12, 1.4f);
     }
 
     // 1 km MGRS tactical grid with clean non-overlapping 4-digit edge labels.
@@ -1033,6 +1105,25 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     dl->AddRectFilled({slx - 4, sly - 2}, {slx + sts.x + 4, sly + sts.y + 2}, rgb(0x141814, 210), 2.f);
     dl->AddText(ImGui::GetFont(), lblSz, {slx, sly}, blue, startLbl);
 
+    // High-stakes Major City / Key Landmark badge (top-left) when fighting in/near a landmark.
+    float lmDistKm = 0.f;
+    const landmarks::Landmark* nearLm = landmarks::findNearest(sheet.lms, L.objGridX, L.objGridZ, 65, &lmDistKm);
+    if (nearLm) {
+        Color bc = nearLm->tier >= 3 ? rgb(0xffd76a) : nearLm->tier == 2 ? rgb(0x7cc4ff) : rgb(0xd8dfd4);
+        char bLine1[96], bLine2[140];
+        std::snprintf(bLine1, sizeof bLine1, "%s: %s  (%.1f km)",
+                      landmarks::tierBadge(nearLm->tier), nearLm->name, lmDistKm);
+        std::snprintf(bLine2, sizeof bLine2, "%s", nearLm->bonus[0] ? nearLm->bonus : "Strategic sector objective");
+        ImVec2 s1 = ImGui::GetFont()->CalcTextSizeA(lblSz * 1.08f, FLT_MAX, 0.f, bLine1);
+        ImVec2 s2 = ImGui::GetFont()->CalcTextSizeA(lblSz * 0.90f, FLT_MAX, 0.f, bLine2);
+        float bwBox = std::max(s1.x, s2.x) + 18.f;
+        float bhBox = s1.y + s2.y + 12.f;
+        ImVec2 bp{mapPos.x + 12.f, mapPos.y + 22.f};
+        dl->AddRectFilled(bp, {bp.x + bwBox, bp.y + bhBox}, rgb(0x101512, 228), 4.f);
+        dl->AddRect(bp, {bp.x + bwBox, bp.y + bhBox}, alpha(bc, 210), 4.f, 0, 1.5f);
+        dl->AddText(ImGui::GetFont(), lblSz * 1.08f, {bp.x + 9.f, bp.y + 4.f}, bc, bLine1);
+        dl->AddText(ImGui::GetFont(), lblSz * 0.90f, {bp.x + 9.f, bp.y + 6.f + s1.y}, alpha(ink, 215), bLine2);
+    }
     // North arrow (top-right, clean clearance) & 2 km scale bar (bottom-left).
     ImVec2 nPos{mapEnd.x - 24, mapPos.y + 38};
     dl->AddCircleFilled(nPos, 15, rgb(0x141814, 195));

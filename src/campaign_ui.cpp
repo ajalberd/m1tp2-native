@@ -637,6 +637,14 @@ void Screen::details(Box b) {
             else if (outcome == TheaterOutcome::OpforVictory)
                 text(p.red, fmt("THEATER DEFEAT    NATO %d / OPFOR %d sectors", bSec, rSec));
             text(p.ink, fmt("Target    %s (%s)    /    Grid %04d %04d", sec.name, sectorKindName(sec.kind), sec.gx, sec.gz));
+            if (in.preview && in.preview->landmarkTier > 0 && in.preview->landmarkName[0]) {
+                Color lmc = in.preview->landmarkTier >= 3 ? p.gold : p.blue;
+                const char* badge = in.preview->landmarkTier >= 3 ? "MAJOR CITY"
+                                  : in.preview->landmarkTier == 2 ? "KEY LANDMARK" : "LANDMARK";
+                text(lmc, fmt("%s: %s (%.1f km)  -  %s", badge, in.preview->landmarkName,
+                              in.preview->landmarkDistKm,
+                              in.preview->landmarkBonus[0] ? in.preview->landmarkBonus : "Hold this objective"));
+            }
             if (m.blueFormation < kMaxFormations)
                 text(p.blue, fmt("NATO    %s", s->formations[m.blueFormation].name));
             if (m.redFormation < kMaxFormations)

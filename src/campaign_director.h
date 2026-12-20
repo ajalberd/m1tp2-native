@@ -154,6 +154,10 @@ struct BattleLayoutPreview {
     int  estEnemyVehicles = 0;
     int  intelConfidencePct = 0;
     char world[32] = {};
+    int  landmarkTier = 0;           // 0=none, 1=Landmark, 2=Key Hub, 3=Major City
+    float landmarkDistKm = 0.0f;
+    char landmarkName[48] = {};
+    char landmarkBonus[112] = {};
 };
 
 // Query / select on the interactive Pre-Battle Ops Tasking Board.

@@ -1,5 +1,6 @@
 #include "campaign_director.h"
 #include "dynamic_campaign.h"
+#include "landmarks.h"
 #include "foliage_3d.h"
 #include "world_dynamic.h"
 #include "campaign_hud.h"
@@ -2506,6 +2507,24 @@ bool CampaignDirectorGetBattlePreview(BattleLayoutPreview& out) {
     const std::string& root = GetGameRoot();
     bool ok = ComputeBattleLayout(g_parsed, sel, g_board.isDefense, hasDyn ? &dynMission : nullptr, root, out);
     if (ok) {
+        static std::string s_lmWorld;
+        static std::vector<landmarks::Landmark> s_lms;
+        if (s_lmWorld != g_parsed.world) {
+            s_lmWorld = g_parsed.world;
+            s_lms.clear();
+            std::string lmPath;
+            if (!(g_cfg.enableMods && VfsResolvePath("World\\" + g_parsed.world + "\\landmarks.txt", lmPath))) {
+                lmPath = root + "\\World\\" + g_parsed.world + "\\landmarks.txt";
+            }
+            s_lms = landmarks::loadFile(lmPath);
+        }
+        float dKm = 0.0f;
+        if (const auto* lm = landmarks::findNearest(s_lms, out.objGridX, out.objGridZ, 65, &dKm)) {
+            out.landmarkTier = lm->tier;
+            out.landmarkDistKm = dKm;
+            std::snprintf(out.landmarkName, sizeof out.landmarkName, "%s", lm->name);
+            std::snprintf(out.landmarkBonus, sizeof out.landmarkBonus, "%s", lm->bonus);
+        }
         s_cache = {selIdx, sel.objGridX, sel.objGridZ, sel.opKind, dGx, dGz, dOp, dSec,
                    g_parsed.bx, g_parsed.bz, g_parsed.world, out};
     }

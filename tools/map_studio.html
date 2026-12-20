@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M1TP2 Map Studio</title>
+<style>
+  :root {
+    --bg: #121614;
+    --panel: rgba(20, 25, 22, 0.94);
+    --panel-solid: #171d1a;
+    --border: rgba(215, 225, 200, 0.16);
+    --ink: #eef2e6;
+    --muted: #9aa596;
+    --accent: #f0be4a;
+    --blue: #46a0ff;
+    --red: #e8544c;
+    --green: #58c27d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--ink); font-size: 13px;
+  }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; display: block; }
+  #map.tool-place { cursor: crosshair; }
+  #map.tool-road { cursor: crosshair; }
+  #map.tool-delete { cursor: not-allowed; }
+  #map.dragging { cursor: grabbing; }
+
+  .floating {
+    position: absolute; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+    backdrop-filter: blur(10px);
+  }
+
+  /* Top Google-Maps-style bar */
+  #topbar {
+    top: 12px; left: 12px; right: 12px; height: 48px;
+    display: flex; align-items: center; gap: 10px; padding: 0 12px; z-index: 20;
+  }
+  .brand { font-weight: 700; letter-spacing: 0.4px; color: var(--accent); white-space: nowrap; }
+  .sep { width: 1px; height: 24px; background: var(--border); }
+  select, input[type="text"], input[type="number"], textarea {
+    background: #101412; color: var(--ink); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font-size: 12px; outline: none;
+  }
+  select:focus, input:focus, textarea:focus { border-color: var(--accent); }
+  button {
+    background: #222a25; color: var(--ink); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    transition: background .12s, border-color .12s; white-space: nowrap;
+  }
+  button:hover { background: #2d3832; border-color: rgba(240,190,74,0.45); }
+  button.active { background: #3b331c; border-color: var(--accent); color: var(--accent); }
+  button.primary { background: #2f5b3f; border-color: #4ea56f; font-weight: 600; }
+  button.primary:hover { background: #386d4b; }
+  button.danger { background: #4a2020; border-color: #9e3d39; }
+  button.danger:hover { background: #612828; }
+  .seg { display: flex; gap: 2px; background: #0f1311; padding: 2px; border-radius: 7px; border: 1px solid var(--border); }
+  .seg button { border: none; padding: 4px 9px; background: transparent; border-radius: 5px; }
+  .seg button.active { background: var(--accent); color: #161812; font-weight: 600; }
+  #searchBox { width: 205px; }
+  .spacer { flex: 1; }
+  #dirtyBadge {
+    font-size: 11px; color: var(--accent); font-weight: 600; display: none;
+    background: rgba(240,190,74,0.14); padding: 3px 8px; border-radius: 99px; border: 1px solid rgba(240,190,74,0.35);
+  }
+
+  /* Left drawer: tools + filters + landmark jumps */
+  #leftDrawer {
+    top: 70px; left: 12px; bottom: 38px; width: 274px; z-index: 15;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .tabs button { flex: 1; border: none; border-radius: 0; padding: 9px 4px; background: transparent; color: var(--muted); }
+  .tabs button.active { color: var(--accent); border-bottom: 2px solid var(--accent); background: rgba(240,190,74,0.06); }
+  .pane { flex: 1; overflow-y: auto; padding: 10px 12px; display: none; }
+  .pane.active { display: block; }
+  .sec-title { font-size: 10px; text-transform: uppercase; letter-spacing: 0.9px; color: var(--muted); margin: 10px 0 6px; font-weight: 700; }
+  .sec-title:first-child { margin-top: 2px; }
+  .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .tool-btn { display: flex; align-items: center; gap: 6px; text-align: left; padding: 6px 8px; font-size: 11.5px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; border: 1px solid rgba(0,0,0,0.5); }
+  .filter-row { display: flex; align-items: center; gap: 7px; padding: 4px 2px; cursor: pointer; user-select: none; }
+  .filter-row:hover { background: rgba(255,255,255,0.03); border-radius: 5px; }
+  .filter-row input { margin: 0; accent-color: var(--accent); }
+  .filter-count { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .lm-item {
+    padding: 6px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px;
+    background: rgba(255,255,255,0.025);
+  }
+  .lm-item:hover { border-color: rgba(240,190,74,0.45); background: rgba(240,190,74,0.07); }
+  .lm-name { font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 5px; }
+  .lm-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .tier-pill { font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; letter-spacing: 0.4px; }
+  .tier-3 { background: rgba(240,190,74,0.22); color: #ffd76a; border: 1px solid rgba(240,190,74,0.55); }
+  .tier-2 { background: rgba(70,160,255,0.18); color: #8ec5ff; border: 1px solid rgba(70,160,255,0.45); }
+  .tier-1 { background: rgba(154,165,150,0.16); color: #cfd6cc; border: 1px solid rgba(154,165,150,0.35); }
+
+  /* Right inspector */
+  #inspector {
+    top: 70px; right: 12px; width: 280px; z-index: 15; padding: 12px; display: none;
+  }
+  #inspector.open { display: block; }
+  .field { margin-bottom: 8px; }
+  .field label { display: block; font-size: 10.5px; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; letter-spacing: 0.6px; }
+  .field input, .field select, .field textarea { width: 100%; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .suit-box {
+    background: #101512; border: 1px solid var(--border); border-radius: 6px;
+    padding: 7px 9px; font-size: 11px; line-height: 1.5; margin-top: 8px;
+  }
+  .ok { color: var(--green); }
+  .warn { color: var(--accent); }
+  .bad { color: var(--red); }
+
+  /* Bottom status bar */
+  #statusbar {
+    left: 12px; right: 12px; bottom: 8px; height: 24px; z-index: 20;
+    display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 11px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  #statusbar b { color: var(--ink); font-weight: 600; }
+
+  #toast {
+    position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); z-index: 40;
+    background: #1d2b22; border: 1px solid #4ea56f; color: #e8f8ee;
+    padding: 8px 16px; border-radius: 8px; font-size: 12px; display: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+  #zoomBtns {
+    position: absolute; right: 12px; bottom: 42px; z-index: 15; display: flex; flex-direction: column; gap: 4px;
+  }
+  #zoomBtns button { width: 32px; height: 32px; padding: 0; font-size: 16px; font-weight: 600; }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+
+<div id="topbar" class="floating">
+  <span class="brand">M1TP2 MAP STUDIO</span>
+  <div class="sep"></div>
+  <select id="worldSel" title="Theater"></select>
+  <div class="seg" id="layerSeg">
+    <button data-layer="satellite" class="active">Satellite</button>
+    <button data-layer="topo">Topo</button>
+    <button data-layer="classic">1998</button>
+    <button data-layer="height">Height</button>
+  </div>
+  <input id="searchBox" type="text" placeholder="Jump: name or grid 0780 0620">
+  <button id="fitBtn" title="Fit full 192 km theater">Fit</button>
+  <span class="spacer"></span>
+  <span id="dirtyBadge">Unsaved</span>
+  <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redoBtn" title="Redo (Ctrl+Y)">Redo</button>
+  <button id="exportBtn" title="Download JSON snapshot">Export</button>
+  <button id="saveBtn" class="primary" title="Save to mods/populated_worlds/">Save to Game</button>
+</div>
+
+<div id="leftDrawer" class="floating">
+  <div class="tabs">
+    <button data-tab="tools" class="active">Place</button>
+    <button data-tab="layers">Layers</button>
+    <button data-tab="landmarks">Landmarks</button>
+  </div>
+
+  <div id="tab-tools" class="pane active">
+    <div class="sec-title">Cursor Mode</div>
+    <div class="tool-grid">
+      <button class="tool-btn active" data-tool="select"><span class="swatch" style="background:#eef2e6"></span>Select / Move</button>
+      <button class="tool-btn" data-tool="delete"><span class="swatch" style="background:#e8544c"></span>Delete</button>
+    </div>
+
+    <div class="sec-title">Draw Roads (click A → B)</div>
+    <div class="tool-grid">
+      <button class="tool-btn" data-tool="road1"><span class="swatch" style="background:#e89b46"></span>Highway (R1)</button>
+      <button class="tool-btn" data-tool="road2"><span class="swatch" style="background:#b99d6e"></span>Road (R2)</button>
+    </div>
+    <label class="filter-row" style="margin-top:4px;font-size:11px;color:var(--muted)">
+      <input type="checkbox" id="snapChk" checked> Snap endpoints to nearby town/road
+    </label>
+
+    <div class="sec-title">Settlements &amp; Airfields</div>
+    <div class="tool-grid">
+      <button class="tool-btn" data-tool="town1"><span class="swatch" style="background:#ffd466"></span>Major City (T1)</button>
+      <button class="tool-btn" data-tool="town2"><span class="swatch" style="background:#e0c994"></span>Town (T2)</button>
+      <button class="tool-btn" data-tool="town3"><span class="swatch" style="background:#b8ae92"></span>Village (T3)</button>
+      <button class="tool-btn" data-tool="town4"><span class="swatch" style="background:#46a0ff"></span>Airfield (T4)</button>
+    </div>
+
+    <div class="sec-title">Military / Strategic Sites</div>
+    <div class="tool-grid">
+      <button class="tool-btn" data-tool="town6"><span class="swatch" style="background:#ff5d55"></span>SAM Site (T6)</button>
+      <button class="tool-btn" data-tool="town7"><span class="swatch" style="background:#c47aff"></span>Depot/FOB (T7)</button>
+      <button class="tool-btn" data-tool="town8"><span class="swatch" style="background:#ff9f43"></span>Industrial (T8)</button>
+      <button class="tool-btn" data-tool="town9"><span class="swatch" style="background:#50d2c2"></span>Checkpoint (T9)</button>
+      <button class="tool-btn" data-tool="town10"><span class="swatch" style="background:#9ad162"></span>Berm Line (T10)</button>
+      <button class="tool-btn" data-tool="landmark"><span class="swatch" style="background:#ffd76a;border-radius:99px"></span>Landmark Pin</button>
+    </div>
+
+    <div class="sec-title">Tips</div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.45">
+      • <b>Wheel</b> zooms toward cursor<br>
+      • <b>Drag</b> pans (or moves selected item)<br>
+      • <b>Double-click</b> zooms into a 10 km grid<br>
+      • <b>Esc</b> cancels active road / tool<br>
+      • <b>Save to Game</b> writes directly to<br>
+      &nbsp;&nbsp;<code>mods/populated_worlds/</code> with backup
+    </div>
+  </div>
+
+  <div id="tab-layers" class="pane">
+    <div class="sec-title">Roads &amp; Terrain</div>
+    <div id="filterTerrain"></div>
+    <div class="sec-title">Objects (objects.txt)</div>
+    <div id="filterObjects"></div>
+    <div class="sec-title">Strategic Overlay</div>
+    <div id="filterStrat"></div>
+  </div>
+
+  <div id="tab-landmarks" class="pane">
+    <div class="sec-title">Named Cities &amp; Landmarks</div>
+    <div id="lmList"></div>
+  </div>
+</div>
+
+<div id="inspector" class="floating"></div>
+
+<div id="zoomBtns">
+  <button id="zoomInBtn" title="Zoom in">+</button>
+  <button id="zoomOutBtn" title="Zoom out">−</button>
+  <button id="zoomBoxBtn" title="Toggle 10 km Battle Box preview">□</button>
+</div>
+
+<div id="statusbar" class="floating">
+  <span>Grid: <b id="stGrid">---- ----</b></span>
+  <span>Meters: <b id="stM">------, ------</b></span>
+  <span>Terrain: <b id="stTerr">—</b></span>
+  <span>Elev: <b id="stElev">—</b></span>
+  <span>Zoom: <b id="stZoom">1.0×</b></span>
+  <span class="spacer"></span>
+  <span id="stSrc">Loading…</span>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const WORLD_M = 192000;
+  const TOWN_META = {
+    1: { label: 'Major City (T1)', color: '#ffd466', r: 7 },
+    2: { label: 'Town (T2)',       color: '#e0c994', r: 5 },
+    3: { label: 'Village (T3)',    color: '#b8ae92', r: 3.5 },
+    4: { label: 'Airfield (T4)',   color: '#46a0ff', r: 7 },
+    6: { label: 'SAM Site (T6)',   color: '#ff5d55', r: 6 },
+    7: { label: 'Depot / FOB (T7)',color: '#c47aff', r: 6 },
+    8: { label: 'Industrial (T8)', color: '#ff9f43', r: 6 },
+    9: { label: 'Checkpoint (T9)', color: '#50d2c2', r: 5 },
+    10:{ label: 'Berm Line (T10)', color: '#9ad162', r: 6 },
+  };
+  const LM_KINDS = ['city','crossing','airbase','sam','depot','industrial','ridge','monument'];
+
+  const state = {
+    world: 'Poland',
+    layer: 'satellite',
+    tool: 'select',
+    data: null,
+    img: null,
+    camX: WORLD_M / 2,
+    camZ: WORLD_M / 2,
+    pxPerM: 0.004,
+    hover: null,       // {x, z}
+    roadStart: null,   // {x, z}
+    selected: null,    // {kind: 'town'|'road'|'landmark', idx}
+    dragging: false,
+    dragItem: false,
+    dragStart: null,
+    camStart: null,
+    showBattleBox: true,
+    dirty: false,
+    undoStack: [],
+    redoStack: [],
+    filters: {
+      road1: true, road2: true, hedgerows: true, grid: true,
+      town1: true, town2: true, town3: true, town4: true,
+      town6: true, town7: true, town8: true, town9: true, town10: true,
+      sectors: true, frontlines: true, landmarks: true, battleBoxes: true,
+    },
+  };
+
+  const canvas = document.getElementById('map');
+  const ctx = canvas.getContext('2d');
+  let sampleTimer = null;
+
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+    canvas.style.width = window.innerWidth + 'px';
+    canvas.style.height = window.innerHeight + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    render();
+  }
+  window.addEventListener('resize', resize);
+
+  function w2s(x, z) {
+    return [
+      window.innerWidth * 0.5 + (x - state.camX) * state.pxPerM,
+      window.innerHeight * 0.5 + (z - state.camZ) * state.pxPerM,
+    ];
+  }
+  function s2w(sx, sy) {
+    return [
+      state.camX + (sx - window.innerWidth * 0.5) / state.pxPerM,
+      state.camZ + (sy - window.innerHeight * 0.5) / state.pxPerM,
+    ];
+  }
+  function fitWorld() {
+    const avail = Math.min(window.innerWidth - 320, window.innerHeight - 120);
+    state.pxPerM = Math.max(0.0018, avail / WORLD_M);
+    state.camX = WORLD_M * 0.5 + (window.innerWidth > 900 ? -12000 : 0);
+    state.camZ = WORLD_M * 0.5;
+    render();
+  }
+  function zoomAt(sx, sy, factor) {
+    const [wx, wz] = s2w(sx, sy);
+    const minP = Math.min(window.innerWidth, window.innerHeight) / (WORLD_M * 1.15);
+    const maxP = 0.085; // ~11 m/px super close-up
+    state.pxPerM = Math.max(minP, Math.min(maxP, state.pxPerM * factor));
+    const [wx2, wz2] = s2w(sx, sy);
+    state.camX += wx - wx2;
+    state.camZ += wz - wz2;
+    render();
+  }
+
+  function showToast(msg, isErr = false) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.style.borderColor = isErr ? '#e8544c' : '#4ea56f';
+    t.style.background = isErr ? '#3a1d1d' : '#1d2b22';
+    t.style.display = 'block';
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.style.display = 'none'; }, 3600);
+  }
+
+  function setDirty(v) {
+    state.dirty = v;
+    document.getElementById('dirtyBadge').style.display = v ? 'inline-block' : 'none';
+  }
+
+  function snapshot() {
+    return JSON.stringify({
+      towns: state.data.towns,
+      roads: state.data.roads,
+      landmarks: state.data.landmarks,
+    });
+  }
+  function pushUndo() {
+    state.undoStack.push(snapshot());
+    if (state.undoStack.length > 60) state.undoStack.shift();
+    state.redoStack.length = 0;
+    setDirty(true);
+  }
+  function restore(str) {
+    const obj = JSON.parse(str);
+    state.data.towns = obj.towns;
+    state.data.roads = obj.roads;
+    state.data.landmarks = obj.landmarks;
+    state.selected = null;
+    updateInspector();
+    refreshCounts();
+    render();
+  }
+
+  async function loadWorlds() {
+    const res = await fetch('/api/worlds');
+    const json = await res.json();
+    const sel = document.getElementById('worldSel');
+    sel.innerHTML = '';
+    for (const w of json.worlds) {
+      const opt = document.createElement('option');
+      opt.value = w.name;
+      opt.textContent = `${w.name} (${w.towns}T / ${w.roads}R${w.modActive ? ' ★' : ''})`;
+      sel.appendChild(opt);
+    }
+    const pol = json.worlds.find(w => w.name.toLowerCase() === 'poland');
+    state.world = pol ? pol.name : (json.worlds[0]?.name || 'Poland');
+    sel.value = state.world;
+    await loadWorld(state.world);
+  }
+
+  async function loadWorld(name) {
+    state.world = name;
+    document.getElementById('stSrc').textContent = `Loading ${name}…`;
+    const [dataRes] = await Promise.all([
+      fetch(`/api/world/${encodeURIComponent(name)}/data`),
+      loadLayerImage(name, state.layer),
+    ]);
+    state.data = await dataRes.json();
+    state.undoStack = [];
+    state.redoStack = [];
+    state.selected = null;
+    state.roadStart = null;
+    setDirty(false);
+    document.getElementById('stSrc').textContent = `${state.data.objectsSource.replace(/.*[/\\]/, '')}`;
+    updateInspector();
+    buildFilters();
+    renderLandmarkList();
+    fitWorld();
+  }
+
+  function loadLayerImage(world, layer) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => { state.img = img; render(); resolve(); };
+      img.onerror = () => resolve();
+      img.src = `/api/world/${encodeURIComponent(world)}/layer/${layer}.png`;
+    });
+  }
+
+  function countByType(arr, tp) { return arr.filter(x => x.type === tp).length; }
+
+  function buildFilters() {
+    const mkRow = (container, key, label, color, count) => {
+      const row = document.createElement('label');
+      row.className = 'filter-row';
+      row.innerHTML = `<input type="checkbox" ${state.filters[key] ? 'checked' : ''} data-f="${key}">
+        <span class="swatch" style="background:${color}"></span>
+        <span>${label}</span>
+        <span class="filter-count" id="cnt-${key}">${count ?? ''}</span>`;
+      row.querySelector('input').addEventListener('change', (e) => {
+        state.filters[key] = e.target.checked;
+        render();
+      });
+      container.appendChild(row);
+    };
+    const ft = document.getElementById('filterTerrain'); ft.innerHTML = '';
+    mkRow(ft, 'road1', 'Highways (ROAD 1)', '#e89b46', countByType(state.data.roads, 1));
+    mkRow(ft, 'road2', 'Secondary (ROAD 2)', '#b99d6e', countByType(state.data.roads, 2));
+    mkRow(ft, 'hedgerows', 'Hedgerows (treerun)', '#2f5e2c', state.data.hedgerows.length);
+    mkRow(ft, 'grid', 'MGRS Grid Lines', '#dde0be', '');
+
+    const fo = document.getElementById('filterObjects'); fo.innerHTML = '';
+    for (const tp of [1,2,3,4,6,7,8,9,10]) {
+      mkRow(fo, 'town' + tp, TOWN_META[tp].label, TOWN_META[tp].color, countByType(state.data.towns, tp));
+    }
+
+    const fs = document.getElementById('filterStrat'); fs.innerHTML = '';
+    mkRow(fs, 'landmarks', 'Named Landmarks', '#ffd76a', state.data.landmarks.length);
+    mkRow(fs, 'sectors', 'Campaign Sectors', '#46a0ff', state.data.sectors.length);
+    mkRow(fs, 'frontlines', 'Frontline Paths', '#e8544c', state.data.frontlines.length);
+    mkRow(fs, 'battleBoxes', '10 km Battle Boxes', '#ffd24c', '');
+  }
+
+  function refreshCounts() {
+    if (!state.data) return;
+    const set = (id, v) => { const el = document.getElementById('cnt-' + id); if (el) el.textContent = v; };
+    set('road1', countByType(state.data.roads, 1));
+    set('road2', countByType(state.data.roads, 2));
+    for (const tp of [1,2,3,4,6,7,8,9,10]) set('town' + tp, countByType(state.data.towns, tp));
+    set('landmarks', state.data.landmarks.length);
+    renderLandmarkList();
+  }
+
+  function renderLandmarkList() {
+    const el = document.getElementById('lmList');
+    el.innerHTML = '';
+    const sorted = [...state.data.landmarks].map((lm, idx) => ({ lm, idx }))
+      .sort((a, b) => b.lm.tier - a.lm.tier || a.lm.name.localeCompare(b.lm.name));
+    for (const { lm, idx } of sorted) {
+      const div = document.createElement('div');
+      div.className = 'lm-item';
+      const tLabel = lm.tier >= 3 ? 'MAJOR CITY' : lm.tier === 2 ? 'KEY HUB' : 'LANDMARK';
+      div.innerHTML = `<div class="lm-name"><span class="tier-pill tier-${lm.tier}">${tLabel}</span>${escapeHtml(lm.name)}</div>
+        <div class="lm-meta">${lm.kind.toUpperCase()} · ${String(lm.gx).padStart(4,'0')} ${String(lm.gz).padStart(4,'0')}${lm.bonus ? ' · ' + escapeHtml(lm.bonus) : ''}</div>`;
+      div.addEventListener('click', () => {
+        state.selected = { kind: 'landmark', idx };
+        state.camX = lm.gx * 100;
+        state.camZ = lm.gz * 100;
+        state.pxPerM = Math.max(state.pxPerM, 0.022);
+        updateInspector();
+        render();
+      });
+      el.appendChild(div);
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function maybeSnap(wx, wz) {
+    if (!document.getElementById('snapChk').checked || !state.data) return [Math.round(wx), Math.round(wz)];
+    const tolM = 14 / state.pxPerM;
+    let best = null, bestD = tolM;
+    for (const t of state.data.towns) {
+      const d = Math.hypot(t.x - wx, t.z - wz);
+      if (d < bestD) { bestD = d; best = [t.x, t.z]; }
+    }
+    for (const r of state.data.roads) {
+      for (const pt of [[r.x1, r.z1], [r.x2, r.z2]]) {
+        const d = Math.hypot(pt[0] - wx, pt[1] - wz);
+        if (d < bestD) { bestD = d; best = pt; }
+      }
+    }
+    return best || [Math.max(0, Math.min(WORLD_M, Math.round(wx))), Math.max(0, Math.min(WORLD_M, Math.round(wz)))];
+  }
+
+  function pickAt(sx, sy) {
+    if (!state.data) return null;
+    // Landmarks first
+    if (state.filters.landmarks) {
+      for (let i = state.data.landmarks.length - 1; i >= 0; i--) {
+        const lm = state.data.landmarks[i];
+        const [px, py] = w2s(lm.gx * 100, lm.gz * 100);
+        if (Math.hypot(px - sx, py - sy) < 13) return { kind: 'landmark', idx: i };
+      }
+    }
+    // Towns next
+    for (let i = state.data.towns.length - 1; i >= 0; i--) {
+      const t = state.data.towns[i];
+      if (!state.filters['town' + t.type]) continue;
+      const [px, py] = w2s(t.x, t.z);
+      if (Math.hypot(px - sx, py - sy) < 10) return { kind: 'town', idx: i };
+    }
+    // Roads last (point-to-segment distance)
+    for (let i = state.data.roads.length - 1; i >= 0; i--) {
+      const r = state.data.roads[i];
+      if (!state.filters['road' + (r.type <= 1 ? 1 : 2)]) continue;
+      const [ax, ay] = w2s(r.x1, r.z1), [bx, by] = w2s(r.x2, r.z2);
+      const vx = bx - ax, vy = by - ay, len2 = vx * vx + vy * vy;
+      if (len2 < 1) continue;
+      const u = Math.max(0, Math.min(1, ((sx - ax) * vx + (sy - ay) * vy) / len2));
+      if (Math.hypot(sx - (ax + vx * u), sy - (ay + vy * u)) < 7) return { kind: 'road', idx: i };
+    }
+    return null;
+  }
+
+  function render() {
+    const W = window.innerWidth, H = window.innerHeight;
+    ctx.fillStyle = '#0d110f';
+    ctx.fillRect(0, 0, W, H);
+    if (!state.data) return;
+
+    const [x0, z0] = w2s(0, 0);
+    const [x1, z1] = w2s(WORLD_M, WORLD_M);
+    if (state.img) {
+      ctx.imageSmoothingEnabled = state.pxPerM < 0.03;
+      ctx.drawImage(state.img, x0, z0, x1 - x0, z1 - z0);
+    }
+    ctx.strokeStyle = 'rgba(240,190,74,0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x0, z0, x1 - x0, z1 - z0);
+
+    // MGRS adaptive grid lines
+    if (state.filters.grid) {
+      const kmStep = state.pxPerM > 0.03 ? 1 : state.pxPerM > 0.014 ? 5 : state.pxPerM > 0.006 ? 10 : 20;
+      const mStep = kmStep * 1000;
+      ctx.lineWidth = 1;
+      ctx.font = '10px monospace';
+      for (let m = 0; m <= WORLD_M; m += mStep) {
+        const major = (m % (mStep * 2)) === 0;
+        const [gx, gy] = w2s(m, m);
+        ctx.strokeStyle = state.layer === 'topo'
+          ? (major ? 'rgba(40,52,44,0.30)' : 'rgba(40,52,44,0.14)')
+          : (major ? 'rgba(235,238,210,0.22)' : 'rgba(235,238,210,0.10)');
+        if (gx >= 0 && gx <= W) {
+          ctx.beginPath(); ctx.moveTo(gx, Math.max(0, z0)); ctx.lineTo(gx, Math.min(H, z1)); ctx.stroke();
+          if (gx > 290 && gx < W - 40) {
+            ctx.fillStyle = state.layer === 'topo' ? 'rgba(30,36,30,0.75)' : 'rgba(240,238,210,0.72)';
+            ctx.fillText(String(m / 100).padStart(4, '0'), gx + 3, Math.max(66, z0 + 14));
+          }
+        }
+        if (gy >= 0 && gy <= H) {
+          ctx.beginPath(); ctx.moveTo(Math.max(0, x0), gy); ctx.lineTo(Math.min(W, x1), gy); ctx.stroke();
+        }
+      }
+    }
+
+    // Hedgerows (treerun.dat) when zoomed in enough
+    if (state.filters.hedgerows && state.pxPerM >= 0.006) {
+      ctx.strokeStyle = state.layer === 'topo' ? 'rgba(44,98,42,0.55)' : 'rgba(22,42,18,0.65)';
+      ctx.lineWidth = Math.max(1.2, state.pxPerM * 55);
+      ctx.beginPath();
+      for (const [tx, tz, mask] of state.data.hedgerows) {
+        const ax = tx * 750, az = tz * 750;
+        const [px, py] = w2s(ax, az);
+        if (px < -40 || px > W + 40 || py < -40 || py > H + 40) continue;
+        if (mask & 1) { const [bx, by] = w2s(ax + 750, az); ctx.moveTo(px, py); ctx.lineTo(bx, by); }
+        if (mask & 2) { const [bx, by] = w2s(ax, az + 750); ctx.moveTo(px, py); ctx.lineTo(bx, by); }
+        if (mask & 4) { const [bx, by] = w2s(ax + 750, az + 750); ctx.moveTo(px, py); ctx.lineTo(bx, by); }
+      }
+      ctx.stroke();
+    }
+
+    // Frontline DAT paths
+    if (state.filters.frontlines) {
+      for (const fl of state.data.frontlines) {
+        ctx.strokeStyle = fl.color + '88';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        fl.points.forEach(([x, z], i) => {
+          const [px, py] = w2s(x, z);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // Roads (cased vector lines)
+    for (const pass of [0, 1]) {
+      for (let i = 0; i < state.data.roads.length; i++) {
+        const r = state.data.roads[i];
+        const isHwy = r.type <= 1;
+        if (isHwy && !state.filters.road1) continue;
+        if (!isHwy && !state.filters.road2) continue;
+        const [ax, ay] = w2s(r.x1, r.z1), [bx, by] = w2s(r.x2, r.z2);
+        if (Math.max(ax, bx) < -20 || Math.min(ax, bx) > W + 20 || Math.max(ay, by) < -20 || Math.min(ay, by) > H + 20) continue;
+        const sel = state.selected?.kind === 'road' && state.selected.idx === i;
+        const baseW = (isHwy ? 2.6 : 1.5) * Math.min(2.2, Math.sqrt(state.pxPerM / 0.004));
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        if (pass === 0) {
+          ctx.strokeStyle = sel ? '#fff' : 'rgba(14,18,14,0.8)';
+          ctx.lineWidth = baseW + (sel ? 4 : 2);
+        } else {
+          ctx.strokeStyle = sel ? '#ffdd55' : (isHwy ? '#e89b46' : '#c9b386');
+          ctx.lineWidth = baseW;
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Active road preview
+    if (state.roadStart && state.hover) {
+      const [ax, ay] = w2s(state.roadStart.x, state.roadStart.z);
+      const [bx, by] = w2s(state.hover.x, state.hover.z);
+      ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Towns & military sites
+    for (let i = 0; i < state.data.towns.length; i++) {
+      const t = state.data.towns[i];
+      if (!state.filters['town' + t.type]) continue;
+      const [px, py] = w2s(t.x, t.z);
+      if (px < -30 || px > W + 30 || py < -30 || py > H + 30) continue;
+      const meta = TOWN_META[t.type] || { color: '#ccc', r: 4 };
+      const sel = state.selected?.kind === 'town' && state.selected.idx === i;
+      const sc = Math.min(2.2, Math.max(0.75, Math.sqrt(state.pxPerM / 0.006)));
+      const r = meta.r * sc;
+
+      if (sel) {
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(px, py, r + 6, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.fillStyle = meta.color;
+      ctx.strokeStyle = '#111512';
+      ctx.lineWidth = 1.4;
+      if (t.type === 4) {
+        // Airfield runway cross
+        ctx.fillStyle = 'rgba(20,40,68,0.85)';
+        ctx.beginPath(); ctx.arc(px, py, r + 2, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#75baff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px - r, py + r * 0.6); ctx.lineTo(px + r, py - r * 0.6); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(px - r * 0.4, py - r * 0.7); ctx.lineTo(px + r * 0.4, py + r * 0.7); ctx.stroke();
+      } else if (t.type === 6) {
+        // SAM radar circle + dot
+        ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,93,85,0.45)'; ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(px, py, r + 5, 0, Math.PI * 2); ctx.stroke();
+      } else if (t.type === 8) {
+        // Industrial diamond
+        ctx.beginPath(); ctx.moveTo(px, py - r); ctx.lineTo(px + r, py); ctx.lineTo(px, py + r); ctx.lineTo(px - r, py); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      } else if (t.type === 1) {
+        // Major city cluster footprint
+        ctx.fillStyle = 'rgba(255,212,102,0.18)';
+        ctx.beginPath(); ctx.arc(px, py, r * 2.1, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = meta.color;
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+        ctx.strokeRect(px - r, py - r, r * 2, r * 2);
+      } else {
+        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+        ctx.strokeRect(px - r, py - r, r * 2, r * 2);
+      }
+    }
+
+    // Connected campaign sectors network
+    if (state.filters.sectors && state.data.sectors.length) {
+      const byF = {};
+      for (const s of state.data.sectors) { (byF[s.front] ||= []).push(s); }
+      ctx.lineWidth = 2;
+      for (const list of Object.values(byF)) {
+        list.sort((a, b) => a.depth - b.depth);
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.beginPath();
+        list.forEach((s, i) => {
+          const [px, py] = w2s(s.gx * 100, s.gz * 100);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      for (const s of state.data.sectors) {
+        const [px, py] = w2s(s.gx * 100, s.gz * 100);
+        const col = s.owner === 'blue' ? '#46a0ff' : s.owner === 'red' ? '#e8544c' : '#ffd24c';
+        ctx.fillStyle = col; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+
+    // 10 km Battle Box around selected object or hovered landmark
+    if (state.filters.battleBoxes && state.showBattleBox && state.selected) {
+      let bx = null, bz = null;
+      if (state.selected.kind === 'town') {
+        const t = state.data.towns[state.selected.idx]; if (t) { bx = t.x; bz = t.z; }
+      } else if (state.selected.kind === 'landmark') {
+        const lm = state.data.landmarks[state.selected.idx]; if (lm) { bx = lm.gx * 100; bz = lm.gz * 100; }
+      }
+      if (bx !== null) {
+        const [lx, ty] = w2s(bx - 5000, bz - 5000);
+        const [rx, by] = w2s(bx + 5000, bz + 5000);
+        ctx.fillStyle = 'rgba(255,210,76,0.08)';
+        ctx.fillRect(lx, ty, rx - lx, by - ty);
+        ctx.strokeStyle = '#ffd24c'; ctx.lineWidth = 1.8; ctx.setLineDash([8, 5]);
+        ctx.strokeRect(lx, ty, rx - lx, by - ty);
+        ctx.setLineDash([]);
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillStyle = '#ffd24c';
+        ctx.fillText('10 KM F3 BATTLE BOX', lx + 6, ty - 6);
+      }
+    }
+
+    // Named Major Cities & Landmarks pins + labels
+    if (state.filters.landmarks) {
+      for (let i = 0; i < state.data.landmarks.length; i++) {
+        const lm = state.data.landmarks[i];
+        const [px, py] = w2s(lm.gx * 100, lm.gz * 100);
+        if (px < -100 || px > W + 100 || py < -40 || py > H + 40) continue;
+        const sel = state.selected?.kind === 'landmark' && state.selected.idx === i;
+        // Tier 1 hides label when zoomed way out to stay uncluttered.
+        const showLabel = lm.tier >= 2 || state.pxPerM > 0.0085 || sel;
+        const col = lm.tier >= 3 ? '#ffd76a' : lm.tier === 2 ? '#6db8ff' : '#d8dfd4';
+
+        // Star for major city, diamond for key landmark, dot for notable
+        ctx.save();
+        ctx.translate(px, py);
+        if (sel) {
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.fillStyle = col; ctx.strokeStyle = '#111613'; ctx.lineWidth = 1.6;
+        if (lm.tier >= 3) {
+          ctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const ang = -Math.PI / 2 + k * Math.PI / 5;
+            const rad = (k % 2 === 0) ? 8.5 : 4;
+            if (k === 0) ctx.moveTo(Math.cos(ang)*rad, Math.sin(ang)*rad);
+            else ctx.lineTo(Math.cos(ang)*rad, Math.sin(ang)*rad);
+          }
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+        } else if (lm.tier === 2) {
+          ctx.beginPath(); ctx.moveTo(0,-7); ctx.lineTo(7,0); ctx.lineTo(0,7); ctx.lineTo(-7,0); ctx.closePath();
+          ctx.fill(); ctx.stroke();
+        } else {
+          ctx.beginPath(); ctx.arc(0, 0, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+
+        if (showLabel) {
+          ctx.font = lm.tier >= 3 ? 'bold 12px sans-serif' : '600 10.5px sans-serif';
+          const tw = ctx.measureText(lm.name).width;
+          ctx.fillStyle = 'rgba(14,18,15,0.82)';
+          ctx.fillRect(px - tw / 2 - 4, py + 10, tw + 8, 16);
+          ctx.fillStyle = col;
+          ctx.fillText(lm.name, px - tw / 2, py + 22);
+        }
+      }
+    }
+
+    // Scale bar (bottom-right above zoom buttons)
+    const zoomRatio = state.pxPerM / 0.004;
+    document.getElementById('stZoom').textContent = `${zoomRatio.toFixed(1)}×`;
+    const targetKm = zoomRatio > 6 ? 1 : zoomRatio > 2.8 ? 5 : zoomRatio > 1.2 ? 10 : 20;
+    const barPx = targetKm * 1000 * state.pxPerM;
+    const bx = W - 64 - barPx, by = H - 46;
+    ctx.fillStyle = 'rgba(14,18,15,0.78)';
+    ctx.fillRect(bx - 8, by - 16, barPx + 16, 26);
+    ctx.strokeStyle = '#eef2e6'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx, by - 2); ctx.lineTo(bx, by + 3); ctx.lineTo(bx + barPx, by + 3); ctx.lineTo(bx + barPx, by - 2); ctx.stroke();
+    ctx.font = 'bold 10px monospace'; ctx.fillStyle = '#eef2e6';
+    ctx.fillText(`${targetKm} km`, bx + barPx / 2 - 14, by - 4);
+  }
+
+  function updateInspector() {
+    const el = document.getElementById('inspector');
+    if (!state.selected || !state.data) { el.classList.remove('open'); return; }
+    const { kind, idx } = state.selected;
+    if (kind === 'town') {
+      const t = state.data.towns[idx]; if (!t) { el.classList.remove('open'); return; }
+      el.innerHTML = `
+        <div class="sec-title" style="margin-top:0">Map Object #${idx}</div>
+        <div class="field"><label>Type</label>
+          <select id="insType">${[1,2,3,4,6,7,8,9,10].map(tp => `<option value="${tp}" ${t.type===tp?'selected':''}>${TOWN_META[tp].label}</option>`).join('')}</select>
+        </div>
+        <div class="row2">
+          <div class="field"><label>X (meters)</label><input id="insX" type="number" value="${t.x}" min="0" max="192000"></div>
+          <div class="field"><label>Z (meters)</label><input id="insZ" type="number" value="${t.z}" min="0" max="192000"></div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button id="insPromote" style="flex:1">Promote to Landmark</button>
+          <button id="insDel" class="danger">Delete</button>
+        </div>
+        <div id="insSuit" class="suit-box">Sampling terrain…</div>`;
+      el.classList.add('open');
+      el.querySelector('#insType').onchange = (e) => { pushUndo(); t.type = +e.target.value; refreshCounts(); render(); };
+      el.querySelector('#insX').onchange = (e) => { pushUndo(); t.x = Math.max(0, Math.min(WORLD_M, +e.target.value)); render(); sampleSuit(t.x, t.z); };
+      el.querySelector('#insZ').onchange = (e) => { pushUndo(); t.z = Math.max(0, Math.min(WORLD_M, +e.target.value)); render(); sampleSuit(t.x, t.z); };
+      el.querySelector('#insPromote').onclick = () => {
+        pushUndo();
+        const kMap = {1:'city',2:'city',3:'city',4:'airbase',6:'sam',7:'depot',8:'industrial',9:'crossing',10:'ridge'};
+        state.data.landmarks.push({
+          tier: t.type === 1 ? 3 : (t.type === 4 || t.type >= 6) ? 2 : 1,
+          kind: kMap[t.type] || 'city',
+          gx: Math.round(t.x / 100), gz: Math.round(t.z / 100),
+          name: TOWN_META[t.type]?.label.replace(/ \(T\d+\)/,'') || 'New Landmark',
+          bonus: 'Key strategic sector',
+        });
+        state.selected = { kind: 'landmark', idx: state.data.landmarks.length - 1 };
+        refreshCounts(); updateInspector(); render();
+      };
+      el.querySelector('#insDel').onclick = () => { pushUndo(); state.data.towns.splice(idx, 1); state.selected = null; refreshCounts(); updateInspector(); render(); };
+      sampleSuit(t.x, t.z);
+    } else if (kind === 'landmark') {
+      const lm = state.data.landmarks[idx]; if (!lm) { el.classList.remove('open'); return; }
+      el.innerHTML = `
+        <div class="sec-title" style="margin-top:0">Named Landmark</div>
+        <div class="field"><label>Name</label><input id="insName" type="text" value="${escapeHtml(lm.name)}"></div>
+        <div class="row2">
+          <div class="field"><label>Tier</label>
+            <select id="insTier">
+              <option value="3" ${lm.tier===3?'selected':''}>3 — Major City</option>
+              <option value="2" ${lm.tier===2?'selected':''}>2 — Key Hub</option>
+              <option value="1" ${lm.tier===1?'selected':''}>1 — Landmark</option>
+            </select>
+          </div>
+          <div class="field"><label>Kind</label>
+            <select id="insKind">${LM_KINDS.map(k => `<option value="${k}" ${lm.kind===k?'selected':''}>${k}</option>`).join('')}</select>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field"><label>Grid X (0..1920)</label><input id="insGX" type="number" value="${lm.gx}" min="0" max="1920"></div>
+          <div class="field"><label>Grid Z (0..1920)</label><input id="insGZ" type="number" value="${lm.gz}" min="0" max="1920"></div>
+        </div>
+        <div class="field"><label>Stakes / Bonus Description</label><textarea id="insBonus" rows="2">${escapeHtml(lm.bonus)}</textarea></div>
+        <div style="display:flex;gap:6px">
+          <button id="insZoom" style="flex:1">Zoom Battle Box</button>
+          <button id="insDel" class="danger">Delete</button>
+        </div>
+        <div id="insSuit" class="suit-box">Sampling terrain…</div>`;
+      el.classList.add('open');
+      el.querySelector('#insName').oninput = (e) => { setDirty(true); lm.name = e.target.value; renderLandmarkList(); render(); };
+      el.querySelector('#insTier').onchange = (e) => { pushUndo(); lm.tier = +e.target.value; renderLandmarkList(); render(); };
+      el.querySelector('#insKind').onchange = (e) => { pushUndo(); lm.kind = e.target.value; renderLandmarkList(); render(); };
+      el.querySelector('#insGX').onchange = (e) => { pushUndo(); lm.gx = Math.max(0, Math.min(1920, +e.target.value)); render(); sampleSuit(lm.gx * 100, lm.gz * 100); };
+      el.querySelector('#insGZ').onchange = (e) => { pushUndo(); lm.gz = Math.max(0, Math.min(1920, +e.target.value)); render(); sampleSuit(lm.gx * 100, lm.gz * 100); };
+      el.querySelector('#insBonus').oninput = (e) => { setDirty(true); lm.bonus = e.target.value; };
+      el.querySelector('#insZoom').onclick = () => { state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.042; render(); };
+      el.querySelector('#insDel').onclick = () => { pushUndo(); state.data.landmarks.splice(idx, 1); state.selected = null; refreshCounts(); updateInspector(); render(); };
+      sampleSuit(lm.gx * 100, lm.gz * 100);
+    } else if (kind === 'road') {
+      const r = state.data.roads[idx]; if (!r) { el.classList.remove('open'); return; }
+      const lenKm = (Math.hypot(r.x2 - r.x1, r.z2 - r.z1) / 1000).toFixed(2);
+      el.innerHTML = `
+        <div class="sec-title" style="margin-top:0">Road Segment #${idx}</div>
+        <div class="field"><label>Class</label>
+          <select id="insRT">
+            <option value="1" ${r.type<=1?'selected':''}>Highway (ROAD 1)</option>
+            <option value="2" ${r.type>=2?'selected':''}>Secondary Road (ROAD 2)</option>
+          </select>
+        </div>
+        <div class="suit-box">Length: <b>${lenKm} km</b><br>From: ${r.x1}, ${r.z1} m<br>To: ${r.x2}, ${r.z2} m</div>
+        <button id="insDel" class="danger" style="width:100%;margin-top:8px">Delete Road</button>`;
+      el.classList.add('open');
+      el.querySelector('#insRT').onchange = (e) => { pushUndo(); r.type = +e.target.value; refreshCounts(); render(); };
+      el.querySelector('#insDel').onclick = () => { pushUndo(); state.data.roads.splice(idx, 1); state.selected = null; refreshCounts(); updateInspector(); render(); };
+    }
+  }
+
+  async function sampleSuit(x, z) {
+    const box = document.getElementById('insSuit');
+    if (!box) return;
+    try {
+      const s = await (await fetch(`/api/world/${encodeURIComponent(state.world)}/sample?x=${Math.round(x)}&z=${Math.round(z)}`)).json();
+      box.innerHTML = `Terrain: <b>${s.terrain}</b> · Elev <b>${s.height}</b> · Slope <b>${s.slope}</b><br>`
+        + `Small site: <b class="${s.goodSmallSite?'ok':'bad'}">${s.goodSmallSite?'YES':'NO'}</b> · `
+        + `Airfield/Large: <b class="${s.goodLargeSite?'ok':'warn'}">${s.goodLargeSite?'FLAT':'ROUGH/TREE/WATER'}</b>`
+        + (s.waterNear ? `<br><span class="bad">⚠ Water tile nearby</span>` : '');
+    } catch {}
+  }
+
+  // Pointer & mouse interactions
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !state.data) return;
+    const [wx, wz] = s2w(e.clientX, e.clientY);
+    if (state.tool === 'select') {
+      const hit = pickAt(e.clientX, e.clientY);
+      if (hit && hit.kind !== 'road') {
+        state.selected = hit;
+        state.dragging = true;
+        state.dragItem = true;
+        state.dragStart = [e.clientX, e.clientY];
+        pushUndo();
+        updateInspector();
+        render();
+        return;
+      }
+      if (hit) {
+        state.selected = hit; updateInspector(); render(); return;
+      }
+      state.dragging = true;
+      state.dragItem = false;
+      state.dragStart = [e.clientX, e.clientY];
+      state.camStart = [state.camX, state.camZ];
+      canvas.classList.add('dragging');
+      return;
+    }
+    if (state.tool === 'delete') {
+      const hit = pickAt(e.clientX, e.clientY);
+      if (!hit) return;
+      pushUndo();
+      if (hit.kind === 'town') state.data.towns.splice(hit.idx, 1);
+      else if (hit.kind === 'road') state.data.roads.splice(hit.idx, 1);
+      else if (hit.kind === 'landmark') state.data.landmarks.splice(hit.idx, 1);
+      state.selected = null;
+      refreshCounts(); updateInspector(); render();
+      return;
+    }
+    if (state.tool === 'road1' || state.tool === 'road2') {
+      const [sx, sz] = maybeSnap(wx, wz);
+      if (!state.roadStart) {
+        state.roadStart = { x: sx, z: sz };
+      } else {
+        pushUndo();
+        state.data.roads.push({ type: state.tool === 'road1' ? 1 : 2, x1: state.roadStart.x, z1: state.roadStart.z, x2: sx, z2: sz });
+        state.roadStart = null;
+        refreshCounts();
+      }
+      render();
+      return;
+    }
+    if (state.tool.startsWith('town')) {
+      const tp = +state.tool.slice(4);
+      const x = Math.max(0, Math.min(WORLD_M, Math.round(wx)));
+      const z = Math.max(0, Math.min(WORLD_M, Math.round(wz)));
+      pushUndo();
+      state.data.towns.push({ type: tp, x, z });
+      state.selected = { kind: 'town', idx: state.data.towns.length - 1 };
+      refreshCounts(); updateInspector(); render();
+      return;
+    }
+    if (state.tool === 'landmark') {
+      const gx = Math.max(0, Math.min(1920, Math.round(wx / 100)));
+      const gz = Math.max(0, Math.min(1920, Math.round(wz / 100)));
+      pushUndo();
+      state.data.landmarks.push({ tier: 2, kind: 'city', gx, gz, name: 'New Landmark', bonus: 'Strategic objective' });
+      state.selected = { kind: 'landmark', idx: state.data.landmarks.length - 1 };
+      refreshCounts(); updateInspector(); render();
+    }
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    const [wx, wz] = s2w(e.clientX, e.clientY);
+    state.hover = { x: wx, z: wz };
+    if (state.dragging && state.dragItem && state.selected) {
+      const clampedX = Math.max(0, Math.min(WORLD_M, Math.round(wx)));
+      const clampedZ = Math.max(0, Math.min(WORLD_M, Math.round(wz)));
+      if (state.selected.kind === 'town') {
+        state.data.towns[state.selected.idx].x = clampedX;
+        state.data.towns[state.selected.idx].z = clampedZ;
+      } else if (state.selected.kind === 'landmark') {
+        state.data.landmarks[state.selected.idx].gx = Math.round(clampedX / 100);
+        state.data.landmarks[state.selected.idx].gz = Math.round(clampedZ / 100);
+      }
+      render();
+      return;
+    }
+    if (state.dragging && state.camStart) {
+      state.camX = state.camStart[0] - (e.clientX - state.dragStart[0]) / state.pxPerM;
+      state.camZ = state.camStart[1] - (e.clientY - state.dragStart[1]) / state.pxPerM;
+      render();
+      return;
+    }
+    if (state.roadStart) render();
+    const cx = Math.max(0, Math.min(WORLD_M, Math.round(wx)));
+    const cz = Math.max(0, Math.min(WORLD_M, Math.round(wz)));
+    document.getElementById('stGrid').textContent = `${String(Math.floor(cx/100)).padStart(4,'0')} ${String(Math.floor(cz/100)).padStart(4,'0')}`;
+    document.getElementById('stM').textContent = `${cx}, ${cz}`;
+    clearTimeout(sampleTimer);
+    sampleTimer = setTimeout(async () => {
+      try {
+        const s = await (await fetch(`/api/world/${encodeURIComponent(state.world)}/sample?x=${cx}&z=${cz}`)).json();
+        document.getElementById('stTerr').textContent = s.terrain;
+        document.getElementById('stElev').textContent = s.height;
+      } catch {}
+    }, 90);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (state.dragItem) updateInspector();
+    state.dragging = false; state.dragItem = false;
+    canvas.classList.remove('dragging');
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18);
+  }, { passive: false });
+
+  canvas.addEventListener('dblclick', (e) => {
+    if (state.tool !== 'select') return;
+    zoomAt(e.clientX, e.clientY, 2.2);
+  });
+
+  // UI controls
+  document.getElementById('worldSel').onchange = (e) => loadWorld(e.target.value);
+  document.querySelectorAll('#layerSeg button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#layerSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.layer = btn.dataset.layer;
+      loadLayerImage(state.world, state.layer);
+    };
+  });
+  document.querySelectorAll('#leftDrawer .tabs button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#leftDrawer .tabs button').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('#leftDrawer .pane').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    };
+  });
+  document.querySelectorAll('[data-tool]').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('[data-tool]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.tool = btn.dataset.tool;
+      state.roadStart = null;
+      canvas.className = state.tool === 'select' ? '' :
+        state.tool === 'delete' ? 'tool-delete' :
+        state.tool.startsWith('road') ? 'tool-road' : 'tool-place';
+      render();
+    };
+  });
+  document.getElementById('fitBtn').onclick = fitWorld;
+  document.getElementById('zoomInBtn').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.35);
+  document.getElementById('zoomOutBtn').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.35);
+  document.getElementById('zoomBoxBtn').onclick = () => { state.showBattleBox = !state.showBattleBox; render(); };
+
+  document.getElementById('undoBtn').onclick = () => {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(snapshot());
+    restore(state.undoStack.pop());
+  };
+  document.getElementById('redoBtn').onclick = () => {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(snapshot());
+    restore(state.redoStack.pop());
+  };
+
+  document.getElementById('saveBtn').onclick = async () => {
+    try {
+      const res = await fetch(`/api/world/${encodeURIComponent(state.world)}/save`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ towns: state.data.towns, roads: state.data.roads, landmarks: state.data.landmarks }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Save failed');
+      setDirty(false);
+      showToast(`Saved ${json.savedTowns} towns, ${json.savedRoads} roads, ${json.savedLandmarks} landmarks (backup created).`);
+    } catch (err) {
+      showToast('Save error: ' + err.message, true);
+    }
+  };
+
+  document.getElementById('exportBtn').onclick = () => {
+    const blob = new Blob([JSON.stringify({ world: state.world, towns: state.data.towns, roads: state.data.roads, landmarks: state.data.landmarks }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${state.world}_map.json`;
+    a.click();
+  };
+
+  document.getElementById('searchBox').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !state.data) return;
+    const q = e.target.value.trim();
+    const gm = q.match(/^(\d{1,4})\s+(\d{1,4})$/);
+    if (gm) {
+      state.camX = +gm[1] * 100; state.camZ = +gm[2] * 100; state.pxPerM = 0.024;
+      render(); return;
+    }
+    const low = q.toLowerCase();
+    const lmIdx = state.data.landmarks.findIndex(l => l.name.toLowerCase().includes(low));
+    if (lmIdx >= 0) {
+      const lm = state.data.landmarks[lmIdx];
+      state.selected = { kind: 'landmark', idx: lmIdx };
+      state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.024;
+      updateInspector(); render(); return;
+    }
+    const sec = state.data.sectors.find(s => s.name.toLowerCase().includes(low));
+    if (sec) {
+      state.camX = sec.gx * 100; state.camZ = sec.gz * 100; state.pxPerM = 0.024;
+      render(); return;
+    }
+    showToast(`No landmark or sector matching "${q}"`, true);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'Escape') {
+      state.roadStart = null;
+      document.querySelector('[data-tool="select"]').click();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault(); document.getElementById('undoBtn').click();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault(); document.getElementById('redoBtn').click();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault(); document.getElementById('saveBtn').click();
+    }
+  });
+
+  resize();
+  loadWorlds();
+})();
+</script>
+</body>
+</html>
