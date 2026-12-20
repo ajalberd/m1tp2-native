@@ -138,7 +138,38 @@ struct DynamicCampaignSlot {
 
     void ensureWorld() {
         ensureOob();
-        if (worldInitialized) return;
+        if (worldInitialized) {
+            // Auto-migrate older Poland saves to real-geography sector coordinates & names
+            // while preserving 100% of live owner, control, damage, fortified, and battle stats.
+            if (theaterId == 1) {
+                Sector canon[kMaxSectors]{};
+                seedSectors(canon, 1);
+                bool migrated = false;
+                for (int i = 0; i < kMaxSectors; ++i) {
+                    if (!sectors[i].valid || !canon[i].valid) continue;
+                    if (sectors[i].gx != canon[i].gx || sectors[i].gz != canon[i].gz ||
+                        std::strcmp(sectors[i].name, canon[i].name) != 0) {
+                        std::memcpy(sectors[i].name, canon[i].name, sizeof sectors[i].name);
+                        sectors[i].gx    = canon[i].gx;
+                        sectors[i].gz    = canon[i].gz;
+                        sectors[i].kind  = canon[i].kind;
+                        sectors[i].value = canon[i].value;
+                        migrated = true;
+                    }
+                }
+                if (migrated) {
+                    for (auto& m : missions) {
+                        if (!m.valid || m.sectorIdx >= kMaxSectors) continue;
+                        const char* sn = sectors[m.sectorIdx].name;
+                        const char* verb = (m.opKind == 2) ? "Hold"
+                                         : (m.opKind == 3) ? "Seize"
+                                         : (m.opKind == 1) ? "Raid" : "Push";
+                        std::snprintf(m.title, sizeof m.title, "%s %s", verb, sn);
+                    }
+                }
+            }
+            return;
+        }
         seedSectors(sectors, theaterId);
         economy = DynamicEconomy{};
         economy.rngSeed = campaignKey ? (campaignKey ^ 0xA5A55A5Au) : 0x20261219u;

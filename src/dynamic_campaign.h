@@ -12,6 +12,7 @@ struct ActiveMission {
     bool    valid         = false;
     uint8_t missionIdx    = 0;
     uint8_t sectorIdx     = kNoSector;
+    uint8_t sectorKind    = 0;
     uint8_t front         = 0;
     uint8_t redFormation  = kNoFormation;
     uint8_t blueFormation = kNoFormation;

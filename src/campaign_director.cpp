@@ -1576,7 +1576,18 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     out.redGridX = finalRedX;
     out.redGridZ = finalRedZ;
     out.attackHdgDeg = attackHeading;
-    out.siteType = defending ? 10 : (sel.needsLiveSite ? sel.liveSiteType : 0);
+    auto resolveLiveSite = [&]() -> int {
+        if (defending) return (effectiveOpKind == 6) ? 10 : 0;
+        if (sel.needsLiveSite && sel.liveSiteType > 0) return sel.liveSiteType;
+        if (hasDyn) {
+            auto sk = static_cast<dynamic::SectorKind>(dynM->sectorKind);
+            if (sk == dynamic::SectorKind::Depot) return 7;    // Fortified Supply Depot right on objective
+            if (sk == dynamic::SectorKind::Ridge || sk == dynamic::SectorKind::Crossing)
+                return 10; // Fortified enemy hull-down berm line + command tent on ridge/junction
+        }
+        return 0;
+    };
+    out.siteType = resolveLiveSite();
     std::snprintf(out.world, sizeof out.world, "%s", pb.world.c_str());
     if (dynM) {
         std::snprintf(out.sectorName, sizeof out.sectorName, "%s", dynM->sectorName);
@@ -1755,13 +1766,18 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     auto clampInMapZ = [&](int z) { return ClampGrid(std::clamp(z, finalBfZ - 36, finalBfZ + 36)); };
 
     // Live custom site request (built in Hook_PostObjectsLoad).
-    // Never build an offensive raid site (SRBM depot / SA-3 site / fuel hub) on a Hold defense sector.
-    if (sel.needsLiveSite && sel.liveSiteType > 0 && !(defending && effectiveOpKind != sel.opKind)) {
-        if (sel.liveSiteType == 10) {
+    // Guarantees Depot sectors always have a real 3D fortified supply depot (TOWN 7),
+    // Defense sectors get friendly hull-down berms (TOWN 10) at player start, and
+    // Ridge/Junction assaults get enemy-held fortified berms (TOWN 10) at the objective!
+    if (layout.siteType > 0) {
+        if (layout.siteType == 10 && defending) {
             float facing = std::atan2(dirZ, dirX);
             g_pendingSite = {true, 10, finalBlueX * 25600, finalBlueZ * 25600, facing};
+        } else if (layout.siteType == 10) {
+            float facing = std::atan2(-dirZ, -dirX); // Enemy berms face toward approaching BLUE!
+            g_pendingSite = {true, 10, finalObjX * 25600, finalObjZ * 25600, facing};
         } else {
-            g_pendingSite = {true, sel.liveSiteType, finalObjX * 25600, finalObjZ * 25600, 0.0f};
+            g_pendingSite = {true, layout.siteType, finalObjX * 25600, finalObjZ * 25600, 0.0f};
         }
     }
 

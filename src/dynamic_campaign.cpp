@@ -34,6 +34,7 @@ ActiveMission buildActiveMissionLocked(const DynamicCampaignSlot& s, int idx) {
     out.valid         = true;
     out.missionIdx    = uint8_t(idx);
     out.sectorIdx     = m.sectorIdx;
+    out.sectorKind    = sec.kind;
     out.front         = m.front;
     out.redFormation  = m.redFormation;
     out.blueFormation = m.blueFormation;
