@@ -1525,15 +1525,57 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const bool hasAirbaseCtrl = (ts.airbaseControlTurns > 0);
     const bool hasReconIntel = (ts.reconIntelTurns > 0);
 
-    const int shiftX = sel.shiftX;
-    const int shiftZ = sel.shiftZ;
-    const int finalObjX  = sel.objGridX;
-    const int finalObjZ  = sel.objGridZ;
+    dynamic::ActiveMission dynMission{};
+    const bool hasDynMission = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) && dynamic::activeMission(dynMission);
+    int shiftX = sel.shiftX;
+    int shiftZ = sel.shiftZ;
+    int finalObjX  = sel.objGridX;
+    int finalObjZ  = sel.objGridZ;
+    if (hasDynMission && dynMission.gx > 0 && dynMission.gz > 0) {
+        int relShiftX = dynMission.gx - g_parsed.bx;
+        int relShiftZ = dynMission.gz - g_parsed.bz;
+        ClampShiftForBattle(g_parsed, g_parsed.bx, g_parsed.bz, relShiftX, relShiftZ);
+        auto relTerr = LoadWorldTerrain(gameRoot, g_parsed.world);
+        int candObjX = ClampGrid(g_parsed.bx + relShiftX);
+        int candObjZ = ClampGrid(g_parsed.bz + relShiftZ);
+        if (relTerr.valid() && !relTerr.isOpenSite(candObjX, candObjZ, 220.f)) {
+            bool moved = false;
+            for (int r = 1; r <= 24 && !moved; ++r) {
+                for (int dz = -r; dz <= r && !moved; ++dz) {
+                    for (int dx = -r; dx <= r && !moved; ++dx) {
+                        if (std::abs(dx) != r && std::abs(dz) != r) continue;
+                        int nx = ClampGrid(candObjX + dx), nz = ClampGrid(candObjZ + dz);
+                        if (relTerr.isOpenSite(nx, nz, 180.f)) {
+                            relShiftX = nx - g_parsed.bx;
+                            relShiftZ = nz - g_parsed.bz;
+                            ClampShiftForBattle(g_parsed, g_parsed.bx, g_parsed.bz, relShiftX, relShiftZ);
+                            candObjX = ClampGrid(g_parsed.bx + relShiftX);
+                            candObjZ = ClampGrid(g_parsed.bz + relShiftZ);
+                            moved = true;
+                        }
+                    }
+                }
+            }
+        }
+        shiftX = relShiftX;
+        shiftZ = relShiftZ;
+        finalObjX = candObjX;
+        finalObjZ = candObjZ;
+        g_activeOffer.shiftX = shiftX;
+        g_activeOffer.shiftZ = shiftZ;
+        g_activeOffer.objGridX = finalObjX;
+        g_activeOffer.objGridZ = finalObjZ;
+        g_activeOffer.landmarkGx = finalObjX;
+        g_activeOffer.landmarkGz = finalObjZ;
+        LogPrintf("[DIRECTOR] Dynamic sector relocate: %s (front=%d) target=(%d,%d) shift=(%+d,%+d) -> obj=(%d,%d)\n",
+                  dynMission.sectorName, dynMission.front, dynMission.gx, dynMission.gz,
+                  shiftX, shiftZ, finalObjX, finalObjZ);
+    }
     const int finalBlueX = ClampGrid(g_parsed.blueX + shiftX);
     const int finalBlueZ = ClampGrid(g_parsed.blueZ + shiftZ);
     const int finalRedX  = ClampGrid(g_parsed.redX + shiftX);
     const int finalRedZ  = ClampGrid(g_parsed.redZ + shiftZ);
-    const bool defending = sel.opKind==6 || sel.opKind==9;
+    const bool defending = (sel.opKind==6 || sel.opKind==9 || (hasDynMission && dynMission.opKind==2));
     const bool spoiling = g_board.isDefense && !defending;
     float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
     float dirZ = float((defending ? finalRedZ : finalObjZ) - finalBlueZ);
@@ -1805,14 +1847,20 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     int dynRedPids[8]{}, dynRedCounts[8]{}, dynRedCount = 0;
     char dynRedName[32]{};
     if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
-        CampaignSnapshot dynSnap{};
-        CampaignGetSnapshot(dynSnap);
-        int pf = dynSnap.valid ? dynSnap.playerFront : 0;
+        int pf = hasDynMission ? int(dynMission.front) : 0;
+        int explicitRed = hasDynMission ? int(dynMission.redFormation) : -1;
+        if (!hasDynMission) {
+            CampaignSnapshot dynSnap{};
+            CampaignGetSnapshot(dynSnap);
+            if (dynSnap.valid) pf = dynSnap.playerFront;
+        }
         dynRedCount = dynamic::planEnemyPlatoons(pf, std::min(maxStockRedPlt, 8),
-                                                 dynRedPids, dynRedCounts, dynRedName, sizeof dynRedName);
+                                                 dynRedPids, dynRedCounts, dynRedName, sizeof dynRedName,
+                                                 explicitRed);
         if (dynRedCount > 0) {
             maxStockRedPlt = dynRedCount;
-            LogPrintf("[DIRECTOR] Dynamic OOB: %s supplies %d combat platoon(s)\n", dynRedName, dynRedCount);
+            LogPrintf("[DIRECTOR] Dynamic OOB: %s (front %d) supplies %d combat platoon(s)\n",
+                      dynRedName, pf, dynRedCount);
         }
     }
     const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
@@ -1983,7 +2031,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             }
             out += line + "\r\n";
             char obuf[128];
-            std::snprintf(obuf, sizeof obuf, "OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS %d %d\r\n", sel.objGridX, sel.objGridZ);
+            std::snprintf(obuf, sizeof obuf, "OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS %d %d\r\n", finalObjX, finalObjZ);
             out += obuf;
             injectedObj = true;
             continue;
@@ -2012,8 +2060,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     g_activeOp.difficulty = sel.difficulty;
     g_activeOp.airPolicy = sel.airPolicy;
     std::snprintf(g_activeOp.posture, sizeof g_activeOp.posture, "%s", sel.posture);
-    std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s", sel.title);
-    std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s", sel.landmark);
+    std::snprintf(g_activeOp.title, sizeof g_activeOp.title, "%s",
+                  hasDynMission && dynMission.title[0] ? dynMission.title : sel.title);
+    std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s",
+                  hasDynMission && dynMission.sectorName[0] ? dynMission.sectorName : sel.landmark);
     std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", sel.hvts);
     std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
     SyncRequisitionSummaryLocked();
@@ -2021,8 +2071,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", sel.rewardNote);
     std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", sel.summary);
     std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", g_parsed.world.c_str());
-    g_activeOp.objGridX = sel.objGridX;
-    g_activeOp.objGridZ = sel.objGridZ;
+    g_activeOp.objGridX = finalObjX;
+    g_activeOp.objGridZ = finalObjZ;
 
     g_hvtStatus = DirectorHvtStatus{};
     g_hvtUnitMask = HvtMaskForOp(sel.opKind, g_hvtStatus.label, sizeof g_hvtStatus.label);
@@ -2031,8 +2081,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     g_cachedRedirect = outPath;
     g_battleDirty = false;
     LogPrintf("[DIRECTOR] Built Op #%d [%s] (%s) diff=%d airPol=%d on %s grid(%d,%d) [shift %+d,%+d] liveSite=%d -> %s\n",
-              sel.opKind, sel.posture, sel.title, sel.difficulty, sel.airPolicy,
-              g_parsed.world.c_str(), sel.objGridX, sel.objGridZ, shiftX, shiftZ,
+              sel.opKind, sel.posture, g_activeOp.title, sel.difficulty, sel.airPolicy,
+              g_parsed.world.c_str(), finalObjX, finalObjZ, shiftX, shiftZ,
               g_pendingSite.valid ? g_pendingSite.type : 0, outPath.c_str());
     return true;
 }
@@ -2594,6 +2644,16 @@ void CampaignDirectorSelectOffer(int idx) {
                   idx, sel.posture, sel.title, g_board.reqBudget);
     }
     LeaveCriticalSection(&g_dirLock);
+}
+
+bool CampaignDirectorRebuildForSelectedMission() {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    g_battleDirty = true;
+    const std::string root = GetGameRoot();
+    bool ok = GenerateEnhancedBattleLocked(root + "\\Game\\battle.txt", root);
+    LeaveCriticalSection(&g_dirLock);
+    return ok;
 }
 
 void CampaignDirectorGetTheaterSummary(DirectorTheaterSummary& out) {

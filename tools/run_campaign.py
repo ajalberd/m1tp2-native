@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", seconds=20, timeout=600, keep=False, capture_board=False):
+def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", pick_front="", seconds=20, timeout=600, keep=False, capture_board=False):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="campaign-", dir=output))
@@ -33,6 +33,7 @@ def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_re
     env = dict(os.environ, M1TP2_CAMPAIGN_SCRIPT=script, M1TP2_CAMPAIGN_DEPLOY=deploy,
                M1TP2_CAMPAIGN_CASUALTY=casualty, M1TP2_CAMPAIGN_WEAR=wear,
                M1TP2_CAMPAIGN_KILL_RED=kill_red,
+               M1TP2_CAMPAIGN_PICK_FRONT=pick_front,
                M1TP2_CAMPAIGN_SECONDS=str(seconds), SDL_AUDIO_DRIVER="dummy")
     env["M1TP2_CAPTURE_BOARD"] = "1" if capture_board else "0"
     for name in [k for k in env if k.startswith("M1TP2_RANGE") or k == "M1TP2_DEPLOY"]:
@@ -68,18 +69,20 @@ def main():
     parser.add_argument("--casualty", default="", help="tanks whose gunner dies, per battle, e.g. 4,-")
     parser.add_argument("--wear", default="", help="tanks damaged at battle end, per battle, e.g. 1,-")
     parser.add_argument("--kill-red", default="", help="OPFOR vehicles destroyed per battle, e.g. 4,0")
+    parser.add_argument("--pick-front", default="", help="Dynamic mode corridor (0..3) selected per battle, e.g. 3,1")
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--keep", action="store_true", help="keep the scratch game copy")
     parser.add_argument("--capture-board", action="store_true", help="save all command screen styles before entering battle")
     args = parser.parse_args()
     code, log = run(args.game, args.output, args.binaries, args.script, args.deploy, args.casualty,
-                    args.wear, args.kill_red, args.seconds, args.timeout, args.keep, args.capture_board)
+                    args.wear, args.kill_red, args.pick_front, args.seconds, args.timeout, args.keep, args.capture_board)
     print(f"exit {code}")
     if log.exists():
         for line in log.read_text(encoding="cp1252", errors="replace").splitlines():
             if line.startswith(("[AUTOPILOT]", "[DEPLOY]", "[DYNAMIC]", "[DAMAGE] Crew", "[DAMAGE] Platoon", "[DAMAGE] ",
-                                "[CREW]", "[DIRECTOR] PostBattle")) and not line.startswith("[DAMAGE] tick="):
+                                "[CREW]", "[DIRECTOR] PostBattle", "[DIRECTOR] Dynamic",
+                                "[CAMPAIGN] Relocated", "[CAMPAIGN] Synced")) and not line.startswith("[DAMAGE] tick="):
                 print(line)
 
 

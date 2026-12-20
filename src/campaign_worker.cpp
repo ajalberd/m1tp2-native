@@ -1,4 +1,6 @@
 #include "campaign_worker.h"
+#include "campaign_director.h"
+#include "dynamic_campaign.h"
 #include "crew.h"
 #include "deployment.h"
 #include "vehicle_damage.h"
@@ -28,7 +30,7 @@ std::vector<Step> script;
 size_t next;
 bool on;
 int battle, seconds=20;
-std::vector<std::string> deploys, casualties, wear, killRed;
+std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
 bool started, ending;
 unsigned startTick;
 volatile LONG progress;    // GetTickCount of the last answer or battle frame
@@ -82,8 +84,10 @@ std::string pick(const std::vector<std::string>& v) {
     LogPrintf("[AUTOPILOT] %s at 0x%06X after %zu step(s), stopping\n",why,site,next);
     ExitProcess(3);
 }
+void selectDynamicFrontIfRequested();
 int answer(uint32_t site,const char* kind) {
     progress=LONG(GetTickCount());
+    if (site==0x427918u) selectDynamicFrontIfRequested();
     if (next<script.size() && script[next].site==site) {
         int v=script[next++].value;
         LogPrintf("[AUTOPILOT] %s 0x%06X -> %d\n",kind,site,v);
@@ -111,6 +115,28 @@ void requestDeployment() {
     auto mask=deploy::parse(pick(deploys).c_str());
     deploy::request(deploy::validMask(mask) ? mask : 15);
     LogPrintf("[AUTOPILOT] Battle %d deployment request %u\n",battle+1,deploy::requested());
+}
+void selectDynamicFrontIfRequested() {
+    if (g_cfg.campaignMode!=CAMPAIGN_DYNAMIC) return;
+    auto spec=pick(pickFront);
+    if (spec.empty()) return;
+    int target=std::atoi(spec.c_str());
+    dynamic::DynamicCampaignSlot s{};
+    if (!dynamic::current(s) || !s.worldInitialized) return;
+    int idx=-1;
+    for (int i=0;i<dynamic::kMaxMissions;++i) {
+        if (s.missions[i].valid && int(s.missions[i].front)==target) { idx=i; break; }
+    }
+    if (idx<0) { LogPrintf("[AUTOPILOT] No mission for front %d\n",target); return; }
+    dynamic::selectMission(idx);
+    dynamic::ActiveMission am{};
+    if (dynamic::commitSelectedMission(&am)) {
+        bool ok=CampaignSetPlayerFront(am.front);
+        CampaignSyncNativeFronts();
+        bool built=CampaignDirectorRebuildForSelectedMission();
+        LogPrintf("[AUTOPILOT] Picked front %d mission \"%s\" (relocate=%d rebuild=%d)\n",
+                  am.front,am.title,ok?1:0,built?1:0);
+    }
 }
 void roster(const uint8_t* camp,const char* when) {
     if (!camp) return;
@@ -169,6 +195,7 @@ void install() {
     casualties=list("M1TP2_CAMPAIGN_CASUALTY");
     wear=list("M1TP2_CAMPAIGN_WEAR");
     killRed=list("M1TP2_CAMPAIGN_KILL_RED");
+    pickFront=list("M1TP2_CAMPAIGN_PICK_FRONT");
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;

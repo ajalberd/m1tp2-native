@@ -6,6 +6,25 @@
 
 namespace m1::dynamic {
 
+// Snapshot of the mission committed to the current/next battle so relocation,
+// force generation, and post-battle resolution all target the same sector & units.
+struct ActiveMission {
+    bool    valid         = false;
+    uint8_t missionIdx    = 0;
+    uint8_t sectorIdx     = kNoSector;
+    uint8_t front         = 0;
+    uint8_t redFormation  = kNoFormation;
+    uint8_t blueFormation = kNoFormation;
+    uint8_t opKind        = 0;
+    int16_t rewardCp      = 2;
+    int16_t gx            = 0;
+    int16_t gz            = 0;
+    char    title[36]{};
+    char    sectorName[16]{};
+    char    redName[24]{};
+    char    blueName[24]{};
+};
+
 void install();
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts = nullptr);
 int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia);
@@ -16,10 +35,17 @@ bool current(DynamicCampaignSlot& out);
 int  restAndRefit(int hours);
 // Select a mission offer on the dynamic mission board (0..kMaxMissions-1).
 void selectMission(int idx);
-// Plan enemy combat platoons drawn from the engaged RED formation on `front`.
+// Commit the currently selected mission for the upcoming tactical battle.
+bool commitSelectedMission(ActiveMission* out = nullptr);
+// Return the committed mission (or currently selected mission if not yet committed).
+bool activeMission(ActiveMission& out);
+// Return each corridor's NATO control percentage (0..100) for syncing native front nodes.
+bool corridorProgress(int outPct[4]);
+// Plan enemy combat platoons drawn from the engaged RED formation on `front` (or `explicitRedIdx`).
 // Returns platoon count (0 if unavailable).
 int  planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
-                       char* outFormationName = nullptr, size_t nameCap = 0);
+                       char* outFormationName = nullptr, size_t nameCap = 0,
+                       int explicitRedIdx = -1);
 // Full ImGui panel for F12 -> Crew.
 void draw();
 // Compact read-only strategic summary & mini-map for the campaign map sidebar.

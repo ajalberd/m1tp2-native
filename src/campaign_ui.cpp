@@ -604,8 +604,20 @@ void Screen::details(Box b) {
         if (s && selected >= 0) {
             const auto& m = s->missions[selected];
             const auto& sec = s->sectors[m.sectorIdx];
+            static const char* const kCorridorNames[4] = {"RED", "GRN", "YEL", "BLU"};
             text(p.accent,
                  fmt("%s    /    %s    /    %d%% NATO control", m.title, sectorKindName(sec.kind), sec.control));
+            if (m.front != s->playerFront) {
+                text(p.gold, fmt("Relocates platoon: %s -> %s (%s)",
+                                 kCorridorNames[std::clamp(s->playerFront, 0, 3)],
+                                 kCorridorNames[std::clamp(int(m.front), 0, 3)], sec.name));
+            }
+            int bSec = 0, rSec = 0;
+            auto outcome = evaluateTheaterOutcome(s->sectors, s->formations, bSec, rSec);
+            if (outcome == TheaterOutcome::NatoVictory)
+                text(p.blue, fmt("THEATER VICTORY    NATO %d / OPFOR %d sectors", bSec, rSec));
+            else if (outcome == TheaterOutcome::OpforVictory)
+                text(p.red, fmt("THEATER DEFEAT    NATO %d / OPFOR %d sectors", bSec, rSec));
             text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
             if (m.blueFormation < kMaxFormations)
                 text(p.blue, fmt("NATO    %s", s->formations[m.blueFormation].name));

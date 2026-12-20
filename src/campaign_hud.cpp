@@ -87,10 +87,37 @@ int __cdecl Hook_GetWinPctForAiFronts(void* campSub) {
     return permille;
 }
 
+static void SyncNativeFrontsLocked(uint8_t* camp) {
+    if (!camp || !IsReadablePtr(camp, 0x520) || g_cfg.campaignMode != CAMPAIGN_DYNAMIC) return;
+    int pcts[4]{};
+    if (!dynamic::corridorProgress(pcts)) return;
+    char logBuf[256]{};
+    int pos = std::snprintf(logBuf, sizeof logBuf, "[CAMPAIGN] Synced native fronts from sectors:");
+    for (int i = 0; i < 4; ++i) {
+        uint8_t* fr = camp + 0x468 + i * 0x28;
+        if (*reinterpret_cast<const int32_t*>(fr + 0x00) == 0) continue;
+        int maxNodes = ReadFrontMaxNodes(i);
+        if (maxNodes <= 1) continue;
+        int32_t cur  = *reinterpret_cast<int32_t*>(fr + 0x04);
+        int32_t next = dynamic::corridorNodeFromPct(pcts[i], maxNodes);
+        *reinterpret_cast<int32_t*>(fr + 0x04) = next;
+        *reinterpret_cast<int32_t*>(fr + 0x10) = next - cur;
+        if (pos > 0 && pos < int(sizeof logBuf) - 36)
+            pos += std::snprintf(logBuf + pos, sizeof logBuf - pos, " %s=%d%%(n%d/%d)",
+                                 kFrontNames[i], pcts[i], next, maxNodes - 1);
+    }
+    LogPrintf("%s\n", logBuf);
+}
+
 // Balanced AI-front simulation replacing stock 0x42A370 when fixCampaignFrontBug is enabled:
 // Fixes the 1998 /10 permille bug AND softens stock's Day 1-2 (+50) blitz & (+20/+10) retreat
 // snowball so undefeated players don't watch all three allied fronts collapse simultaneously on Day 1-2.
 void __cdecl Hook_SimulateOtherFronts(void* camp) {
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && camp && IsReadablePtr(camp, 0x520)) {
+        // In Dynamic mode, the 6-hour strategic AI & sector map are the single source of truth.
+        SyncNativeFrontsLocked(static_cast<uint8_t*>(camp));
+        return;
+    }
     if (!g_cfg.fixCampaignFrontBug || !camp || !IsReadablePtr(camp, 0x520)) {
         reinterpret_cast<SimOtherFrontsFn>(kVaSimulateOtherFronts)(camp);
         return;
@@ -198,6 +225,10 @@ void __cdecl Hook_ApplyFrontBranch(void* camp, const int32_t* branchRec) {
                       kFrontNames[oldFront], oldNode, kFrontNames[newFront], newNode);
         }
     }
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+        LogPrintf("[CAMPAIGN] Dynamic mode: skipped legacy front-branch override\n");
+        return;
+    }
     reinterpret_cast<ApplyBranchFn>(kVaApplyFrontBranch)(camp, branchRec);
 }
 
@@ -302,6 +333,9 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
             }
         } else {
             dynamic::onPostBattle(after, nullptr, won, kia);
+        }
+        if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+            SyncNativeFrontsLocked(static_cast<uint8_t*>(camp));
         }
     }
     return res;
@@ -482,6 +516,27 @@ const uint8_t* CampaignRoster() {
 
 bool CampaignIsActive() {
     return g_activeCampaign != nullptr;
+}
+
+bool CampaignSetPlayerFront(int front) {
+    if (front < 0 || front > 3 || !g_activeCampaign || !IsReadablePtr(g_activeCampaign, 0x520))
+        return false;
+    uint8_t* fr = g_activeCampaign + 0x468 + front * 0x28;
+    if (*reinterpret_cast<const int32_t*>(fr + 0x00) == 0) {
+        LogPrintf("[CAMPAIGN] Cannot relocate to inactive native front %s\n", kFrontNames[front]);
+        return false;
+    }
+    int32_t* pf = reinterpret_cast<int32_t*>(g_activeCampaign + 0x460);
+    int32_t prev = std::clamp(*pf, 0, 3);
+    if (prev != front) {
+        *pf = front;
+        LogPrintf("[CAMPAIGN] Relocated player front: %s -> %s\n", kFrontNames[prev], kFrontNames[front]);
+    }
+    return true;
+}
+
+void CampaignSyncNativeFronts() {
+    if (g_activeCampaign) SyncNativeFrontsLocked(g_activeCampaign);
 }
 
 bool CampaignInSelectServiceDialog() {

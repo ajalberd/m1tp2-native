@@ -182,13 +182,13 @@ struct SectorOutcome {
     uint8_t newOwner = 2;
 };
 
-// Updates control, owner, damage, and front line progression after a battle on `front`.
-inline SectorOutcome applyBattleToSector(Sector sectors[kMaxSectors], int front,
-                                         bool blueWon, int totalLosses, bool bonusAdvance) {
+// Updates control, owner, damage, and front line progression for a specific sector.
+inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int idx,
+                                              bool blueWon, int totalLosses, bool bonusAdvance) {
     SectorOutcome out{};
-    int idx = activeSectorForFront(sectors, front);
-    if (idx < 0) return out;
+    if (idx < 0 || idx >= kMaxSectors || !sectors[idx].valid) return out;
     Sector& s = sectors[idx];
+    const int front = s.front;
     out.sectorIdx = idx;
     out.oldOwner  = s.owner;
 
@@ -221,6 +221,66 @@ inline SectorOutcome applyBattleToSector(Sector sectors[kMaxSectors], int front,
         }
     }
     return out;
+}
+
+// Updates control, owner, damage, and front line progression after a battle on `front`.
+inline SectorOutcome applyBattleToSector(Sector sectors[kMaxSectors], int front,
+                                         bool blueWon, int totalLosses, bool bonusAdvance) {
+    return applyBattleToSectorIndex(sectors, activeSectorForFront(sectors, front), blueWon, totalLosses, bonusAdvance);
+}
+
+// Continuous NATO control percentage (0..100) across a corridor's 5 sectors.
+inline int corridorProgressPct(const Sector sectors[kMaxSectors], int front) {
+    if (front < 0 || front > 3) return 50;
+    int sum = 0, count = 0;
+    for (int d = 0; d < kSectorsPerFront; ++d) {
+        int idx = sectorIndex(front, d);
+        if (idx >= 0 && sectors[idx].valid) { sum += sectors[idx].control; ++count; }
+    }
+    return count > 0 ? std::clamp(sum / count, 0, 100) : 50;
+}
+
+// Maps 0..100% NATO advance onto native front node index (0 = Enemy HQ, maxNodes-1 = Friendly HQ).
+inline int corridorNodeFromPct(int pct, int maxNodes) {
+    if (maxNodes <= 1) return 0;
+    int clamped = std::clamp(pct, 0, 100);
+    return ((maxNodes - 1) * (100 - clamped) + 50) / 100;
+}
+
+enum class TheaterOutcome : uint8_t {
+    Ongoing      = 0,
+    NatoVictory  = 1,
+    OpforVictory = 2,
+};
+
+inline TheaterOutcome evaluateTheaterOutcome(const Sector sectors[kMaxSectors],
+                                             const Formation oob[kMaxFormations],
+                                             int& outBlueSec, int& outRedSec) {
+    int cont = 0, blueHq = 0, redHq = 0;
+    outBlueSec = outRedSec = 0;
+    for (int i = 0; i < kMaxSectors; ++i) {
+        const auto& s = sectors[i];
+        if (!s.valid) continue;
+        if (s.owner == uint8_t(SectorOwner::Blue)) {
+            ++outBlueSec;
+            if (s.depth == kSectorsPerFront - 1) ++redHq;
+        } else if (s.owner == uint8_t(SectorOwner::Red)) {
+            ++outRedSec;
+            if (s.depth == 0) ++blueHq;
+        } else {
+            ++cont;
+        }
+    }
+    int blueAlive = 0, redAlive = 0;
+    for (int i = 0; i < kMaxFormations; ++i) {
+        if (!oob[i].valid) continue;
+        if (oob[i].side == uint8_t(Side::Blue)) blueAlive += oob[i].totalAlive();
+        else redAlive += oob[i].totalAlive();
+    }
+    if (outBlueSec >= 15 || redHq == 4 || redAlive == 0) return TheaterOutcome::NatoVictory;
+    if (outRedSec >= 15 || blueHq == 4 || blueAlive == 0) return TheaterOutcome::OpforVictory;
+    (void)cont;
+    return TheaterOutcome::Ongoing;
 }
 
 // Counts controlled sectors per side across the theater.

@@ -19,9 +19,35 @@ bool g_lockInit = false;
 bool g_loaded   = false;
 DynamicCampaignStore g_store{};
 
-bool       g_havePendingLosses = false;
-BattleLoss g_pendingBlueLoss{};
-BattleLoss g_pendingRedLoss{};
+bool          g_havePendingLosses = false;
+BattleLoss    g_pendingBlueLoss{};
+BattleLoss    g_pendingRedLoss{};
+ActiveMission g_committedMission{};
+
+ActiveMission buildActiveMissionLocked(const DynamicCampaignSlot& s, int idx) {
+    ActiveMission out{};
+    if (idx < 0 || idx >= kMaxMissions || !s.missions[idx].valid) return out;
+    const auto& m = s.missions[idx];
+    if (m.sectorIdx >= kMaxSectors || !s.sectors[m.sectorIdx].valid) return out;
+    const auto& sec = s.sectors[m.sectorIdx];
+    out.valid         = true;
+    out.missionIdx    = uint8_t(idx);
+    out.sectorIdx     = m.sectorIdx;
+    out.front         = m.front;
+    out.redFormation  = m.redFormation;
+    out.blueFormation = m.blueFormation;
+    out.opKind        = m.opKind;
+    out.rewardCp      = m.rewardCp;
+    out.gx            = sec.gx;
+    out.gz            = sec.gz;
+    std::snprintf(out.title, sizeof out.title, "%s", m.title);
+    std::snprintf(out.sectorName, sizeof out.sectorName, "%s", sec.name);
+    if (m.redFormation < kMaxFormations && s.formations[m.redFormation].valid)
+        std::snprintf(out.redName, sizeof out.redName, "%s", s.formations[m.redFormation].name);
+    if (m.blueFormation < kMaxFormations && s.formations[m.blueFormation].valid)
+        std::snprintf(out.blueName, sizeof out.blueName, "%s", s.formations[m.blueFormation].name);
+    return out;
+}
 
 bool validPtr(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 
@@ -290,8 +316,20 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
         s->ensureWorld();
         bool changed = tick.changed;
         if (hadLosses) {
-            int bi = pickEngagedFormation(s->formations, Side::Blue, s->playerFront);
-            int ri = pickEngagedFormation(s->formations, Side::Red, s->playerFront);
+            const ActiveMission committed = g_committedMission;
+            g_committedMission = {};
+            const int targetFront = committed.valid ? int(committed.front) : int(s->playerFront);
+            const int targetSector = committed.valid ? int(committed.sectorIdx) : activeSectorForFront(s->sectors, targetFront);
+            int bi = (committed.valid && committed.blueFormation < kMaxFormations &&
+                      s->formations[committed.blueFormation].valid &&
+                      s->formations[committed.blueFormation].combatCapable())
+                   ? int(committed.blueFormation)
+                   : pickEngagedFormation(s->formations, Side::Blue, targetFront);
+            int ri = (committed.valid && committed.redFormation < kMaxFormations &&
+                      s->formations[committed.redFormation].valid &&
+                      s->formations[committed.redFormation].combatCapable())
+                   ? int(committed.redFormation)
+                   : pickEngagedFormation(s->formations, Side::Red, targetFront);
             int totalLosses = blueLoss.total() + redLoss.total();
             if (bi >= 0) {
                 auto& f = s->formations[bi];
@@ -309,16 +347,28 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                           f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
                           postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
             }
-            auto secOut = applyBattleToSector(s->sectors, s->playerFront, won && !kia, totalLosses, false);
+            auto secOut = applyBattleToSectorIndex(s->sectors, targetSector, won && !kia, totalLosses, false);
             if (secOut.sectorIdx >= 0) {
                 s->lastBattleSector = uint8_t(secOut.sectorIdx);
                 const auto& sec = s->sectors[secOut.sectorIdx];
-                LogPrintf("[DYNAMIC] Sector %s: %s (%d%%)%s\n",
-                          sec.name, sectorOwnerName(sec.owner), sec.control, secOut.flipped ? " FLIPPED" : "");
+                LogPrintf("[DYNAMIC] Sector %s (front %d): %s (%d%%)%s\n",
+                          sec.name, targetFront, sectorOwnerName(sec.owner), sec.control,
+                          secOut.flipped ? " FLIPPED" : "");
             }
             if (won && !kia) {
-                s->economy.commandPoints = int16_t(std::min(500, int(s->economy.commandPoints) + 2));
+                int cpGain = committed.valid ? std::max(1, int(committed.rewardCp)) : 2;
+                s->economy.commandPoints = int16_t(std::min(500, int(s->economy.commandPoints) + cpGain));
                 s->economy.salvage = int16_t(std::min(500, int(s->economy.salvage) + redLoss.total()));
+            }
+            s->playerFront = targetFront;
+            int blueSec = 0, redSec = 0;
+            auto outcome = evaluateTheaterOutcome(s->sectors, s->formations, blueSec, redSec);
+            if (outcome == TheaterOutcome::NatoVictory) {
+                s->economy.setEvent(EventKind::VetRecovery, "THEATER VICTORY: NATO dominates Poland!");
+                LogPrintf("[DYNAMIC] THEATER VICTORY (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
+            } else if (outcome == TheaterOutcome::OpforVictory) {
+                s->economy.setEvent(EventKind::SectorPress, "THEATER DEFEAT: OPFOR overran Poland.");
+                LogPrintf("[DYNAMIC] THEATER DEFEAT (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
             }
             changed = true;
         }
@@ -351,6 +401,7 @@ void onCampaignLeave() {
     g_havePendingLosses = false;
     g_pendingBlueLoss   = {};
     g_pendingRedLoss    = {};
+    g_committedMission  = {};
     LeaveCriticalSection(&g_lock);
 }
 
@@ -410,8 +461,94 @@ void selectMission(int idx) {
     LeaveCriticalSection(&g_lock);
 }
 
+bool commitSelectedMission(ActiveMission* out) {
+    if (out) *out = ActiveMission{};
+    if (NetLanSessionActive() || !CampaignIsActive()) return false;
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (!snap.valid || !snap.repairKey) return false;
+    bool ok = false;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    ensureLoadedLocked();
+    if (auto* s = g_store.find(snap.repairKey)) {
+        s->ensureWorld();
+        int idx = -1;
+        if (s->selectedMission < kMaxMissions && s->missions[s->selectedMission].valid) {
+            idx = s->selectedMission;
+        } else {
+            for (int i = 0; i < kMaxMissions; ++i)
+                if (s->missions[i].valid) { idx = i; break; }
+        }
+        if (idx >= 0) {
+            s->selectedMission = uint8_t(idx);
+            g_committedMission = buildActiveMissionLocked(*s, idx);
+            ok = g_committedMission.valid;
+            if (ok && out) *out = g_committedMission;
+            if (ok) {
+                s->lastUsedSeq = g_store.nextSeq++;
+                g_store.save(storePath().c_str());
+                LogPrintf("[DYNAMIC] Committed mission: %s (front=%d sector=%s grid=%d,%d red=%s)\n",
+                          g_committedMission.title, g_committedMission.front,
+                          g_committedMission.sectorName, g_committedMission.gx, g_committedMission.gz,
+                          g_committedMission.redName);
+            }
+        }
+    }
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
+bool activeMission(ActiveMission& out) {
+    out = ActiveMission{};
+    if (NetLanSessionActive() || !CampaignIsActive()) return false;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    if (g_committedMission.valid) {
+        out = g_committedMission;
+        LeaveCriticalSection(&g_lock);
+        return true;
+    }
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (snap.valid && snap.repairKey) {
+        ensureLoadedLocked();
+        if (auto* s = g_store.find(snap.repairKey)) {
+            s->ensureWorld();
+            int idx = (s->selectedMission < kMaxMissions && s->missions[s->selectedMission].valid)
+                    ? int(s->selectedMission) : -1;
+            if (idx < 0) {
+                for (int i = 0; i < kMaxMissions; ++i)
+                    if (s->missions[i].valid) { idx = i; break; }
+            }
+            if (idx >= 0) out = buildActiveMissionLocked(*s, idx);
+        }
+    }
+    LeaveCriticalSection(&g_lock);
+    return out.valid;
+}
+
+bool corridorProgress(int outPct[4]) {
+    if (!outPct || NetLanSessionActive() || !CampaignIsActive()) return false;
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (!snap.valid || !snap.repairKey) return false;
+    bool ok = false;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    ensureLoadedLocked();
+    if (auto* s = g_store.find(snap.repairKey)) {
+        if (s->worldInitialized) {
+            for (int f = 0; f < 4; ++f) outPct[f] = corridorProgressPct(s->sectors, f);
+            ok = true;
+        }
+    }
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
 int planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
-                      char* outFormationName, size_t nameCap) {
+                      char* outFormationName, size_t nameCap, int explicitRedIdx) {
     if (NetLanSessionActive() || !CampaignIsActive() || maxPlatoons <= 0 || !outPids || !outCounts) return 0;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
@@ -422,7 +559,12 @@ int planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
     ensureLoadedLocked();
     if (auto* s = g_store.find(snap.repairKey)) {
         s->ensureWorld();
-        int ri = pickEngagedFormation(s->formations, Side::Red, front);
+        int ri = (explicitRedIdx >= 0 && explicitRedIdx < kMaxFormations &&
+                  s->formations[explicitRedIdx].valid &&
+                  s->formations[explicitRedIdx].side == uint8_t(Side::Red) &&
+                  s->formations[explicitRedIdx].combatCapable())
+               ? explicitRedIdx
+               : pickEngagedFormation(s->formations, Side::Red, front);
         if (ri >= 0) {
             count = planPlatoons(s->formations[ri], maxPlatoons, outPids, outCounts);
             if (outFormationName && nameCap > 0)

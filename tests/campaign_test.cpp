@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <cstdarg>
 namespace m1::dynamic {
-int planEnemyPlatoons(int,int,int*,int*,char*,size_t) { return 0; }
+int planEnemyPlatoons(int,int,int*,int*,char*,size_t,int) { return 0; }
+bool activeMission(ActiveMission&) { return false; }
+bool corridorProgress(int[4]) { return false; }
 }
 namespace m1 {
 bool InstallCallVerified(unsigned,unsigned,void*) { return false; }
@@ -377,8 +379,42 @@ static void checkSectorsAiAndSimulator() {
         std::printf("Headless sim diff=%d (%d runs, 10d): avg sectors NATO=%.1f OPFOR=%.1f | avg veh NATO=%.1f OPFOR=%.1f\n",
                     diff, runs, double(bSum)/runs, double(rSum)/runs, double(bVeh)/runs, double(rVeh)/runs);
     }
+    // Corridor progress -> native front node mapping and theater outcome checks.
+    Sector linkSec[kMaxSectors]{};
+    seedSectors(linkSec, 1);
+    assert(corridorProgressPct(linkSec, 0) == 50);
+    assert(corridorNodeFromPct(100, 32) == 0);
+    assert(corridorNodeFromPct(0, 32) == 31);
+    assert(corridorNodeFromPct(50, 18) == 8 || corridorNodeFromPct(50, 18) == 9);
+    // Applying a battle to a specific distant sector (front 3, BLU) leaves front 0 untouched.
+    int front0Before = linkSec[2].control;
+    auto distantOut = applyBattleToSectorIndex(linkSec, 17, true, 5, true);
+    assert(distantOut.sectorIdx == 17 && distantOut.flipped && distantOut.newOwner == uint8_t(SectorOwner::Blue));
+    assert(linkSec[2].control == front0Before && linkSec[18].owner == uint8_t(SectorOwner::Contested));
+    assert(corridorProgressPct(linkSec, 3) > corridorProgressPct(linkSec, 0));
+
+    Formation linkOob[kMaxFormations]{};
+    seedOrderOfBattle(linkOob, 1, 1);
+    int vb = 0, vr = 0;
+    assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::Ongoing);
+    for (int i = 0; i < kMaxSectors; ++i) {
+        linkSec[i].owner = uint8_t(SectorOwner::Blue);
+        linkSec[i].control = 100;
+    }
+    assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::NatoVictory && vb == 20);
+    for (int i = 0; i < kMaxSectors; ++i) {
+        linkSec[i].owner = uint8_t(SectorOwner::Red);
+        linkSec[i].control = 0;
+    }
+    assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::OpforVictory && vr == 20);
+    // Wiping out all OPFOR formations also triggers NATO theater victory.
+    seedSectors(linkSec, 1);
+    for (int i = 6; i < kMaxFormations; ++i)
+        for (int p = 0; p < linkOob[i].poolCount; ++p) linkOob[i].pools[p].count = 0;
+    assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::NatoVictory);
+
     assert(totalBattles > 0 && totalOffscreen > 0 && totalExpired > 0 && totalReserves > 0);
-    std::printf("Sector map, mission expiry, strategic AI and 501-campaign headless sim OK\n");
+    std::printf("Sector map, front sync, theater outcome, mission expiry, strategic AI and 501-campaign headless sim OK\n");
 }
 
 int main(int argc,char** argv) {

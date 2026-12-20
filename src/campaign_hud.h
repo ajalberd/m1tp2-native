@@ -44,6 +44,10 @@ struct CampaignSnapshot {
 void CampaignInstallHooks();
 void CampaignGetSnapshot(CampaignSnapshot& out);
 bool CampaignIsActive();
+// Relocates the player's native front assignment (camp+0x460) if front 0..3 is active.
+bool CampaignSetPlayerFront(int front);
+// Mirrors strategic sector progress onto the native front nodes (camp+0x468+i*0x28).
+void CampaignSyncNativeFronts();
 const uint8_t* CampaignRoster();
 bool CampaignInSelectServiceDialog();
 

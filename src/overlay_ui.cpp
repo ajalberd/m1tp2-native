@@ -448,7 +448,17 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         dynamic::restAndRefit(action.rest);
         SyncCommandSelection(board.offerCount);
     }
-    if (action.accept) g_missionModalState = 2;
+    if (action.accept) {
+        if (dynamicMode) {
+            dynamic::ActiveMission am{};
+            if (dynamic::commitSelectedMission(&am)) {
+                CampaignSetPlayerFront(am.front);
+                CampaignSyncNativeFronts();
+                CampaignDirectorRebuildForSelectedMission();
+            }
+        }
+        g_missionModalState = 2;
+    }
     if (action.cancel) g_missionModalState = 3;
 }
 

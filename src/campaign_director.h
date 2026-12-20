@@ -139,6 +139,8 @@ void CampaignDirectorTick3D();
 // Query / select on the interactive Pre-Battle Ops Tasking Board.
 void CampaignDirectorGetBoard(DirectorBoardState& out);
 void CampaignDirectorSelectOffer(int idx);
+// Rebuild the synthesized battle.txt immediately after committing a Dynamic operation.
+bool CampaignDirectorRebuildForSelectedMission();
 int  CampaignDirectorGetRequisitionCatalog(int serviceBranch, const char* world, bool isCoalition,
                                            RequisitionUnit* out, int maxOut);
 void CampaignDirectorApplyRequisitionPreset(int presetIdx);
