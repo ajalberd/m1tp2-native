@@ -619,6 +619,61 @@ void CombatAIOnFrame() {
     }
 }
 
+static uint32_t g_atgmLogTick = 0;
+constexpr uint32_t kAtgmSteerFn    = 0x4064F0u;
+constexpr uint32_t kAtgmWireSite   = 0x40779Au; // case 1: TOW / AT-4 / AT-5
+constexpr uint32_t kAtgmLaserSite  = 0x407AD0u; // case 3/4: AT-8 / AT-9 / AT-10 / AT-11 / Hellfire
+
+static void __cdecl Hook_AtgmSteer(int32_t mx, int32_t my, int32_t mz,
+                                   int32_t tx, int32_t ty, int32_t tz,
+                                   int32_t* outYaw, int32_t* outPitch, int32_t* outDist) {
+    using SteerFn = void(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t,
+                                   int32_t*, int32_t*, int32_t*);
+    reinterpret_cast<SteerFn>(kAtgmSteerFn)(mx, my, mz, tx, ty, tz, outYaw, outPitch, outDist);
+    if (!CombatAIActive() || !outYaw || !outPitch || !outDist) return;
+
+    float fdx = (tx - mx) / 256.f, fdy = (ty - my) / 256.f, fdz = (tz - mz) / 256.f;
+    float distM = std::sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
+    if (distM < 30.f) return;
+
+    // Match the guided target among live ground vehicles (within 5 m of tx/tz).
+    int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    const uint8_t* matched = nullptr;
+    float bestD2 = 25.f;
+    for (int i = 0; i < objCount; ++i) {
+        uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
+        const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
+        if (!ValidPtr(obj) || *reinterpret_cast<const int32_t*>(obj + 0x38) != 1) continue;
+        float ox = (*reinterpret_cast<const int32_t*>(obj + 0x40) - tx) / 256.f;
+        float oz = (*reinterpret_cast<const int32_t*>(obj + 0x48) - tz) / 256.f;
+        float d2 = ox * ox + oz * oz;
+        if (d2 < bestD2) { bestD2 = d2; matched = obj; }
+    }
+    if (!matched) return;
+
+    uint32_t tgtId = *reinterpret_cast<const uint32_t*>(matched + 0x00);
+    float tvx = *reinterpret_cast<const int32_t*>(matched + 0x58) / 256.f;
+    float tvz = *reinterpret_cast<const int32_t*>(matched + 0x60) / 256.f;
+    float horiz = std::sqrt(fdx * fdx + fdz * fdz);
+    float crossMps = (horiz > 1.f) ? std::fabs((tvx * fdz - tvz * fdx) / horiz) : 0.f;
+    float accel = LookupTargetAccel(tgtId);
+
+    uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+    float phase = nowTick * 0.035f + static_cast<float>((tgtId * 2654435761u) & 0xFFu) * 0.025f;
+    float driftYawDeg = combat_ai::AtgmSteerDriftDeg(crossMps, accel, distM, phase);
+    if (driftYawDeg == 0.f) return;
+    float driftPitchDeg = combat_ai::AtgmSteerDriftDeg(crossMps * 0.6f, accel * 0.6f, distM, phase + 1.7f) * 0.45f;
+
+    constexpr double kBamPerDeg = 4294967296.0 / 360.0;
+    *outYaw   = int32_t(uint32_t(*outYaw)   + uint32_t(int32_t(driftYawDeg   * kBamPerDeg)));
+    *outPitch = int32_t(uint32_t(*outPitch) + uint32_t(int32_t(driftPitchDeg * kBamPerDeg)));
+    if (nowTick - g_atgmLogTick >= 100u) {
+        g_atgmLogTick = nowTick;
+        LogPrintf("[ATGM] drift tgt=%u dist=%.0fm xSpd=%.1f acc=%.2f d=(%+.2f,%+.2f)\n",
+                  tgtId, distM, crossMps, accel, driftYawDeg, driftPitchDeg);
+    }
+}
+
 void CombatAIInstallHooks() {
     int updates=0;
     for (uint32_t site : {0x42c115u,0x4516bfu})
@@ -635,11 +690,14 @@ void CombatAIInstallHooks() {
     for (uint32_t site : kCanSpotSites) {
         spotOk += InstallCallVerified(site, kCanSpotTarget, reinterpret_cast<void*>(&Hook_CanSpotTarget)) ? 1 : 0;
     }
+    int atgmOk = 0;
+    atgmOk += InstallCallVerified(kAtgmWireSite,  kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
+    atgmOk += InstallCallVerified(kAtgmLaserSite, kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
     CombatAIApplyTables();
     // Armor-deflection feedback moved to hit_feedback.cpp; AI FireWeapon night dispersion is chained
     // through gunnery.cpp's Hook_AiFireWeapon (which owns all 6 AI FireWeapon call sites).
-    LogPrintf("[COMBAT-AI] Hooks installed: SelectBestWeapon=%d/5, HeloBurst=%s, NightOptics(spot=%d/3, fire=chained)\n",
-              selOk, heloOk ? "OK" : "SKIP", spotOk);
+    LogPrintf("[COMBAT-AI] Hooks installed: SelectBestWeapon=%d/5, HeloBurst=%s, NightOptics(spot=%d/3, fire=chained), AtgmDrift=%d/2\n",
+              selOk, heloOk ? "OK" : "SKIP", spotOk, atgmOk);
 }
 
 } // namespace m1

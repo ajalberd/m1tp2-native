@@ -352,7 +352,29 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                           best.id, best.unitType, int(std::lround(best.distM)),
                           best.yawErrDeg, best.pitchErrDeg,
                           best.targetingPlayer ? 1 : 0, best.targetingFriendly ? 1 : 0, bestScore);
-                if (const char* wav = tc_spotter::cueFile(cue)) SpatialAudioPlayVoiceFile(wav);
+                if (cue == tc_spotter::Cue::Remind) {
+                    // Use M1TP2's native crew callout (phrase 15: "<type>, <clock dir>") when speech slots are idle.
+                    bool speechIdle = true;
+                    for (int s = 0; s < 8; ++s) {
+                        if (mem<int32_t>(addr::g_SpeechSlots + s * 200) != 0) { speechIdle = false; break; }
+                    }
+                    if (speechIdle) {
+                        using TypeTokFn  = int32_t(__cdecl*)(uint32_t);
+                        using DirTokFn   = int32_t(__cdecl*)(const uint8_t*);
+                        using PhraseFn   = void(__cdecl*)(uint32_t, int32_t, int32_t, int32_t);
+                        uint8_t* pMut = const_cast<uint8_t*>(player);
+                        uint32_t savedTgt = *reinterpret_cast<uint32_t*>(pMut + 0x88);
+                        *reinterpret_cast<uint32_t*>(pMut + 0x88) = best.id;
+                        int32_t typeTok = reinterpret_cast<TypeTokFn>(0x416A60u)(best.id);
+                        int32_t dirTok  = reinterpret_cast<DirTokFn>(0x416AF0u)(pMut);
+                        *reinterpret_cast<uint32_t*>(pMut + 0x88) = savedTgt;
+                        if (typeTok >= 0 && dirTok >= 0) {
+                            reinterpret_cast<PhraseFn>(0x456D30u)(myId, 15, typeTok, dirTok);
+                        }
+                    }
+                } else if (const char* wav = tc_spotter::cueFile(cue)) {
+                    SpatialAudioPlayVoiceFile(wav);
+                }
             }
         }
     }

@@ -437,5 +437,21 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     return j;
 }
 
+// In-flight SACLOS wire / beam-riding ATGM steering drift (degrees).
+// Stationary targets stay deadly (0 drift); fast-crossing or jinking targets pull
+// the missile smoothly off-center so moving & changing direction actually dodges ATGMs.
+inline float AtgmSteerDriftDeg(float crossMps, float accelMps2, float distM, float phaseRad) {
+    if (distM < 30.f) return 0.f;
+    if (crossMps < 2.5f && accelMps2 < 0.6f) return 0.f;
+    float crossAmp = (crossMps >= 2.5f)
+        ? std::clamp((crossMps - 2.0f) / 10.0f, 0.0f, 1.8f) * 0.45f : 0.0f;
+    float jinkAmp  = (accelMps2 >= 0.6f)
+        ? std::clamp((accelMps2 - 0.5f) / 2.5f, 0.0f, 2.0f) * 0.65f : 0.0f;
+    float distF = std::clamp(distM / 1200.0f, 0.35f, 1.35f);
+    float amp = std::min((crossAmp + jinkAmp) * distF, 2.5f);
+    // Smooth weave + constant bias term so jinking actually breaks terminal hit locks.
+    return amp * (0.55f * std::sin(phaseRad) + 0.45f * std::cos(phaseRad * 0.57f));
+}
+
 } // namespace combat_ai
 } // namespace m1

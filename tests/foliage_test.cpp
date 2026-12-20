@@ -882,13 +882,24 @@ static void checkDamage() {
         assert(tr.update(1900, true, 42, -14.f, 0.f, aligned) == tc_spotter::Cue::None && tr.saidSteady);
         assert(tr.update(1920, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::On && aligned);
         // Knife-edge jitter around ±3.5° stays On without flipping back to Steady.
-        assert(tr.update(2200, true, 42, 5.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && tr.saidOn);
-        assert(tr.update(2400, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
-        assert(tr.update(2870, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
-        assert(tr.onRoundFired(2900) == tc_spotter::Cue::None); // inside 1.2 s gap
-        assert(tr.onRoundFired(3050) == tc_spotter::Cue::Over);
-        assert(tr.update(3100, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady && tr.traverseDir == tc_spotter::Cue::None);
+        assert(tr.update(2000, true, 42, 5.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && tr.saidOn);
+        // Holding on-target past 0.9 s triggers gunner "Identified!" once per target.
+        assert(tr.update(2220, true, 42, 1.f, 0.f, aligned) == tc_spotter::Cue::Identified && aligned);
+        assert(tr.update(2400, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::None && aligned); // inside repeat gap
+        assert(tr.update(2680, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
+        assert(tr.update(3140, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
+        assert(tr.onRoundFired(3180) == tc_spotter::Cue::None); // inside 1.2 s gap
+        assert(tr.onRoundFired(3300) == tc_spotter::Cue::Over);
+        // Briefly slewing off an already-locked target stays quiet (6 s grace inside ±45°),
+        // then gives ONE calm native clock-direction reminder ("REMIND").
+        assert(tr.update(3400, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
+        assert(tr.update(3950, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None);
+        assert(tr.update(4020, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::Remind);
+        assert(tr.update(4600, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None); // reminds once
+        // Re-laying back onto the same target stays quiet (no repeating ON!/IDENTIFIED!).
+        assert(tr.update(4700, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
+        assert(tr.update(4900, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
+        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady && !tr.everOn && tr.traverseDir == tc_spotter::Cue::None);
 
         // Rear-seam ±180° knife-edge test: stays committed to one direction and never spams flips.
         tc_spotter::Tracker rear{};
@@ -946,10 +957,13 @@ static void checkDamage() {
         };
         assert(tc_spotter::chooseTargetIndex(truckAndTank, 2, 0, chosenScore) == 1);
 
-        // Switching onto a target already inside the sight (<= 6 deg) stays completely silent.
+        // Switching onto a target already inside the sight (<= 6 deg) stays silent initially,
+        // then gunner confirms "Identified!" once after holding on-target past 0.9 s.
         tc_spotter::Tracker onSight{};
         assert(onSight.update(100, true, 103, 2.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && onSight.saidOn);
-        assert(onSight.update(500, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
+        assert(onSight.update(160, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
+        assert(onSight.update(500, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::Identified && aligned);
+        assert(onSight.update(650, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
     }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));
@@ -2379,6 +2393,12 @@ static void checkCombatAI() {
         auto atgmStat = VehicleFcsAimJitter({38, 1, 1, 1500.f, 0.f, 0.f, 0.f});
         auto atgmMove = VehicleFcsAimJitter({38, 1, 1, 1500.f, 8.f, 0.f, 0.f});
         assert(sam.yawHalfDeg == 0.f && atgmStat.yawHalfDeg == 0.f && atgmMove.yawHalfDeg > 0.25f);
+
+        // In-flight ATGM steering drift: 0 on stationary target, noticeable on crossing & jinking.
+        assert(AtgmSteerDriftDeg(0.f, 0.f, 1400.f, 1.0f) == 0.f);
+        assert(std::fabs(AtgmSteerDriftDeg(14.f, 0.f, 1400.f, 1.0f)) > 0.30f);
+        assert(std::fabs(AtgmSteerDriftDeg(14.f, 2.5f, 1400.f, 1.0f)) >
+               std::fabs(AtgmSteerDriftDeg(14.f, 0.f, 1400.f, 1.0f)));
     }
 
     LogPrintf("Combat AI weapon selection & OPFOR night optics/gunnery (30/70=%d/200 overwatch, AH-1W approach) OK\n",
