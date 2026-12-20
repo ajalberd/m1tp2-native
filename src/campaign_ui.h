@@ -1,5 +1,6 @@
 #pragma once
 #include "campaign_director.h"
+#include "campaign_styles.h"
 #include "dynamic_campaign_state.h"
 
 namespace m1::campaign_ui {
@@ -18,6 +19,7 @@ struct Input {
     unsigned crews;
     int hull[4]{0, 1, 2, 3};
     int repairHours[4]{};
+    std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
 
 struct Action {

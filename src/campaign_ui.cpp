@@ -1,6 +1,7 @@
 // Campaign planning screen. All dimensions below are relative to the body type.
 #define NOMINMAX
 #include "campaign_ui.h"
+#include "campaign_map.h"
 #include "imgui.h"
 #include <SDL3/SDL_opengl.h>
 #include <algorithm>
@@ -34,9 +35,11 @@ constexpr Palette palettes[] = {
 struct Typeface {
     ImFont *body, *title;
 };
-Typeface faces[3];
+Typeface faces[StyleCount];
+map::View mapView;
 enum Page { Operations, Briefing, TaskForce };
 Page page = Operations;
+bool scrollToMap = false;
 
 std::string fmt(const char* pattern, ...) {
     char buf[512];
@@ -223,6 +226,7 @@ struct Screen {
     void missions(Box b);
     void crew(Box b);
     void details(Box b);
+    void planning(Box b);
     void body(Box b);
     void footer(Box b);
 };
@@ -264,13 +268,20 @@ void Screen::header(Box b, int& style, int& zoom) {
         label({dx, b.y + 2.04f * e, sx - dx - e, 1.4f * e}, fmt("Next update in %dh", s->clock.hoursToNextTick()),
               p.muted);
     }
-    const char* names[] = {"A   Night ops", "B   Atlas", "C   Terminal"};
-    for (int i = 0; i < 3; ++i) {
-        if (button({sx + i * step, y, step - .2f * e, 2.12f * e}, names[i],
-                   compact ? std::string(1, 'A' + i) : names[i], i == theme) ||
+    if (theme >= FieldMap && s && sx - x > 31 * e && page == Operations) {
+        label({sx - 9.7f * e, b.y + .44f * e, 9.2f * e, 1.6f * e},
+              ImGui::GetIO().DisplaySize.y < 39.75f * e ? "Ctrl + scroll to zoom" : "Scroll to zoom", p.muted, .94f,
+              false, 1);
+        label({sx - 10.2f * e, b.y + 2.04f * e, 9.7f * e, 1.4f * e}, "Right-click to measure", p.muted, .94f, false,
+              1);
+    }
+    for (int i = 0; i < (s ? StyleCount : FieldMap); ++i) {
+        if (button({sx + (i % 3) * step, s ? b.y + (.15f + 1.99f * (i / 3)) * e : b.mid().y - .9f * e, step - .2f * e,
+                    1.8f * e},
+                   styleNames[i], compact ? std::string(1, 'A' + i) : styleNames[i], i == theme) ||
             ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_A + i), false))
             style = i;
-        if (compact) tooltip(names[i]);
+        if (compact) tooltip(styleNames[i]);
     }
     if (button({zx, y, 2 * e, 2.12f * e}, "minus", "-") || ImGui::IsKeyPressed(ImGuiKey_Minus, false) ||
         ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false))
@@ -448,9 +459,18 @@ void Screen::missions(Box b) {
             int remaining = std::max(0, m.expiresAtTick * StrategicClock::kTickHours - s->clock.totalHours());
             label({x + w * .51f, top, w * .49f, row}, fmt("%dh left    +%d CP", remaining, m.rewardCp),
                   remaining <= 6 ? p.red : p.muted, .95f, true, 1);
-            label({x, top + row, w, row * 1.14f}, m.title, on ? p.accent : p.ink, 1.28f, true);
-            label({x, top + row * 2.14f, w, row},
+            bool showUnits = theme >= FieldMap && w > 25 * e && m.redFormation < kMaxFormations &&
+                             m.blueFormation < kMaxFormations;
+            float titleW = showUnits ? w * .56f : w;
+            label({x, top + row, titleW, row * 1.14f}, m.title, on ? p.accent : p.ink, 1.28f, true);
+            label({x, top + row * 2.14f, titleW, row},
                   fmt("Est. %d vehicles   /   %d%% intel", m.estimatedEnemy, m.intelConfidence), p.muted);
+            if (showUnits) {
+                label({x + w * .58f, top + row, w * .42f, row * 1.14f}, s->formations[m.blueFormation].name, p.blue,
+                      .94f, true, 1);
+                label({x + w * .58f, top + row * 2.14f, w * .42f, row}, s->formations[m.redFormation].name, p.red,
+                      .94f, false, 1);
+            }
             if (hover) tooltip(fmt("%s\n%s\nDouble-click for orders", m.title, m.consequence));
         } else {
             label({x + w * .51f, top, w * .49f, row}, o.posture, p.muted, .95f, true, 1);
@@ -466,7 +486,8 @@ void Screen::missions(Box b) {
 void Screen::crew(Box b) {
     float e = em;
     bool stack = b.w < 33 * e;
-    float left = stack ? b.w : b.w * .64f;
+    bool compact = theme >= FieldMap;
+    float left = stack || compact ? b.w : b.w * .64f;
     float gap = .38f * e, w = (left - 3 * gap) / 4;
     label({b.x, b.y, left, 1.92f * e}, "Platoon", p.ink, 1.2f, true);
     int cnt = 0;
@@ -499,6 +520,18 @@ void Screen::crew(Box b) {
                     : on ? "Click to hold in reserve."
                          : "Click to deploy."));
         ImGui::PopID();
+    }
+    if (compact) {
+        float y = b.y + 6.31f * e;
+        label({b.x, y, b.w * .38f, 2 * e}, "Rest & refit", p.ink, 1.07f, true);
+        for (int i = 0; i < 2; ++i) {
+            int hours = i ? 24 : 12;
+            if (button({b.x + b.w * (.39f + i * .31f), y, b.w * .30f, 2 * e}, i ? "rest24" : "rest12",
+                       fmt("+%dh", hours)))
+                act.rest = hours;
+            tooltip("Repairs tanks and resupplies formations. Enemy forces advance and operations can expire.");
+        }
+        return;
     }
     float x = stack ? b.x : b.x + left + e, y = stack ? b.y + 6.3f * e : b.y;
     w = b.x + b.w - x;
@@ -606,7 +639,94 @@ void Screen::details(Box b) {
     ImGui::PopStyleVar();
 }
 
+void Screen::planning(Box b) {
+    float e = em;
+    bool narrow = b.w < 54 * e;
+    float gap = .95f * e;
+    float total = std::max(b.h, 31.5f * e);
+    float mapHeight = total - 5.05f * e;
+    float left = narrow ? b.w : std::min(b.w - 24 * e - gap, mapHeight * 1.27f);
+    if (narrow)
+        mapHeight = left * .91f;
+    else
+        mapHeight = std::min(mapHeight, left * 1.27f);
+    float tab = std::min(5.6f * e, left * .158f);
+    float x = b.x, y = b.y;
+    for (int i = 0; i < 3; ++i) {
+        const char* titles[] = {"Map", "Briefing", "Task force"};
+        float tw = tab * (i == 0 ? .76f : i == 1 ? 1.f : 1.24f);
+        if (button({x, y, tw - .21f * e, 2.15f * e}, titles[i], titles[i], page == i)) page = Page(i);
+        x += tw;
+    }
+    auto& v = mapView;
+    if (page == Operations) {
+        float available = b.x + left - x;
+        float bw = std::min(1.9f * e, available / 4.45f);
+        float zx = b.x + left - 4.45f * bw;
+        if (zx - x > 6.4f * e) {
+            float w = (zx - x) * .5f;
+            if (button({x, y, w - .23f * e, 2.15f * e}, "units", "Units", v.units)) v.units = !v.units;
+            tooltip(
+                "Blue rectangles show NATO assignments. Red diamonds show OPFOR. An oval marks armor, a crossed oval "
+                "marks mechanized infantry and a slash marks reconnaissance. The dashed line estimates the front.");
+            if (button({x + w, y, w - .23f * e, 2.15f * e}, "roads", "Roads", v.roads)) v.roads = !v.roads;
+            tooltip("Roads and settlements");
+        }
+        if (button({zx, y, bw, 2.15f * e}, "out", "-")) v.magnify(.8f);
+        if (button({zx + 1.1f * bw, y, 2.25f * bw, 2.15f * e}, "fit", v.zoom == 1 ? "Fit" : fmt("%.1fx", v.zoom)))
+            v.fit();
+        tooltip(
+            "Fit all sectors. Drag to pan, scroll to zoom (Ctrl + scroll on small windows), right-click to measure.");
+        if (button({zx + 3.45f * bw, y, bw, 2.15f * e}, "in", "+")) v.magnify(1.25f);
+        act.mission = map::draw(in, theme, v, {b.x, y + 2.58f * e}, {left, mapHeight}, e);
+        y += mapHeight + 2.7f * e;
+        int blue, red, cont;
+        countSectorControl(s->sectors, blue, red, cont);
+        label({b.x, y, left * .24f, 2.02f * e}, fmt("NATO  %02d", blue), p.blue, 1, true);
+        label({b.x + left * .24f, y, left * .52f, 2.02f * e}, fmt("Contested  %02d", cont), p.gold, 1, true, .5f);
+        label({b.x + left * .76f, y, left * .24f, 2.02f * e}, fmt("OPFOR  %02d", red), p.red, 1, true, 1);
+    } else
+        details({b.x, b.y + 2.58f * e, left, mapHeight + 2.04f * e});
+    float right = narrow ? b.w : b.w - left - gap;
+    x = narrow ? b.x : b.x + left + gap;
+    y = narrow ? b.y + mapHeight + 5.1f * e : b.y;
+    if (!narrow && page == Operations && right >= 53 * e) {
+        float listWidth = std::max(29 * e, right * .51f);
+        float briefingX = x + listWidth + gap, briefingW = right - listWidth - gap;
+        label({briefingX, y, briefingW, 2.35f * e}, "Briefing", p.ink, 1.35f, true);
+        details({briefingX, y + 2.7f * e, briefingW, total - 2.95f * e});
+        right = listWidth;
+    }
+    float missionH = total - 11.95f * e;
+    int before = act.mission;
+    missions({x, y, right, missionH});
+    if (act.mission >= 0) v.measuring = false;
+    if (act.mission >= 0 && act.mission != before && v.zoom > 1) {
+        auto& sector = s->sectors[s->missions[act.mission].sectorIdx];
+        v.center = {sector.gx * .1f, sector.gz * .1f};
+    }
+    y += missionH + .12f * e;
+    if (selected >= 0) {
+        auto& m = s->missions[selected];
+        label({x, y, right, 1.55f * e},
+              m.expiryPenalty ? fmt("If ignored, NATO loses %d control points", m.expiryPenalty)
+                              : "Allied units can hold this sector",
+              p.gold, .99f);
+    }
+    const auto& eco = s->economy;
+    label({x, y + 1.5f * e, right, 1.43f * e},
+          fmt("%d CP   /   %d salvage   /   %d%% intel   /   %d%% threat", eco.commandPoints, eco.salvage,
+              eco.intelAccuracy, eco.aiPressure),
+          p.muted, .98f);
+    y += 3.19f * e;
+    fill({x, y, right, 1}, p.line);
+    crew({x, y, right, 8.4f * e});
+    ImGui::SetCursorScreenPos({b.x, y + 8.38f * e});
+    ImGui::Dummy({1, 1});
+}
+
 void Screen::body(Box b) {
+    if (theme >= FieldMap && s) return planning(b);
     float e = em;
     bool stack = b.w < 55 * e;
     float left = stack ? b.w : std::floor(b.w * .615f);
@@ -682,6 +802,17 @@ void Screen::footer(Box b) {
         act.accept = true;
     float room = b.w - 2 * pad - w - primary - 2 * e, x = b.x + pad + w + e;
     const auto& o = board.offers[board.selectedIdx];
+    if (s && theme >= FieldMap && room > 10.3f * e && o.objGridX > 0 && o.objGridZ > 0) {
+        room -= 10.3f * e;
+        if (button({x + room + .4f * e, y, 9.9f * e, h}, "locate", fmt("OBJ   %04d %04d", o.objGridX, o.objGridZ))) {
+            page = Operations;
+            mapView.center = {o.objGridX * .1f, o.objGridZ * .1f};
+            mapView.zoom = 3.f;
+            mapView.measuring = false;
+            scrollToMap = true;
+        }
+        tooltip("Locate the tactical objective in the game world. Numbered symbols mark the strategic sectors.");
+    }
     if (room > 12 * e) {
         label({x, y - .12f * e, room, 1.38f * e}, s ? fmt("Tactical order    /    %s", o.title) : o.title, p.ink,
               1.08f, true);
@@ -696,15 +827,19 @@ void init() {
     auto body = font("seguisb", 36, fallback);
     auto strong = font("segoeuib", 42, body);
     faces[0] = {body, strong};
+    for (int i = FieldMap; i < StyleCount; ++i)
+        faces[i] = faces[NightOps];
     faces[1] = {body, font("georgiab", 42, strong)};
     faces[2] = {font("consola", 36, body), font("consolab", 42, strong)};
 }
 void shutdown() {
+    map::shutdown();
     if (relief.texture) glDeleteTextures(1, &relief.texture);
     relief = {};
 }
 void reset() {
     page = Operations;
+    mapView.fit();
 }
 
 int selectedMission(const DynamicCampaignSlot& slot) {
@@ -719,13 +854,14 @@ Action draw(const Input& in, int& style, int& zoom) {
     if (size.x < 1 || size.y < 1 || in.board.offerCount <= 0 || in.board.offerCount > 4 || in.board.selectedIdx < 0 ||
         in.board.selectedIdx >= in.board.offerCount)
         return {};
-    style = std::clamp(style, 0, 2);
+    style = std::clamp(style, 0, StyleCount - 1);
     zoom = std::clamp(zoom, 80, 150);
     float base = std::clamp(std::min(size.x / 73.f, size.y / 40.f), 17.f, 60.f);
     float e = std::max(14.f, std::round(base * zoom / 100.f));
     e = std::min(e, std::min(size.x / 19.f, size.y / 10.f));
-    const auto& p = palettes[style];
-    Screen ui{in, in.board, in.strategic, p, faces[style], style, e};
+    const auto& p = palettes[style >= FieldMap ? NightOps : style];
+    const int theme = !in.strategic && style >= FieldMap ? NightOps : style;
+    Screen ui{in, in.board, in.strategic, p, faces[theme], theme, e};
     ui.selected = in.board.selectedIdx;
     if (auto s = in.strategic) {
         ui.selected = selectedMission(*s);
@@ -762,7 +898,8 @@ Action draw(const Input& in, int& style, int& zoom) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, p.bg);
     ImGui::BeginChild("##planning", {size.x, h});
     ImGui::PopStyleColor();
-    if (ImGui::IsWindowAppearing()) ImGui::SetScrollY(0);
+    if (ImGui::IsWindowAppearing() || scrollToMap) ImGui::SetScrollY(0);
+    scrollToMap = false;
     ui.dl = ImGui::GetWindowDrawList();
     auto start = ImGui::GetCursorScreenPos();
     ui.body({start.x + pad, start.y + .25f * e, ImGui::GetContentRegionAvail().x - 2 * pad, h - .5f * e});

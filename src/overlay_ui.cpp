@@ -416,6 +416,11 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         CampaignDirectorGetRequisitionCatalog(board.serviceBranch, board.world, offer.opKind == 5, catalog, 20);
     auto dir = damage::gameFile("World\\") + board.world + "\\";
     campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count, deploy::requested()};
+    input.resolveWorldFile = [](const char* dir, const char* world, const char* name) {
+        std::string path;
+        if (g_cfg.enableMods && VfsResolvePath(std::string("World\\") + world + "\\" + name, path)) return path;
+        return std::string(dir) + name;
+    };
     damage::Repairs rep{};
     if (dynamicMode && damage::campaignRepairs(rep)) {
         int worn[4];
@@ -1572,7 +1577,7 @@ bool OverlayRunMissionSelectModal() {
     // the desktop, spending game time, or changing the selected operation.
     if (campaign_worker::active()) {
         const int original=g_cfg.campaignStyle;
-        for (int i=0;i<3;++i) {
+        for (int i=0;i<campaign_ui::StyleCount;++i) {
             g_cfg.campaignStyle=i;
             VideoPresent2DNow();
             VideoCaptureCampaignBoard(i);

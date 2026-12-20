@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--keep", action="store_true", help="keep the scratch game copy")
-    parser.add_argument("--capture-board", action="store_true", help="save all three command screen styles before entering battle")
+    parser.add_argument("--capture-board", action="store_true", help="save all command screen styles before entering battle")
     args = parser.parse_args()
     code, log = run(args.game, args.output, args.binaries, args.script, args.deploy, args.casualty,
                     args.wear, args.kill_red, args.seconds, args.timeout, args.keep, args.capture_board)

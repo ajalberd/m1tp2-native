@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 #include "build_info.h"
+#include "campaign_styles.h"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
 
@@ -244,7 +245,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
             if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
             if (_stricmp(k, "CampaignMode") == 0)          c.campaignMode          = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "CampaignStyle") == 0) c.campaignStyle = std::clamp(std::atoi(v), 0, 2);
+            if (_stricmp(k, "CampaignStyle") == 0) c.campaignStyle = std::clamp(std::atoi(v), 0, m1::campaign_ui::StyleCount-1);
             if (_stricmp(k, "CampaignZoom") == 0)  c.campaignZoom = std::clamp(std::atoi(v), 80, 150);
             if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
             if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);

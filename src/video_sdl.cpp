@@ -1,6 +1,7 @@
 #include "video_sdl.h"
 #include "proving_grounds.h"
 #include "campaign_worker.h"
+#include "campaign_styles.h"
 #include "overlay_ui.h"
 #include "glide_gl.h"
 #include "gunnery.h"
@@ -1126,8 +1127,10 @@ void VideoRequestScreenshotToClipboard() {
 static const char* g_boardCapture = nullptr;
 
 void VideoCaptureCampaignBoard(int style) {
-    static const char* names[] = {"board-A.bmp","board-B.bmp","board-C.bmp"};
-    if (campaign_worker::active() && style>=0 && style<3) g_boardCapture = names[style];
+    static const char* names[] = {"board-A.bmp","board-B.bmp","board-C.bmp",
+                                  "board-D.bmp","board-E.bmp","board-F.bmp"};
+    static_assert(sizeof(names)/sizeof(*names)==campaign_ui::StyleCount);
+    if (campaign_worker::active() && style>=0 && style<campaign_ui::StyleCount) g_boardCapture = names[style];
 }
 
 void VideoPresentSwap() {

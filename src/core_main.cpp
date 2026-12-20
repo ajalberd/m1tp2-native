@@ -1,6 +1,7 @@
 #include "campaign_worker.h"
 #include "proving_grounds.h"
 #include "common.h"
+#include "campaign_styles.h"
 #include "campaign_tactics.h"
 #include "patch.h"
 #include "heap_guard.h"
@@ -245,7 +246,7 @@ void LoadConfig() {
             if (_stricmp(key, "EnhancedCampaignMissions") == 0) g_cfg.enhancedCampaignMissions = (std::atoi(val) != 0);
             if (_stricmp(key, "InteractiveOpsBoard") == 0)   g_cfg.interactiveOpsBoard   = (std::atoi(val) != 0);
             if (_stricmp(key, "CampaignMode") == 0)          g_cfg.campaignMode          = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "CampaignStyle") == 0) g_cfg.campaignStyle = std::clamp(std::atoi(val), 0, 2);
+            if (_stricmp(key, "CampaignStyle") == 0) g_cfg.campaignStyle = std::clamp(std::atoi(val), 0, m1::campaign_ui::StyleCount-1);
             if (_stricmp(key, "CampaignZoom") == 0)  g_cfg.campaignZoom = std::clamp(std::atoi(val), 80, 150);
             if (_stricmp(key, "TreelineSpotting") == 0)      g_cfg.treelineSpotting      = (std::atoi(val) != 0);
             if (_stricmp(key, "ShowMapLakes") == 0)          g_cfg.showMapLakes          = (std::atoi(val) != 0);

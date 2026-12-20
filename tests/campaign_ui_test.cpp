@@ -2,6 +2,7 @@
 // accessing its saves. Optional first argument is a World directory.
 #define NOMINMAX
 #include "campaign_ui.h"
+#include "campaign_map.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <imgui.h>
@@ -13,6 +14,16 @@
 using namespace m1;
 
 int main(int argc, char** argv) {
+    campaign_ui::map::View view;
+    view.magnify(2, {12, -16});
+    assert(view.zoom == 2 && view.center.x == 102 && view.center.y == 88);
+    view.magnify(10);
+    assert(view.zoom == 6);
+    view.magnify(.01f);
+    assert(view.zoom == 1);
+    view.measuring = true;
+    view.fit();
+    assert(!view.measuring && view.center.x == 96 && view.center.y == 96);
     assert(SDL_Init(SDL_INIT_VIDEO));
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -43,6 +54,8 @@ int main(int argc, char** argv) {
         std::strcpy(offer.landmark, "Torun Crossing");
         std::strcpy(offer.hvts, "Enemy armor and command vehicles");
         std::strcpy(offer.rewardNote, "Break through the enemy defense");
+        offer.objGridX = 1045;
+        offer.objGridZ = 330;
         offer.difficulty = i;
     }
     dynamic::DynamicCampaignSlot state{};
@@ -102,21 +115,21 @@ int main(int argc, char** argv) {
     state.missions[0].valid = 0;
     assert(campaign_ui::selectedMission(state) == 1);
     state.missions[0].valid = 1;
-    auto click = [&](int x, int y) {
+    auto click = [&](int x, int y, int button = 0) {
         io.AddMousePosEvent(float(x), float(y));
         frame();
-        io.AddMouseButtonEvent(0, true);
+        io.AddMouseButtonEvent(button, true);
         frame();
-        io.AddMouseButtonEvent(0, false);
+        io.AddMouseButtonEvent(button, false);
         auto a = frame();
         io.AddMousePosEvent(-100, -100);
         frame();
         return a;
     };
-    click(900, 35);
+    click(900, 20);
     assert(style == 1);
     render(1280, 720, "atlas");
-    click(1020, 35);
+    click(1020, 20);
     assert(style == 2);
     render(1280, 720, "terminal");
     click(1250, 35);
@@ -130,6 +143,66 @@ int main(int argc, char** argv) {
     assert(click(600, 580).rest == 12);
     assert(click(80, 685).cancel);
     assert(click(1100, 685).accept);
+    key(ImGuiKey_D);
+    assert(style == 3);
+    render(1280, 720, "field");
+    key(ImGuiKey_E);
+    assert(style == 4);
+    render(1280, 720, "nightmap");
+    key(ImGuiKey_F);
+    assert(style == 5);
+    render(1280, 720, "relief");
+    zoom = 150;
+    for (int i = campaign_ui::FieldMap; i < campaign_ui::StyleCount; ++i) {
+        style = i;
+        render(1280, 720, i == 3 ? "field150" : i == 4 ? "night150" : "relief150");
+    }
+    zoom = 100;
+    style = 4;
+    render(3840, 2160, "night4k");
+    render(3440, 1440, "nightwide");
+    render(640, 480, "narrowmap");
+    render(1024, 768, "classicmap");
+    render(1280, 720, "mapbase");
+    assert(click(311, 342).mission == 1);
+    // Clicking a counter selects its assignment only while the layer is visible.
+    assert(click(268, 337).mission == 1);
+    click(350, 95);
+    assert(click(268, 337).mission == -1);
+    click(350, 95);
+    assert(click(268, 337).mission == 1);
+    int roadVertices = ImGui::GetDrawData()->TotalVtxCount;
+    click(430, 95);
+    int plainVertices = ImGui::GetDrawData()->TotalVtxCount;
+    click(430, 95);
+    assert(plainVertices <= roadVertices && ImGui::GetDrawData()->TotalVtxCount == roadVertices);
+    click(280, 240, ImGuiMouseButton_Right);
+    io.AddMousePosEvent(390, 420);
+    render(1280, 720, "ruler");
+    click(390, 420, ImGuiMouseButton_Right);
+    io.AddMousePosEvent(175, 200);
+    frame();
+    io.AddMouseWheelEvent(0, 3);
+    frame();
+    render(1280, 720, "wheel");
+    assert(click(441, 477).mission == 1);
+    click(550, 95);
+    assert(click(311, 342).mission == 1);
+    // A drag ending over an operation must not select it.
+    io.AddMousePosEvent(311, 292);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(311, 342);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    assert(frame().mission == -1);
+    assert(click(311, 392).mission == 1);
+    click(550, 95);
+    assert(click(311, 342).mission == 1);
+    click(905, 685);
+    render(1280, 720, "target");
+    assert(click(311, 342).mission == -1);
     style = 0;
     click(205, 97);
     render(1280, 720, "briefing");
@@ -156,6 +229,8 @@ int main(int argc, char** argv) {
     render(3840, 2160, "uhd");
     input.strategic = nullptr;
     render(1280, 720, "enhanced");
+    key(ImGuiKey_D);
+    assert(style == 0);
     assert(key(ImGuiKey_3).mission == 2);
     assert(key(ImGuiKey_4).mission == -1);
     campaign_ui::shutdown();
