@@ -155,6 +155,64 @@ void event(unsigned p,const char* name) {
 }
 } // namespace
 
+// Player LRF (Space -> 0x438799 -> 0x416100): extend stock terrain/vehicle raycast
+// to also range enemy airborne helicopters (type 9) and fixed-wing aircraft (type 14).
+static int32_t __cdecl Hook_PlayerLrf(unsigned player) {
+    using LrfFn = int32_t(__cdecl*)(unsigned);
+    int32_t stockRange = reinterpret_cast<LrfFn>(0x416100u)(player);
+    if (!valid(player) || !g_stats.inGlide3D || NetLanSessionActive()) return stockRange;
+    unsigned td = data(player);
+    if (!td || (mem<unsigned>(td + 0xB4) & 4u) != 0) return stockRange; // laser damaged
+
+    using BuildRotFn = void(__cdecl*)(int32_t roll, int32_t pitch, int32_t yaw, void* outMat);
+    using MulVecFn   = void(__cdecl*)(int32_t* vecInOut, const void* mat);
+    uint8_t mat[64]{};
+    reinterpret_cast<BuildRotFn>(0x45918Fu)(0, mem<int32_t>(player + 0x7C), mem<int32_t>(player + 0x78), mat);
+    int32_t ray[3] = {0, 0, -0x1F4000}; // exact same 8,000m ray as native 0x416195
+    reinterpret_cast<MulVecFn>(0x458DCBu)(ray, mat);
+
+    Vec3f org{mem<int32_t>(player + 0x40) / 256.f,
+              (mem<int32_t>(player + 0x44) + 0x1D4) / 256.f,
+              mem<int32_t>(player + 0x48) / 256.f};
+    Vec3f end{org.x + ray[0] / 256.f, org.y + ray[1] / 256.f, org.z + ray[2] / 256.f};
+    uint32_t mySide = mem<unsigned>(td + 0x30) & 0xC000u;
+    float bestDist = (stockRange > 0) ? (stockRange / 256.f) : 8001.f;
+    unsigned bestTgt = 0;
+
+    int objCount = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < objCount; ++i) {
+        unsigned tgt = mem<unsigned>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(tgt)) continue;
+        int ttype = mem<int>(tgt + 0x38);
+        if (ttype != 9 && ttype != 14) continue;
+        unsigned ttd = data(tgt);
+        if (!ttd || !mem<uint8_t>(ttd + 0x30)) continue;
+        if ((mem<unsigned>(ttd + 0x30) & 0xC000u) == mySide) continue;
+        Vec3f tp{mem<int32_t>(tgt + 0x40) / 256.f,
+                 mem<int32_t>(tgt + 0x44) / 256.f,
+                 mem<int32_t>(tgt + 0x48) / 256.f};
+        float dOrg = std::sqrt((tp.x - org.x) * (tp.x - org.x) +
+                               (tp.y - org.y) * (tp.y - org.y) +
+                               (tp.z - org.z) * (tp.z - org.z));
+        if (dOrg < 30.f || dOrg >= bestDist) continue;
+        float tol = std::max(14.f, dOrg * 0.014f); // ~0.8 deg cone for moving air targets
+        Vec3f cpa{};
+        if (!proximityCpa(org, org, end, tp, 30.f, tol, cpa)) continue;
+        bestDist = dOrg;
+        bestTgt = tgt;
+    }
+
+    if (bestTgt) {
+        int32_t fp = int32_t(std::lround(bestDist * 256.f));
+        mem<int32_t>(td + 0x70) = fp;
+        mem<uint32_t>(bestTgt + 0x148) = now(); // same lase timestamp as native 0x416211
+        LogPrintf("[LRF] Air target locked id=%u (type=%d) range=%dm\n",
+                  mem<unsigned>(bestTgt), mem<int>(bestTgt + 0x38), int(std::lround(bestDist)));
+        return fp;
+    }
+    return stockRange;
+}
+
 void install() {
     auto hook=[](unsigned site,auto fn) {
         return InstallCallVerified(site,0x41e640,reinterpret_cast<void*>(fn));
@@ -164,7 +222,8 @@ void install() {
           hook(0x4091eb,chemical) && hook(0x409212,chemical) && hook(0x4092c2,kineticRoll) &&
           hook(0x409316,killRoll) && hook(0x40953b,crewRoll) && hook(0x40942c,turret) &&
           InstallJump(0x4093d1,reinterpret_cast<void*>(&wreckThunk));
-    LogPrintf("[DAMAGE] Hooks %s\n",ready?"ready":"unavailable");
+    bool lrfOk = InstallCallVerified(0x438799u, 0x416100u, reinterpret_cast<void*>(&Hook_PlayerLrf));
+    LogPrintf("[DAMAGE] Hooks %s (air-lrf=%s)\n", ready ? "ready" : "unavailable", lrfOk ? "OK" : "SKIP");
 }
 bool enabled() { return selected && g_stats.inGlide3D && !NetLanSessionActive(); }
 int terminal(unsigned p) {

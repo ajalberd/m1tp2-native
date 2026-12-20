@@ -181,8 +181,9 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     int32_t sel = *reinterpret_cast<const int32_t*>(td + 0x80);
     bool coax = *reinterpret_cast<const int32_t*>(td + 0xFC) == 1;
     int32_t rangeFp = *reinterpret_cast<const int32_t*>(td + 0x70);
-    int32_t readyTick = *reinterpret_cast<const int32_t*>(player + 0x7E0);
-    bool ready = sel >= 0 && (coax || readyTick <= mem<int32_t>(addr::g_GameTicks));
+    // Native reload timers (verified at 0x41671C / 0x416740): +0x144 = main gun, +0x7E0 = coax MG.
+    int32_t readyTick = *reinterpret_cast<const int32_t*>(player + (coax ? 0x7E0 : 0x144));
+    bool ready = (coax || sel >= 0) && readyTick <= mem<int32_t>(addr::g_GameTicks);
 
     char ammo[8] = "----";
     if (coax) {
