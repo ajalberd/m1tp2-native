@@ -32,6 +32,9 @@ constexpr Palette palettes[] = {
      rgb(0xfffaea), rgb(0x144f89), rgb(0xa52b1d), rgb(0x8b550e), rgb(0xdad3b7), rgb(0x85b4c3)},
     {rgb(0x050e0a), rgb(0x091b14), rgb(0x102c20), rgb(0x28593f), rgb(0xc4ffcf), rgb(0x8bc79e), rgb(0x72ff9c),
      rgb(0x03160b), rgb(0x68e5df), rgb(0xff9376), rgb(0xffdc73), rgb(0x0b2a1c), rgb(0x226659)}};
+constexpr Palette classicPalette = {rgb(0x111510), rgb(0x1a2117), rgb(0x263021), rgb(0x536044), rgb(0xf2e9c7),
+                                    rgb(0xa9b394), rgb(0xffe45e), rgb(0x141911), rgb(0x4ea6ff), rgb(0xf2554e),
+                                    rgb(0xffcb47), rgb(0x545d3a), rgb(0x247ee8)};
 struct Typeface {
     ImFont *body, *title;
 };
@@ -148,15 +151,18 @@ struct Screen {
     ImDrawList* dl = nullptr;
 
     void fill(Box b, Color color, float radius = 0) {
-        dl->AddRectFilled(b.pos(), b.end(), color, theme == 2 ? 0 : radius * em);
+        bool sharp = theme == Terminal || theme == Classic1998;
+        dl->AddRectFilled(b.pos(), b.end(), color, sharp ? 0 : radius * em);
     }
     void outline(Box b, Color color, float thickness = 1) {
-        dl->AddRect(b.pos(), b.end(), color, theme == 2 ? 0 : .16f * em, 0, thickness);
+        bool sharp = theme == Terminal || theme == Classic1998;
+        dl->AddRect(b.pos(), b.end(), color, sharp ? 0 : .16f * em, 0, thickness);
     }
     void label(Box b, const std::string& str, Color color, float scale = 1, bool title = false, float align = 0) {
         if (b.w <= 0 || str.empty()) return;
         ImFont* f = title ? face.title : face.body;
-        float size = std::round(em * scale * (theme == 2 ? 1.f : 1.08f));
+        bool mono = theme == Terminal || theme == Classic1998;
+        float size = std::round(em * scale * (mono ? 1.f : 1.08f));
         float width = f->CalcTextSizeA(size, FLT_MAX, 0, str.c_str()).x;
         if (width > b.w) {
             size *= std::max(.82f, b.w / width);
@@ -189,6 +195,10 @@ struct Screen {
         bool click = hit(b, id);
         bool over = ImGui::IsItemHovered();
         fill(b, primary ? p.accent : on ? fade(p.accent, 38) : over ? fade(p.accent, 24) : p.raised, .18f);
+        if (theme == Classic1998 && !primary && b.w > 4 && b.h > 4) {
+            dl->AddLine({b.x + 1, b.y + 1}, {b.x + b.w - 1, b.y + 1}, fade(p.ink, 45), 1);
+            dl->AddLine({b.x + 1, b.y + 1}, {b.x + 1, b.y + b.h - 1}, fade(p.ink, 35), 1);
+        }
         outline(b, over ? p.ink : on || primary ? p.accent : p.line);
         label({b.x + .24f * em, b.y, b.w - .48f * em, b.h}, text,
               primary ? p.onAccent
@@ -235,9 +245,10 @@ void Screen::header(Box b, int& style, int& zoom) {
     float e = em;
     bool compact = b.w < 60 * e;
     bool tiny = b.w < 36 * e;
-    float step = (compact ? 2.35f : 7.8f) * e;
+    int styleCols = s ? 4 : 3;
+    float step = (compact ? (s ? 2.1f : 2.35f) : (s ? 6.75f : 7.8f)) * e;
     float zx = b.x + b.w - 8.2f * e;
-    float sx = zx - 3 * step - .8f * e;
+    float sx = zx - styleCols * step - .75f * e;
     float y = b.mid().y - 1.06f * e;
     float x = b.x;
     if (!tiny) {
@@ -253,22 +264,22 @@ void Screen::header(Box b, int& style, int& zoom) {
     if (!tiny)
         label(
             {x, b.y + .28f * e, sx - x - e, 1.22f * e},
-            s ? (sx - x > 24 * e ? "DYNAMIC CAMPAIGN" : fmt("Day %d   %02d:00", s->clock.day(), s->clock.hourOfDay()))
+            s ? (sx - x > 22 * e ? "DYNAMIC CAMPAIGN" : fmt("Day %d   %02d:00", s->clock.day(), s->clock.hourOfDay()))
               : "CAMPAIGN COMMAND",
             p.accent, .89f, true);
     label({x, b.y + (tiny ? 0 : 1.32f * e), std::min(sx - x - .35f * e, tiny ? 6 * e : 10.f * e),
            b.h - (tiny ? 0 : 1.6f * e)},
           world, p.ink, tiny ? 1.12f : 1.9f, true);
-    if (s && sx - x > 24 * e) {
+    if (s && sx - x > 22 * e) {
         float dx =
-            x + std::max(11.f * e, face.title->CalcTextSizeA(1.9f * e, FLT_MAX, 0, world.c_str()).x + 1.7f * e);
-        fill({dx - e, b.y + .7f * e, 1, b.h - 1.4f * e}, p.line);
-        label({dx, b.y + .44f * e, sx - dx - e, 1.6f * e},
-              fmt("Day %02d   /   %02d:00", s->clock.day(), s->clock.hourOfDay()), p.ink, 1.23f, true);
-        label({dx, b.y + 2.04f * e, sx - dx - e, 1.4f * e}, fmt("Next update in %dh", s->clock.hoursToNextTick()),
+            x + std::max(10.2f * e, face.title->CalcTextSizeA(1.9f * e, FLT_MAX, 0, world.c_str()).x + 1.4f * e);
+        fill({dx - .85f * e, b.y + .7f * e, 1, b.h - 1.4f * e}, p.line);
+        label({dx, b.y + .44f * e, sx - dx - .6f * e, 1.6f * e},
+              fmt("Day %02d   /   %02d:00", s->clock.day(), s->clock.hourOfDay()), p.ink, 1.18f, true);
+        label({dx, b.y + 2.04f * e, sx - dx - .6f * e, 1.4f * e}, fmt("Next update in %dh", s->clock.hoursToNextTick()),
               p.muted);
     }
-    if (theme >= FieldMap && s && sx - x > 31 * e && page == Operations) {
+    if (theme >= FieldMap && s && sx - x > 32 * e && page == Operations) {
         label({sx - 9.7f * e, b.y + .44f * e, 9.2f * e, 1.6f * e},
               ImGui::GetIO().DisplaySize.y < 39.75f * e ? "Ctrl + scroll to zoom" : "Scroll to zoom", p.muted, .94f,
               false, 1);
@@ -276,8 +287,8 @@ void Screen::header(Box b, int& style, int& zoom) {
               1);
     }
     for (int i = 0; i < (s ? StyleCount : FieldMap); ++i) {
-        if (button({sx + (i % 3) * step, s ? b.y + (.15f + 1.99f * (i / 3)) * e : b.mid().y - .9f * e, step - .2f * e,
-                    1.8f * e},
+        if (button({sx + (i % styleCols) * step, s ? b.y + (.15f + 1.99f * (i / styleCols)) * e : b.mid().y - .9f * e,
+                    step - .2f * e, 1.8f * e},
                    styleNames[i], compact ? std::string(1, 'A' + i) : styleNames[i], i == theme) ||
             ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_A + i), false))
             style = i;
@@ -684,9 +695,13 @@ void Screen::planning(Box b) {
         if (zx - x > 6.4f * e) {
             float w = (zx - x) * .5f;
             if (button({x, y, w - .23f * e, 2.15f * e}, "units", "Units", v.units)) v.units = !v.units;
-            tooltip(
-                "Blue rectangles show NATO assignments. Red diamonds show OPFOR. An oval marks armor, a crossed oval "
-                "marks mechanized infantry and a slash marks reconnaissance. The dashed line estimates the front.");
+            tooltip(theme == Classic1998
+                        ? "Blue boxes show NATO assignments. Red boxes show OPFOR. Pips above mark echelon (II = Bn/Sqn, "
+                          "III = Rgt). An oval marks armor, a crossed oval marks mechanized infantry and a slash marks "
+                          "reconnaissance. The dashed line estimates the front."
+                        : "Blue rectangles show NATO assignments. Red diamonds show OPFOR. An oval marks armor, a "
+                          "crossed oval marks mechanized infantry and a slash marks reconnaissance. The dashed line "
+                          "estimates the front.");
             if (button({x + w, y, w - .23f * e, 2.15f * e}, "roads", "Roads", v.roads)) v.roads = !v.roads;
             tooltip("Roads and settlements");
         }
@@ -857,6 +872,7 @@ void init() {
         faces[i] = faces[NightOps];
     faces[1] = {body, font("georgiab", 42, strong)};
     faces[2] = {font("consola", 36, body), font("consolab", 42, strong)};
+    faces[Classic1998] = faces[Terminal];
 }
 void shutdown() {
     map::shutdown();
@@ -885,7 +901,8 @@ Action draw(const Input& in, int& style, int& zoom) {
     float base = std::clamp(std::min(size.x / 73.f, size.y / 40.f), 17.f, 60.f);
     float e = std::max(14.f, std::round(base * zoom / 100.f));
     e = std::min(e, std::min(size.x / 19.f, size.y / 10.f));
-    const auto& p = palettes[style >= FieldMap ? NightOps : style];
+    const Palette& p = (style == Classic1998 && in.strategic) ? classicPalette
+                                                              : palettes[style >= FieldMap ? NightOps : style];
     const int theme = !in.strategic && style >= FieldMap ? NightOps : style;
     Screen ui{in, in.board, in.strategic, p, faces[theme], theme, e};
     ui.selected = in.board.selectedIdx;

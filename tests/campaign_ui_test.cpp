@@ -145,10 +145,10 @@ int main(int argc, char** argv) {
         frame();
         return a;
     };
-    click(900, 20);
+    click(790, 20);
     assert(style == 1);
     render(1280, 720, "atlas");
-    click(1020, 20);
+    click(915, 20);
     assert(style == 2);
     render(1280, 720, "terminal");
     click(1250, 35);
@@ -171,12 +171,21 @@ int main(int argc, char** argv) {
     key(ImGuiKey_F);
     assert(style == 5);
     render(1280, 720, "relief");
+    key(ImGuiKey_G);
+    assert(style == 6);
+    render(1280, 720, "classic98");
     zoom = 150;
     for (int i = campaign_ui::FieldMap; i < campaign_ui::StyleCount; ++i) {
         style = i;
-        render(1280, 720, i == 3 ? "field150" : i == 4 ? "night150" : "relief150");
+        render(1280, 720,
+               i == 3   ? "field150"
+               : i == 4 ? "night150"
+               : i == 5 ? "relief150"
+                        : "classic98_150");
     }
     zoom = 100;
+    style = campaign_ui::Classic1998;
+    render(1024, 768, "classic98_1024");
     style = 4;
     render(3840, 2160, "night4k");
     render(3440, 1440, "nightwide");

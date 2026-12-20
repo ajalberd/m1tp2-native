@@ -1128,7 +1128,7 @@ static const char* g_boardCapture = nullptr;
 
 void VideoCaptureCampaignBoard(int style) {
     static const char* names[] = {"board-A.bmp","board-B.bmp","board-C.bmp",
-                                  "board-D.bmp","board-E.bmp","board-F.bmp"};
+                                  "board-D.bmp","board-E.bmp","board-F.bmp","board-G.bmp"};
     static_assert(sizeof(names)/sizeof(*names)==campaign_ui::StyleCount);
     if (campaign_worker::active() && style>=0 && style<campaign_ui::StyleCount) g_boardCapture = names[style];
 }
