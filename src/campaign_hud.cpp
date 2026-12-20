@@ -2,6 +2,7 @@
 #include "crew.h"
 #include "deployment.h"
 #include "dynamic_campaign.h"
+#include "net_lan.h"
 #include "campaign_worker.h"
 #include "vehicle_damage.h"
 #include "campaign_director.h"
@@ -248,6 +249,21 @@ static void SyncDynamicEnter() {
     dynamic::onCampaignEnter(snap, nullptr);
 }
 
+constexpr uint32_t kVaShowCampaignUpdate  = 0x4010E0;
+constexpr uint32_t kVaCallShowUpdate1     = 0x4292E6;
+constexpr uint32_t kVaCallShowUpdate2     = 0x429400;
+using ShowUpdateFn     = void(__cdecl*)(void* camp);
+
+static void SyncDynamicEnter();
+void __cdecl Hook_ShowCampaignUpdate(void* camp) {
+    if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && CampaignIsActive()) {
+        SyncDynamicEnter();
+        if (OverlayRunCampaignUpdateModal()) return;
+    }
+    reinterpret_cast<ShowUpdateFn>(kVaShowCampaignUpdate)(camp);
+}
+
 void __cdecl Hook_ShowCampaignMap(void* camp) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     SyncDynamicEnter();
@@ -396,6 +412,10 @@ void CampaignInstallHooks() {
                                        reinterpret_cast<void*>(&Hook_ShowBriefingScreen));
     bool okSvc   = InstallCallVerified(addr::CallSelectService, addr::SelectServiceDialog,
                                        reinterpret_cast<void*>(&Hook_SelectServiceDialog));
+    bool okUpd1  = InstallCallVerified(kVaCallShowUpdate1, kVaShowCampaignUpdate,
+                                       reinterpret_cast<void*>(&Hook_ShowCampaignUpdate));
+    bool okUpd2  = InstallCallVerified(kVaCallShowUpdate2, kVaShowCampaignUpdate,
+                                       reinterpret_cast<void*>(&Hook_ShowCampaignUpdate));
     bool okPost1 = InstallCallVerified(addr::CallCampPostBattle1, addr::CampaignPostBattle,
                                        reinterpret_cast<void*>(&Hook_CampaignPostBattle));
     bool okPost2 = InstallCallVerified(addr::CallCampPostBattle2, addr::CampaignPostBattle,
@@ -407,10 +427,12 @@ void CampaignInstallHooks() {
     InstallCall(addr::CallCampMainLoop2,   reinterpret_cast<void*>(&Hook_CampaignMainLoop));
     InstallCall(addr::CallCampMainLoop3,   reinterpret_cast<void*>(&Hook_CampaignMainLoop));
 
-    LogPrintf("[CAMPAIGN] Installed AI-front /10+blitz fix & live Campaign Intel hooks (fix=%d, sim=%s, branch=%s, hud=%d, briefing=%s, svc=%s, post=%s/%s)\n",
+    LogPrintf("[CAMPAIGN] Installed AI-front /10+blitz fix & live Campaign Intel hooks (fix=%d, sim=%s, branch=%s, hud=%d, briefing=%s, svc=%s, upd=%s/%s, post=%s/%s)\n",
               g_cfg.fixCampaignFrontBug ? 1 : 0, okSim ? "OK" : "SKIP", okBranch ? "OK" : "SKIP",
               g_cfg.campaignIntelHud ? 1 : 0,
-              okBrief ? "OK" : "SKIP", okSvc ? "OK" : "SKIP", okPost1 ? "OK" : "SKIP", okPost2 ? "OK" : "SKIP");
+              okBrief ? "OK" : "SKIP", okSvc ? "OK" : "SKIP",
+              okUpd1 ? "OK" : "SKIP", okUpd2 ? "OK" : "SKIP",
+              okPost1 ? "OK" : "SKIP", okPost2 ? "OK" : "SKIP");
 }
 
 void CampaignGetSnapshot(CampaignSnapshot& out) {

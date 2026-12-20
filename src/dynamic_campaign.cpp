@@ -22,7 +22,8 @@ DynamicCampaignStore g_store{};
 bool          g_havePendingLosses = false;
 BattleLoss    g_pendingBlueLoss{};
 BattleLoss    g_pendingRedLoss{};
-ActiveMission g_committedMission{};
+ActiveMission    g_committedMission{};
+LastBattleReport g_lastReport{};
 
 ActiveMission buildActiveMissionLocked(const DynamicCampaignSlot& s, int idx) {
     ActiveMission out{};
@@ -331,10 +332,30 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                    ? int(committed.redFormation)
                    : pickEngagedFormation(s->formations, Side::Red, targetFront);
             int totalLosses = blueLoss.total() + redLoss.total();
+            LastBattleReport rep{};
+            rep.hasBattle   = true;
+            rep.won         = won;
+            rep.kia         = kia;
+            rep.front       = uint8_t(targetFront);
+            rep.opKind      = committed.valid ? committed.opKind : 0;
+            rep.blueLosses  = int16_t(blueLoss.total());
+            rep.redLosses   = int16_t(redLoss.total());
+            std::snprintf(rep.title, sizeof rep.title, "%s",
+                          committed.valid && committed.title[0] ? committed.title : "Sector Engagement");
+            if (targetSector >= 0 && targetSector < kMaxSectors && s->sectors[targetSector].valid) {
+                rep.sectorIdx   = uint8_t(targetSector);
+                rep.ctrlBefore  = s->sectors[targetSector].control;
+                rep.ownerBefore = s->sectors[targetSector].owner;
+                std::snprintf(rep.sectorName, sizeof rep.sectorName, "%s", s->sectors[targetSector].name);
+            }
             if (bi >= 0) {
                 auto& f = s->formations[bi];
                 auto ls = applyLosses(f, blueLoss, won && !kia, s->lastBattles);
                 s->lastBlueFormation = uint8_t(bi);
+                std::snprintf(rep.blueName, sizeof rep.blueName, "%s", f.name);
+                rep.blueLosses = int16_t(ls.removed);
+                rep.blueAlive  = int16_t(f.totalAlive());
+                rep.blueMax    = int16_t(f.totalMax());
                 LogPrintf("[DYNAMIC] BLUE %s: -%d (%d/%d left, rdy=%d sup=%d, %s)%s\n",
                           f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
                           postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
@@ -343,6 +364,10 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                 auto& f = s->formations[ri];
                 auto ls = applyLosses(f, redLoss, !won || kia, s->lastBattles);
                 s->lastRedFormation = uint8_t(ri);
+                std::snprintf(rep.redName, sizeof rep.redName, "%s", f.name);
+                rep.redLosses = int16_t(ls.removed);
+                rep.redAlive  = int16_t(f.totalAlive());
+                rep.redMax    = int16_t(f.totalMax());
                 LogPrintf("[DYNAMIC] RED %s: -%d (%d/%d left, rdy=%d sup=%d, %s)%s\n",
                           f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
                           postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
@@ -351,6 +376,11 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             if (secOut.sectorIdx >= 0) {
                 s->lastBattleSector = uint8_t(secOut.sectorIdx);
                 const auto& sec = s->sectors[secOut.sectorIdx];
+                rep.sectorIdx  = uint8_t(secOut.sectorIdx);
+                rep.ctrlAfter  = sec.control;
+                rep.ownerAfter = sec.owner;
+                rep.flipped    = secOut.flipped;
+                std::snprintf(rep.sectorName, sizeof rep.sectorName, "%s", sec.name);
                 LogPrintf("[DYNAMIC] Sector %s (front %d): %s (%d%%)%s\n",
                           sec.name, targetFront, sectorOwnerName(sec.owner), sec.control,
                           secOut.flipped ? " FLIPPED" : "");
@@ -359,7 +389,10 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                 int cpGain = committed.valid ? std::max(1, int(committed.rewardCp)) : 2;
                 s->economy.commandPoints = int16_t(std::min(500, int(s->economy.commandPoints) + cpGain));
                 s->economy.salvage = int16_t(std::min(500, int(s->economy.salvage) + redLoss.total()));
+                rep.rewardCp = int16_t(cpGain);
+                rep.salvage  = int16_t(redLoss.total());
             }
+            rep.ticksFired = int16_t(tick.ticksElapsed);
             s->playerFront = targetFront;
             int blueSec = 0, redSec = 0;
             auto outcome = evaluateTheaterOutcome(s->sectors, s->formations, blueSec, redSec);
@@ -370,6 +403,7 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                 s->economy.setEvent(EventKind::SectorPress, "THEATER DEFEAT: OPFOR overran Poland.");
                 LogPrintf("[DYNAMIC] THEATER DEFEAT (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
             }
+            g_lastReport = rep;
             changed = true;
         }
 
@@ -377,6 +411,10 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
         for (int32_t t = tick.fromTick + 1; t <= tick.toTick; ++t) {
             runOneTickLocked(*s, t);
             changed = true;
+        }
+        if (g_lastReport.hasBattle && s->economy.lastEventText[0]) {
+            std::snprintf(g_lastReport.eventText, sizeof g_lastReport.eventText, "%s", s->economy.lastEventText);
+            g_lastReport.ticksFired = int16_t(elapsed);
         }
         if (hadLosses) {
             generateMissionBoard(s->missions, s->sectors, s->formations, s->economy,
@@ -402,7 +440,17 @@ void onCampaignLeave() {
     g_pendingBlueLoss   = {};
     g_pendingRedLoss    = {};
     g_committedMission  = {};
+    g_lastReport        = {};
     LeaveCriticalSection(&g_lock);
+}
+
+bool lastReport(LastBattleReport& out) {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    out = g_lastReport;
+    bool ok = g_lastReport.hasBattle;
+    LeaveCriticalSection(&g_lock);
+    return ok;
 }
 
 int restAndRefit(int hours) {

@@ -267,6 +267,63 @@ int main(int argc, char** argv) {
     zoom = 80;
     key(ImGuiKey_Minus);
     assert(zoom == 80);
+
+    // Verify Dynamic Campaign Update screen renders cleanly in Classic 98 and Night ops.
+    dynamic::LastBattleReport rep{};
+    rep.hasBattle = true;
+    rep.won = true;
+    rep.front = 0;
+    rep.sectorIdx = 2;
+    rep.opKind = 2;
+    rep.ctrlBefore = 50;
+    rep.ctrlAfter = 78;
+    rep.ownerBefore = 2;
+    rep.ownerAfter = 0;
+    rep.flipped = true;
+    rep.rewardCp = 4;
+    rep.salvage = 5;
+    rep.blueLosses = 0;
+    rep.redLosses = 5;
+    rep.blueAlive = 24;
+    rep.blueMax = 24;
+    rep.redAlive = 20;
+    rep.redMax = 25;
+    rep.ticksFired = 1;
+    std::strcpy(rep.title, "Hold Bydgoszcz Hub");
+    std::strcpy(rep.sectorName, "Bydgoszcz Hub");
+    std::strcpy(rep.blueName, "1st Cav Armor Bn");
+    std::strcpy(rep.redName, "11th Gds Tank Rgt");
+    std::strcpy(rep.eventText, "Intel windfall: +3 CP, sharper enemy estimates.");
+    campaign_ui::UpdateInput uin{state, &rep, "poland", dir.c_str()};
+    zoom = 100;
+    style = campaign_ui::Classic1998;
+    io.DisplaySize = {1280.f, 720.f};
+    for (int f = 0; f < 3; ++f) {
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui::NewFrame();
+        campaign_ui::drawUpdate(uin, style, zoom);
+        ImGui::Render();
+        assert(ImGui::GetDrawData()->TotalVtxCount > 1000);
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (argc > 2) {
+        std::vector<unsigned> pixels(1280 * 720);
+        glReadPixels(0, 0, 1280, 720, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        auto* image = SDL_CreateSurfaceFrom(1280, 720, SDL_PIXELFORMAT_RGBA32, pixels.data(), 1280 * 4);
+        assert(image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL));
+        assert(SDL_SaveBMP(image, "update_classic98.bmp"));
+        SDL_DestroySurface(image);
+    }
+    std::printf("Campaign UI update_classic98 1280x720 OK\n");
+    // Pressing Enter dismisses the update screen.
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui::NewFrame();
+    assert(campaign_ui::drawUpdate(uin, style, zoom));
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    style = 0;
     zoom = 100;
     render(1920, 1080, "hd");
     render(3440, 1440, "wide");

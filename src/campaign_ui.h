@@ -1,6 +1,7 @@
 #pragma once
 #include "campaign_director.h"
 #include "campaign_styles.h"
+#include "dynamic_campaign.h"
 #include "dynamic_campaign_state.h"
 
 namespace m1::campaign_ui {
@@ -57,4 +58,15 @@ struct Action {
 };
 
 Action draw(const Input& in, int& style, int& zoom);
+
+// Full-window post-battle Campaign Update screen replacing the stock 1998 update
+// splash in Dynamic mode. Returns true when the player dismisses it (Continue / Enter / Esc).
+struct UpdateInput {
+    const dynamic::DynamicCampaignSlot& strategic;
+    const dynamic::LastBattleReport* report; // null on resume before first battle
+    const char* world;
+    const char* worldDir;
+    std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
+};
+bool drawUpdate(const UpdateInput& in, int& style, int& zoom);
 } // namespace m1::campaign_ui

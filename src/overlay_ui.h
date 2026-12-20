@@ -14,6 +14,7 @@ void OverlayRender(int winW, int winH);
 // Runs the dedicated Pre-Briefing "SELECT CAMPAIGN OPERATION" modal screen.
 // Returns true if the player accepted an operation (proceed to OPS ORDERS briefing), false if cancelled.
 bool OverlayRunMissionSelectModal();
+bool OverlayRunCampaignUpdateModal();
 void OverlayShowToast(const char* msg, uint32_t durationMs = 2200);
 
 } // namespace m1

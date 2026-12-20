@@ -959,4 +959,194 @@ Action draw(const Input& in, int& style, int& zoom) {
     font->Scale = saved;
     return ui.act;
 }
+
+bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    if (size.x < 1 || size.y < 1) return false;
+    style = std::clamp(style, 0, StyleCount - 1);
+    zoom = std::clamp(zoom, 80, 150);
+    float base = std::clamp(std::min(size.x / 73.f, size.y / 40.f), 17.f, 60.f);
+    float e = std::max(14.f, std::round(base * zoom / 100.f));
+    e = std::min(e, std::min(size.x / 19.f, size.y / 10.f));
+    const Palette& p = (style == Classic1998) ? classicPalette : palettes[style >= FieldMap ? NightOps : style];
+    const int theme = style;
+
+    // Lightweight dummy board so we reuse Screen::header/map/button/fill/outline verbatim.
+    DirectorBoardState dummyBoard{};
+    dummyBoard.ready = true;
+    dummyBoard.offerCount = 1;
+    dummyBoard.selectedIdx = 0;
+    std::snprintf(dummyBoard.world, sizeof dummyBoard.world, "%s", in.world && in.world[0] ? in.world : "poland");
+    Input fakeIn{dummyBoard, &in.strategic, in.worldDir ? in.worldDir : "", nullptr, 0, 15};
+    fakeIn.resolveWorldFile = in.resolveWorldFile;
+    Screen ui{fakeIn, dummyBoard, &in.strategic, p, faces[theme], theme, e};
+    ui.selected = selectedMission(in.strategic);
+
+    auto fnt = ui.face.body;
+    float saved = fnt->Scale;
+    fnt->Scale = e / fnt->FontSize;
+    ImGui::PushFont(fnt);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, p.bg);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, p.panel);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, p.panel);
+    ImGui::PushStyleColor(ImGuiCol_Border, p.line);
+    ImGui::PushStyleColor(ImGuiCol_Text, p.ink);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, fade(p.accent, 66));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, fade(p.accent, 98));
+    ImGui::PushStyleColor(ImGuiCol_Separator, p.line);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {.37f * e, .32f * e});
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, .73f * e);
+    ImGui::SetNextWindowPos({0, 0});
+    ImGui::SetNextWindowSize(size);
+    ImGui::Begin("##CampaignUpdate", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoScrollWithMouse);
+    ui.dl = ImGui::GetWindowDrawList();
+
+    bool done = false;
+    float pad = std::min(size.x * .03f, 1.1f * e), top = 4.1f * e, bottom = 3.65f * e;
+    ui.header({pad, 0, size.x - 2 * pad, top}, style, zoom);
+
+    // Footer with single primary Continue button
+    Box foot{0, size.y - bottom, size.x, bottom};
+    ui.fill(foot, p.panel);
+    ui.fill({foot.x, foot.y, foot.w, 1}, p.line);
+    float fbtnW = std::min(foot.w * .45f, 14.4f * e), fbtnH = 2.36f * e, fy = foot.mid().y - fbtnH * .5f;
+    if (ui.button({foot.x + foot.w - pad - fbtnW, fy, fbtnW, fbtnH}, "continue",
+                  fbtnW < 11 * e ? "Continue" : "Continue    Enter", false, true) ||
+        ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        done = true;
+    }
+    const auto& eco = in.strategic.economy;
+    ui.label({pad, fy, foot.w - 2 * pad - fbtnW - e, fbtnH},
+             fmt("Day %d   %02d:00   /   %d CP   /   %d salvage   /   %d%% intel   /   %d%% threat",
+                 in.strategic.clock.day(), in.strategic.clock.hourOfDay(), eco.commandPoints, eco.salvage,
+                 eco.intelAccuracy, eco.aiPressure),
+             p.muted, .96f);
+
+    // Body: Map left + After Action / 4-Corridor Intelligence Brief right
+    ImGui::SetCursorScreenPos({0, top});
+    float bodyH = size.y - top - bottom;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, p.bg);
+    ImGui::BeginChild("##updateBody", {size.x, bodyH});
+    ImGui::PopStyleColor();
+    if (ImGui::IsWindowAppearing()) ImGui::SetScrollY(0);
+    ui.dl = ImGui::GetWindowDrawList();
+    auto start = ImGui::GetCursorScreenPos();
+    Box b{start.x + pad, start.y + .35f * e, ImGui::GetContentRegionAvail().x - 2 * pad, bodyH - .7f * e};
+    bool narrow = b.w < 54 * e;
+    float gap = .95f * e;
+    float mapH = narrow ? b.w * .78f : std::max(18.f * e, b.h - 2.3f * e);
+    float mapW = narrow ? b.w : std::min(b.w - 26 * e - gap, mapH * 1.25f);
+    if (!narrow) mapH = std::min(mapH, mapW * 1.25f);
+
+    if (theme >= FieldMap) {
+        map::draw(fakeIn, theme, mapView, {b.x, b.y}, {mapW, mapH}, e);
+    } else {
+        ui.map({b.x, b.y, mapW, mapH});
+    }
+    int blueSec = 0, redSec = 0, contSec = 0;
+    countSectorControl(in.strategic.sectors, blueSec, redSec, contSec);
+    ui.label({b.x, b.y + mapH + .15f * e, mapW * .30f, 1.9f * e}, fmt("NATO  %02d", blueSec), p.blue, 1, true);
+    ui.label({b.x + mapW * .30f, b.y + mapH + .15f * e, mapW * .40f, 1.9f * e}, fmt("Contested  %02d", contSec),
+             p.gold, 1, true, .5f);
+    ui.label({b.x + mapW * .70f, b.y + mapH + .15f * e, mapW * .30f, 1.9f * e}, fmt("OPFOR  %02d", redSec), p.red,
+             1, true, 1);
+
+    float rx = narrow ? b.x : b.x + mapW + gap;
+    float ry = narrow ? b.y + mapH + 2.4f * e : b.y;
+    float rw = narrow ? b.w : b.w - mapW - gap;
+    float rh = narrow ? std::max(24.f * e, b.h - mapH) : b.h;
+    const auto* rep = (in.report && in.report->hasBattle) ? in.report : nullptr;
+
+    ImGui::SetCursorScreenPos({rx, ry});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {.8f * e, .65f * e});
+    ImGui::BeginChild("##updateBrief", {rw, rh}, ImGuiChildFlags_Borders);
+    ImGui::PushTextWrapPos(0);
+    auto tline = [&](Color c, const std::string& str) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(c), "%s", str.c_str());
+    };
+    static const char* const kCorr[4] = {"RED", "GRN", "YEL", "BLU"};
+
+    if (rep) {
+        bool victory = rep->won && !rep->kia;
+        tline(victory ? p.accent : p.red,
+              fmt("CAMPAIGN UPDATE   /   %s", victory ? (rep->opKind == 2 ? "SECTOR HELD" : "VICTORY")
+                                                      : (rep->kia ? "COMMANDER KIA" : "DEFEAT")));
+        tline(p.ink, fmt("%s  (%s)", rep->title, missionPostureLabel(rep->opKind)));
+        if (rep->sectorName[0]) {
+            const char* o0 = sectorOwnerName(rep->ownerBefore);
+            const char* o1 = sectorOwnerName(rep->ownerAfter);
+            tline(rep->flipped ? p.gold : p.muted,
+                  fmt("%s: NATO control %d%% -> %d%%  (%s%s)", rep->sectorName, rep->ctrlBefore, rep->ctrlAfter,
+                      rep->flipped ? fmt("%s -> %s", o0, o1).c_str() : o1, rep->flipped ? " FLIPPED" : ""));
+        }
+        if (rep->won && !rep->kia) {
+            tline(p.blue, fmt("Rewards: +%d CP, +%d salvage", rep->rewardCp, rep->salvage));
+        }
+        if (rep->blueName[0]) {
+            tline(p.blue, fmt("NATO   %s: -%d (%d/%d left)", rep->blueName, rep->blueLosses, rep->blueAlive,
+                              rep->blueMax));
+        }
+        if (rep->redName[0]) {
+            tline(p.red, fmt("OPFOR  %s: -%d (%d/%d left)", rep->redName, rep->redLosses, rep->redAlive, rep->redMax));
+        }
+        if (rep->ticksFired > 0) {
+            tline(p.gold, fmt("Clock advanced %d tick(s) (%dh) - AI fronts & resupply updated.", rep->ticksFired,
+                              rep->ticksFired * StrategicClock::kTickHours));
+        }
+    } else {
+        tline(p.accent, "CAMPAIGN UPDATE   /   MORNING INTELLIGENCE BRIEF");
+        tline(p.muted, fmt("Day %d, %02d:00   |   %d W - %d L", in.strategic.clock.day(),
+                           in.strategic.clock.hourOfDay(), in.strategic.lastWins, in.strategic.lastLosses));
+    }
+
+    int bOut = 0, rOut = 0;
+    auto outcome = evaluateTheaterOutcome(in.strategic.sectors, in.strategic.formations, bOut, rOut);
+    if (outcome == TheaterOutcome::NatoVictory)
+        tline(p.blue, fmt("THEATER VICTORY: NATO controls %d / 20 sectors!", bOut));
+    else if (outcome == TheaterOutcome::OpforVictory)
+        tline(p.red, fmt("THEATER DEFEAT: OPFOR controls %d / 20 sectors.", rOut));
+
+    const char* ev = (rep && rep->eventText[0]) ? rep->eventText : eco.lastEventText;
+    if (ev && ev[0]) tline(p.gold, fmt("Intel: %s", ev));
+
+    ImGui::Separator();
+    tline(p.accent, "ACTIVE FRONT SUMMARY");
+    for (int f = 0; f < 4; ++f) {
+        int secIdx = activeSectorForFront(in.strategic.sectors, f);
+        if (secIdx < 0 || !in.strategic.sectors[secIdx].valid) continue;
+        const auto& sec = in.strategic.sectors[secIdx];
+        int bi = pickEngagedFormation(in.strategic.formations, Side::Blue, f);
+        int ri = pickEngagedFormation(in.strategic.formations, Side::Red, f);
+        const char* bName = (bi >= 0) ? in.strategic.formations[bi].name : "Reserve";
+        const char* rName = (ri >= 0) ? in.strategic.formations[ri].name : "Reserve";
+        Color fCol = (sec.owner == 0) ? p.blue : (sec.owner == 1) ? p.red : p.gold;
+        tline(fCol, fmt("%s%s  %s  /  %s %d%%  (%04d %04d)", (f == in.strategic.playerFront) ? "> " : "  ", kCorr[f],
+                        sec.name, sectorOwnerName(sec.owner), sec.control, sec.gx, sec.gz));
+        if (bi >= 0 && ri >= 0) {
+            const auto& bf = in.strategic.formations[bi];
+            const auto& rf = in.strategic.formations[ri];
+            tline(p.muted, fmt("  %s %d/%d  vs  %s %d/%d", bName, bf.totalAlive(), bf.totalMax(), rName,
+                               rf.totalAlive(), rf.totalMax()));
+        } else {
+            tline(p.muted, fmt("  %s  vs  %s", bName, rName));
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+
+    ImGui::EndChild();
+    ImGui::End();
+    ImGui::PopStyleVar(5);
+    ImGui::PopStyleColor(8);
+    ImGui::PopFont();
+    fnt->Scale = saved;
+    return done;
+}
 } // namespace m1::campaign_ui

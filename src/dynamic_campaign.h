@@ -25,12 +25,43 @@ struct ActiveMission {
     char    blueName[24]{};
 };
 
+// In-memory after-action summary for the Dynamic Campaign Update screen
+// (replaces the stock 1998 M1TP2 update splash in Dynamic mode).
+struct LastBattleReport {
+    bool    hasBattle   = false;
+    bool    won         = false;
+    bool    kia         = false;
+    uint8_t front       = 0;
+    uint8_t sectorIdx   = kNoSector;
+    uint8_t opKind      = 0;
+    int16_t ctrlBefore  = 0;
+    int16_t ctrlAfter   = 0;
+    uint8_t ownerBefore = 0;
+    uint8_t ownerAfter  = 0;
+    bool    flipped     = false;
+    int16_t rewardCp    = 0;
+    int16_t salvage     = 0;
+    int16_t blueLosses  = 0;
+    int16_t redLosses   = 0;
+    int16_t blueAlive   = 0;
+    int16_t blueMax     = 0;
+    int16_t redAlive    = 0;
+    int16_t redMax      = 0;
+    int16_t ticksFired  = 0;
+    char    title[36]{};
+    char    sectorName[16]{};
+    char    blueName[24]{};
+    char    redName[24]{};
+    char    eventText[96]{};
+};
+
 void install();
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts = nullptr);
 int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia);
 void onCampaignLeave();
 void captureBattleLosses();
 bool current(DynamicCampaignSlot& out);
+bool lastReport(LastBattleReport& out);
 // Player Rest & Refit action (+12h / +24h): repairs tanks, ticks formations/AI, expires overdue missions.
 int  restAndRefit(int hours);
 // Select a mission offer on the dynamic mission board (0..kMaxMissions-1).

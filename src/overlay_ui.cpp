@@ -325,7 +325,15 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             }
             if (op.hvts[0])        ImGui::TextWrapped("HVTs: %s", op.hvts);
             if (op.allies[0])      ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
-            if (op.rewardNote[0])  ImGui::TextWrapped("Payoff: %s", op.rewardNote);
+            if (op.rewardNote[0]) {
+                if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+                    dynamic::ActiveMission am{};
+                    if (dynamic::activeMission(am))
+                        ImGui::TextWrapped("Reward: +%d CP (%s)", am.rewardCp, am.sectorName);
+                } else {
+                    ImGui::TextWrapped("Payoff: %s", op.rewardNote);
+                }
+            }
             ImGui::Separator();
         }
         ImGui::TextColored(g_cfg.fixCampaignFrontBug ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
@@ -348,6 +356,7 @@ static uint64_t g_opToastUntilMs   = 0;
 static uint64_t g_hvtToastUntilMs  = 0;
 static char     g_hvtToastText[128] = {};
 static int      g_missionModalState = 0; // 0=idle, 1=open, 2=accepted, 3=cancelled
+static int      g_updateModalState  = 0; // 0=idle, 1=open, 2=done
 
 static void DrawSelectServiceGuide(int winW, int winH) {
     int vx = 0, vy = 0, vw = winW, vh = winH;
@@ -546,7 +555,13 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
             ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies:  %s", op.allies);
         }
         if (op.rewardNote[0]) {
-            ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Payoff:  %s", op.rewardNote);
+            if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+                dynamic::ActiveMission am{};
+                if (dynamic::activeMission(am))
+                    ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  +%d CP (%s)", am.rewardCp, am.sectorName);
+            } else {
+                ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Payoff:  %s", op.rewardNote);
+            }
         }
         ImGui::TextDisabled("Press F12 -> Campaign & Mods anytime to review this briefing");
         ImGui::PopTextWrapPos();
@@ -1443,8 +1458,9 @@ void OverlayRender(int winW, int winH) {
 
     bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals();
     bool showSight = RealisticSightActive();
+    bool showUpdateModal = (g_updateModalState == 1);
 
-    if (!g_open && !damage::warning() && !range::active() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showSvcGuide && !showRadioSubs &&
+    if (!g_open && !damage::warning() && !range::active() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
         !showHvtPill && !showHitFx && !showSight && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
@@ -1452,7 +1468,7 @@ void OverlayRender(int winW, int winH) {
     gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, winW, winH);
 
-    ImGui::GetIO().MouseDrawCursor = g_open || (showMissionModal && !campaign_worker::active());
+    ImGui::GetIO().MouseDrawCursor = g_open || showUpdateModal || (showMissionModal && !campaign_worker::active());
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
@@ -1462,6 +1478,30 @@ void OverlayRender(int winW, int winH) {
     }
     if (showHitFx) {
         HitFeedbackDrawOverlay(winW, winH);
+    }
+    if (showUpdateModal) {
+        dynamic::DynamicCampaignSlot slot{};
+        if (dynamic::current(slot) && slot.worldInitialized) {
+            dynamic::LastBattleReport rep{};
+            bool hasRep = dynamic::lastReport(rep);
+            const char* wname = (board.world[0]) ? board.world : "poland";
+            auto dir = damage::gameFile("World\\") + wname + "\\";
+            campaign_ui::UpdateInput uin{slot, hasRep ? &rep : nullptr, wname, dir.c_str()};
+            uin.resolveWorldFile = [](const char* d, const char* w, const char* n) {
+                std::string path;
+                if (g_cfg.enableMods && VfsResolvePath(std::string("World\\") + w + "\\" + n, path)) return path;
+                return std::string(d) + n;
+            };
+            int st = g_cfg.campaignStyle, zm = g_cfg.campaignZoom;
+            bool done = campaign_ui::drawUpdate(uin, g_cfg.campaignStyle, g_cfg.campaignZoom);
+            if (st != g_cfg.campaignStyle || zm != g_cfg.campaignZoom) SaveConfig();
+            if (done) g_updateModalState = 2;
+        } else {
+            g_updateModalState = 2;
+        }
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        return;
     }
     if (showMissionModal) {
         DrawMissionSelectModal(board);
@@ -1642,6 +1682,54 @@ bool OverlayRunMissionSelectModal() {
     g_missionModalState = 0;
     ImGui::GetIO().MouseDrawCursor = g_open;
     return accepted;
+}
+
+bool OverlayRunCampaignUpdateModal() {
+    if (!g_inited || !VideoGetWindow()) return false;
+    if (campaign_worker::active()) return true; // headless tests don't block on interactive update modal
+    dynamic::DynamicCampaignSlot slot{};
+    if (!dynamic::current(slot) || !slot.worldInitialized) return false;
+
+    campaign_ui::reset();
+    g_updateModalState = 1;
+    ImGui::GetIO().MouseDrawCursor = true;
+    SDL_HideCursor();
+
+    using GameShutdownFn = int(__cdecl*)();
+    using CrtExitFn      = void(__cdecl*)(int);
+
+    while (g_updateModalState == 1) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_QUIT) {
+                SaveConfig();
+                reinterpret_cast<GameShutdownFn>(addr::GameShutdown)();
+                reinterpret_cast<CrtExitFn>(addr::CrtExit)(0);
+                g_updateModalState = 0;
+                return true;
+            }
+            if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_RESIZED) {
+                VideoApplyDisplaySettings();
+                continue;
+            }
+            if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.scancode == SDL_SCANCODE_ESCAPE ||
+                    ev.key.scancode == SDL_SCANCODE_RETURN ||
+                    ev.key.scancode == SDL_SCANCODE_KP_ENTER ||
+                    ev.key.scancode == SDL_SCANCODE_SPACE) {
+                    g_updateModalState = 2;
+                    break;
+                }
+            }
+            ImGui_ImplSDL3_ProcessEvent(&ev);
+        }
+        VideoPresent2DNow();
+        SDL_Delay(8);
+    }
+
+    g_updateModalState = 0;
+    ImGui::GetIO().MouseDrawCursor = g_open;
+    return true;
 }
 
 } // namespace m1
