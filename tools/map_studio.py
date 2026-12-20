@@ -37,11 +37,254 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 from PIL import Image
 
+import m1tp2_modtool as mt
+
 WORLD_MAX_M = 192000
 CELL_M = 750  # 256 * 750 = 192,000 m
 GRID_N = 256
 DESERT_THEATERS = {"iraq", "egypt", "lybia1", "lybia2"}
 FRONT_FILES = ["RED.DAT", "GREEN.DAT", "YELLOW.DAT", "BLUE.DAT"]
+
+# Verified real 3D building footprints from Game/3dz.cat: (width_m, depth_m, height_m, roof_hex, kind)
+BLDG_SPEC: dict[int, tuple[float, float, float, str, str]] = {
+    0:  (11.8, 18.4, 15.6, "#8d5846", "civic"),     # hall_1.3dz
+    1:  (11.3, 15.4,  8.4, "#7c4d3a", "barn"),      # barn_1.3dz
+    2:  (14.8, 10.1,  8.0, "#754836", "barn"),      # barn_2.3dz
+    3:  (12.0, 14.0,  8.2, "#7e503c", "barn"),      # barn_3.3dz
+    4:  (13.0, 11.0,  7.8, "#6f4b38", "barn"),      # barn_4.3dz
+    5:  (11.5, 13.0,  8.0, "#7a4d3a", "barn"),      # barn_5.3dz
+    6:  (11.2,  9.2,  5.6, "#9c5942", "house"),     # house_1.3dz
+    7:  (11.5, 10.5,  5.6, "#8b523d", "house"),     # house_2.3dz
+    8:  (11.2,  9.2,  5.6, "#a26348", "house"),     # house_3.3dz
+    9:  (11.8, 11.1,  8.0, "#b88a62", "house"),     # stuco_1.3dz
+    10: (15.8, 11.4,  9.8, "#c2946a", "house"),     # stuco_2.3dz
+    11: (12.0, 11.0,  8.0, "#b0845d", "house"),     # stuco_3.3dz
+    12: (11.1, 11.8,  8.0, "#7b7870", "house"),     # stone_1.3dz
+    13: (31.9, 21.0, 10.0, "#8f8b82", "apts"),      # apts_1.3dz
+    14: ( 6.0,  6.0,  5.2, "#95624a", "house"),     # shous_1.3dz
+    15: ( 5.8,  5.8,  4.6, "#6f6a60", "shed"),      # shed_1.3dz
+    19: (21.8, 18.5,  4.0, "#7d8284", "ware"),      # ware_1.3dz
+    20: (10.8,  8.7,  3.6, "#6e7274", "garage"),    # garag_1.3dz
+    21: (22.2,  9.8,  4.0, "#999388", "office"),    # off_1.3dz
+    22: (22.2,  9.8,  8.1, "#a49d92", "office"),    # off_2.3dz
+    23: (24.6, 12.2, 12.2, "#918a80", "office"),    # off_3.3dz
+    24: (14.7,  9.8, 10.0, "#b9b4aa", "silo"),      # silo_1.3dz
+    25: (14.4, 13.0, 12.8, "#9c968b", "tower"),     # tower_1.3dz
+    27: (12.7, 11.0,  5.4, "#5d6844", "tent"),      # tent_1.3dz
+    29: ( 8.4,  7.7,  3.0, "#c8b38c", "house"),     # mehos_3.3dz
+    30: ( 8.4,  7.7,  3.0, "#bfaa82", "house"),     # mehos_4.3dz
+    32: ( 8.4,  7.7,  3.0, "#cbb792", "house"),     # mehos_1.3dz
+    33: ( 8.4,  7.7,  3.0, "#c2ae88", "house"),     # mehos_2.3dz
+    42: (18.2, 12.6,  1.9, "#6f6449", "berm"),      # emp_1.3dz
+    43: (10.1,  6.9,  1.0, "#7c7054", "berm"),      # emp_2.3dz
+    51: ( 4.0,  4.0, 39.8, "#d4d4d0", "mast"),      # radio_1.3dz
+    53: ( 5.0,  5.0, 32.7, "#c8ced4", "mast"),      # micro_1.3dz
+    54: ( 8.8,  9.1,  7.8, "#344e2a", "tree"),      # tree_1.3dz
+    55: (10.8, 11.4, 13.8, "#2b4222", "tree"),      # tree_2.3dz
+    56: (10.0, 10.0, 11.0, "#38522c", "tree"),      # tree_3.3dz
+    57: ( 9.5,  9.5, 10.0, "#2f4725", "tree"),      # tree_4.3dz
+    59: (24.6, 17.2, 13.0, "#294020", "tree"),      # clust_1.3dz
+    61: ( 4.4,  4.6,  1.9, "#3d5930", "tree"),      # bush_1.3dz
+    62: ( 4.8,  4.8,  2.1, "#37502b", "tree"),      # bush_2.3dz
+    63: ( 7.5,  7.5,  9.0, "#4b6b33", "tree"),      # palm_1.3dz
+    64: ( 8.0,  8.0, 10.0, "#43602d", "tree"),      # palm_2.3dz
+    66: ( 5.0,  5.0, 11.0, "#2c4628", "tree"),      # cyprs_1.3dz
+}
+
+
+def _rng_next(state: int) -> int:
+    state &= 0xFFFFFFFF
+    state ^= (state << 13) & 0xFFFFFFFF
+    state ^= (state >> 17) & 0xFFFFFFFF
+    state ^= (state << 5) & 0xFFFFFFFF
+    return state & 0xFFFFFFFF
+
+
+def expand_town_layout(tx_m: int, tz_m: int, ttype: int, desert: bool) -> dict[str, Any]:
+    """Deterministically matches src/campaign_director.cpp BuildExpandedTown/BuildCustomTown."""
+    roads: list[list[float]] = []
+    bldgs: list[dict[str, Any]] = []
+
+    if ttype == 4:
+        # Twin-runway airfield footprint (~1200m main strip + cross taxiway + hangars)
+        roads.append([1, tx_m - 600, tz_m, tx_m + 600, tz_m])
+        roads.append([1, tx_m - 420, tz_m + 140, tx_m + 420, tz_m + 140])
+        roads.append([2, tx_m - 120, tz_m, tx_m - 120, tz_m + 140])
+        roads.append([2, tx_m + 120, tz_m, tx_m + 120, tz_m + 140])
+        for ox in (-240, -140, 140, 240):
+            bldgs.append({"id": 19, "x": tx_m + ox, "z": tz_m + 190, "deg": 0.0})
+        bldgs.append({"id": 25, "x": tx_m, "z": tz_m + 195, "deg": 0.0})
+        bldgs.append({"id": 53, "x": tx_m + 55, "z": tz_m + 205, "deg": 0.0})
+        return {"roads": roads, "bldgs": bldgs, "runway": [tx_m - 600, tz_m, tx_m + 600, tz_m]}
+
+    if ttype == 6:
+        roads.extend([[2, tx_m, tz_m - 100, tx_m, tz_m + 100], [2, tx_m - 100, tz_m, tx_m + 100, tz_m]])
+        for bid, dx, dz, deg in [
+            (42, 0, -124, 0), (42, 124, -18, 90), (42, -124, -18, 270),
+            (43, 26, 100, 90), (43, -26, 100, 270),
+            (53, -46, -44, 0), (51, 46, -44, 0),
+            (27, -52, -24, 15), (27, 52, -24, -15),
+            (43, -68, 68, 45), (43, 68, 68, 315),
+        ]:
+            bldgs.append({"id": bid, "x": tx_m + dx, "z": tz_m + dz, "deg": deg})
+        return {"roads": roads, "bldgs": bldgs}
+
+    if ttype == 7:
+        roads.extend([[1, tx_m - 110, tz_m, tx_m + 110, tz_m], [2, tx_m, tz_m - 85, tx_m, tz_m + 85]])
+        for bid, dx, dz, deg in [
+            (19, -42, -34, 0), (19, 42, -34, 0), (20, -46, 30, 90),
+            (24, 34, 26, 0), (24, 46, 26, 0), (24, 58, 26, 0),
+            (27, -24, 34, 0), (27, -12, 34, 0), (27, -24, 48, 0), (27, -12, 48, 0),
+            (25, 14, -48, 0), (51, 28, -52, 0),
+            (42, -78, -64, 45), (42, 78, -64, 315), (42, -78, 64, 135), (42, 78, 64, 225),
+        ]:
+            bldgs.append({"id": bid, "x": tx_m + dx, "z": tz_m + dz, "deg": deg})
+        return {"roads": roads, "bldgs": bldgs}
+
+    if ttype == 8:
+        roads.extend([
+            [1, tx_m - 130, tz_m, tx_m + 130, tz_m],
+            [1, tx_m - 65, tz_m - 75, tx_m - 65, tz_m + 75],
+            [1, tx_m + 65, tz_m - 75, tx_m + 65, tz_m + 75],
+        ])
+        for bid, dx, dz, deg in [
+            (19, -34, -34, 0), (19, 24, -34, 0), (19, -34, 34, 0),
+            (22, 28, 32, 90), (22, 94, -28, 0),
+            (24, 90, 24, 0), (24, 102, 24, 0), (24, 90, 38, 0), (24, 102, 38, 0),
+            (20, -94, 26, 0), (25, -94, -34, 0), (51, 0, -62, 0),
+        ]:
+            bldgs.append({"id": bid, "x": tx_m + dx, "z": tz_m + dz, "deg": deg})
+        return {"roads": roads, "bldgs": bldgs}
+
+    if ttype == 9:
+        roads.extend([[1, tx_m - 120, tz_m, tx_m + 120, tz_m], [2, tx_m, tz_m - 100, tx_m, tz_m + 100]])
+        for bid, dx, dz, deg in [
+            (32, -24, -20, 0), (33, -42, -24, 90), (29, -28, -46, 0), (30, 24, -22, 90),
+            (32, 42, -20, 0), (33, -26, 26, 0), (30, 26, 28, 90), (25, -16, -34, 0),
+            (63, -14, -14, 0), (64, 15, -15, 0), (63, 34, -32, 0), (64, -38, 16, 0),
+            (42, -14, 14, 0), (43, 14, 14, 0),
+        ]:
+            bldgs.append({"id": bid, "x": tx_m + dx, "z": tz_m + dz, "deg": deg})
+        return {"roads": roads, "bldgs": bldgs}
+
+    if ttype == 10:
+        for i in range(-2, 3):
+            bldgs.append({"id": 42, "x": tx_m + i * 32, "z": tz_m + (34 if abs(i) == 2 else 42), "deg": 0})
+        bldgs.extend([
+            {"id": 43, "x": tx_m - 88, "z": tz_m + 22, "deg": 0},
+            {"id": 43, "x": tx_m + 88, "z": tz_m + 22, "deg": 0},
+            {"id": 27, "x": tx_m - 18, "z": tz_m - 35, "deg": 0},
+            {"id": 51, "x": tx_m + 18, "z": tz_m - 42, "deg": 0},
+        ])
+        return {"roads": roads, "bldgs": bldgs}
+
+    # Exact TOWN 1 / 2 / 3 layout matching BuildExpandedTown() in campaign_director.cpp
+    x256, z256 = tx_m * 256, tz_m * 256
+    rng = ((x256 * 2654435761) ^ (z256 * 2246822519) ^ (ttype * 3266489917)) & 0xFFFFFFFF
+    if rng == 0:
+        rng = 0x13579BDF
+
+    def nxt() -> int:
+        nonlocal rng
+        rng = _rng_next(rng)
+        return rng
+
+    rot_idx = nxt() & 3
+    rot_deg = rot_idx * 90.0
+    c_r = (1.0, 0.0, -1.0, 0.0)[rot_idx]
+    s_r = (0.0, 1.0, 0.0, -1.0)[rot_idx]
+
+    def wx(lx: float, lz: float) -> float: return tx_m + (lx * c_r - lz * s_r)
+    def wz(lx: float, lz: float) -> float: return tz_m + (lx * s_r + lz * c_r)
+    def add_r(rt: int, x1: float, z1: float, x2: float, z2: float):
+        roads.append([rt, wx(x1, z1), wz(x1, z1), wx(x2, z2), wz(x2, z2)])
+    def add_b(bid: int, lx: float, lz: float, ldeg: float):
+        bldgs.append({"id": bid, "x": wx(lx, lz), "z": wz(lx, lz), "deg": ldeg + rot_deg})
+    def jit(r: float) -> float:
+        return ((nxt() % 101) - 50) / 50.0 * r
+
+    houses = (32, 33, 29, 30) if desert else (6, 7, 8, 9, 10, 11, 12, 14)
+    urban = (21, 22, 23, 13, 32, 33) if desert else (13, 21, 22, 23, 10, 12)
+    farms = (15, 20, 19, 29, 30) if desert else (1, 2, 3, 4, 5, 15, 20)
+    trees = (63, 64, 66) if desert else (54, 55, 56, 57, 59, 61, 62)
+
+    if ttype == 1:
+        add_r(1, -255, 0, 255, 0); add_r(1, 0, -255, 0, 255)
+        add_r(1, -210, -120, 210, -120); add_r(1, -210, 120, 210, 120)
+        add_r(1, -120, -210, -120, 210); add_r(1, 120, -210, 120, 210)
+        add_b(22 if desert else 0, -30, -30, 0)
+        add_b(25, 32, -32, 90); add_b(13, -32, 32, 180); add_b(21, 32, 32, 270)
+        for sx, sz in ((-1,-1),(1,-1),(-1,1),(1,1)):
+            add_b(urban[nxt() % len(urban)], sx * 68 + jit(3), sz * 26 + jit(2), 0 if sz > 0 else 180)
+            add_b(houses[nxt() % len(houses)], sx * 94 + jit(3), sz * 26 + jit(2), 0 if sz > 0 else 180)
+            add_b(urban[nxt() % len(urban)], sx * 26 + jit(2), sz * 68 + jit(3), 270 if sx > 0 else 90)
+            add_b(houses[nxt() % len(houses)], sx * 26 + jit(2), sz * 94 + jit(3), 270 if sx > 0 else 90)
+            add_b(houses[nxt() % len(houses)], sx * 66 + jit(3), sz * 92 + jit(2), 180 if sz > 0 else 0)
+            add_b(houses[nxt() % len(houses)], sx * 92 + jit(2), sz * 64 + jit(3), 90 if sx > 0 else 270)
+            add_b(trees[nxt() % len(trees)], sx * 62 + jit(6), sz * 58 + jit(6), 0)
+        for side in (-1, 1):
+            for i in range(-3, 4):
+                if i == 0: continue
+                bx = i * 48 + jit(4)
+                if abs(abs(bx) - 120) < 22: continue
+                add_b(houses[nxt() % len(houses)], bx, side * 148 + jit(3), 0 if side > 0 else 180)
+                if (nxt() % 3) != 0:
+                    add_b(houses[nxt() % len(houses)], bx + jit(5), side * 184 + jit(4), 180 if side > 0 else 0)
+            if side < 0:
+                for i in range(-2, 3):
+                    if i == 0: continue
+                    bz = i * 48 + jit(4)
+                    if abs(abs(bz) - 120) < 22: continue
+                    add_b(houses[nxt() % len(houses)], -148 + jit(3), bz, 90)
+                    if (nxt() & 1) == 0:
+                        add_b(farms[nxt() % len(farms)], -186 + jit(4), bz + jit(5), 270)
+        for bid, dx, dz, deg in [(19,156,-72,270),(19,156,-34,270),(19,156,42,270),(20,156,82,270),(22,196,-54,0),(24,196,36,0),(24,196,52,0),(24,196,68,0),(51,204,-90,0)]:
+            add_b(bid, dx, dz, deg)
+        for k in range(10):
+            ang = k * 0.6283185 + jit(0.15)
+            rad = 215 + jit(25)
+            add_b(trees[nxt() % len(trees)], math.cos(ang) * rad, math.sin(ang) * rad, 0)
+    elif ttype == 2:
+        add_r(1, -185, 0, 185, 0); add_r(1, 0, -185, 0, 185)
+        add_r(2, -140, -95, 140, -95); add_r(2, -140, 95, 140, 95)
+        add_b(21 if desert else 0, -28, -28, 0)
+        add_b(13, 28, -28, 90); add_b(22, -28, 28, 180); add_b(25, 28, 28, 270)
+        for s in (-1, 1):
+            for i in range(1, 4):
+                d = 32 + i * 36
+                add_b(houses[nxt() % len(houses)], s * d + jit(3), -26 + jit(2), 180)
+                add_b(houses[nxt() % len(houses)], s * d + jit(3), 26 + jit(2), 0)
+            for i in range(1, 3):
+                d = 28 + i * 34
+                add_b(houses[nxt() % len(houses)], -26 + jit(2), s * d + jit(3), 90)
+                add_b(houses[nxt() % len(houses)], 26 + jit(2), s * d + jit(3), 270)
+            for i in range(-2, 3):
+                if i == 0: continue
+                pool = farms if abs(i) == 2 else houses
+                add_b(pool[nxt() % len(pool)], i * 48 + jit(4), s * 122 + jit(3), 0 if s > 0 else 180)
+        add_b(19, 132, -64, 270); add_b(20, 132, 64, 270); add_b(24, -132, -64, 0)
+        for k in range(8):
+            ang = k * 0.785398 + jit(0.18)
+            rad = 148 + jit(18)
+            add_b(trees[nxt() % len(trees)], math.cos(ang) * rad, math.sin(ang) * rad, 0)
+    else:
+        add_r(2, -125, 0, 125, 0); add_r(2, 0, -95, 0, 95)
+        for s in (-1, 1):
+            for i in range(3):
+                bx = s * (26 + i * 34) + jit(3)
+                pool = farms if i == 2 else houses
+                add_b(pool[nxt() % len(pool)], bx, -24 + jit(2), 180)
+                if i < 2 or (nxt() & 1) == 0:
+                    add_b(pool[nxt() % len(pool)], bx, 24 + jit(2), 0)
+            add_b(houses[nxt() % len(houses)], -24 + jit(2), s * 56 + jit(3), 90)
+            add_b(farms[nxt() % len(farms)], 24 + jit(2), s * 56 + jit(3), 270)
+        add_b(24, -64, -54, 0); add_b(20, 64, 54, 0)
+        for k in range(5):
+            ang = k * 1.2566 + jit(0.2)
+            rad = 92 + jit(16)
+            add_b(trees[nxt() % len(trees)], math.cos(ang) * rad, math.sin(ang) * rad, 0)
+
+    return {"roads": roads, "bldgs": bldgs}
 
 # Strategic sector seeds matching src/sectors.h (Poland).
 POLAND_SECTORS = [
@@ -96,6 +339,80 @@ class WorldCache:
         self.lock = threading.Lock()
         self.raw_cache: dict[str, dict[str, Any]] = {}
         self.layer_cache: dict[tuple[str, str], bytes] = {}
+        self.cat_blob: bytes | None = None
+        self.cat_index: dict[int, tuple[int, int]] = {}
+        self.tex_cache: dict[str, dict[int, np.ndarray]] = {}
+        self._load_cat()
+
+    def _load_cat(self) -> None:
+        cat_p = self.game_dir / "Game" / "m1.cat"
+        if not cat_p.is_file():
+            return
+        try:
+            blob, entries = mt.read_cat(cat_p)
+            self.cat_blob = blob
+            self.cat_index = {h: (off, sz) for h, off, sz in entries}
+        except Exception:
+            self.cat_blob = None
+
+    def _grab_cat(self, name: str) -> bytes | None:
+        if not self.cat_blob:
+            return None
+        for cand in (name, name.lower(), name.upper()):
+            h = mt.catalog_hash(cand)
+            hit = self.cat_index.get(h)
+            if hit:
+                return self.cat_blob[hit[0]:hit[0] + hit[1]]
+        return None
+
+    def load_world_textures(self, world: str) -> dict[int, np.ndarray]:
+        """Load actual 256x256 RGB terrain PCX textures from Game/m1.cat using Tiles.txt."""
+        key = world.lower()
+        with self.lock:
+            if key in self.tex_cache:
+                return self.tex_cache[key]
+
+        tex: dict[int, np.ndarray] = {}
+        sdir = self.resolve_stock_dir(world)
+        tiles_p = find_ci_child(sdir, "Tiles.txt") if sdir else None
+        if tiles_p and self.cat_blob:
+            txt = tiles_p.read_text(errors="ignore")
+            pal_name = r"pics\world1.pcx"
+            pcx_dir = "pics\\"
+            tex_names: dict[int, str] = {}
+            for line in txt.splitlines():
+                ls = line.strip()
+                if ls.startswith("DAYPAL:"):
+                    pal_name = ls.split(":", 1)[1].strip()
+                elif ls.startswith("PCXDIR:"):
+                    pcx_dir = ls.split(":", 1)[1].strip().rstrip("\\/") + "\\"
+                elif ls.startswith("RP:"):
+                    p = ls.split()
+                    if len(p) >= 4 and p[3] == "0" and p[1] != "0":
+                        try:
+                            tex_names[int(p[2])] = p[1]
+                        except ValueError:
+                            pass
+            pal_raw = self._grab_cat(pal_name)
+            pal = Image.open(io.BytesIO(pal_raw)).getpalette() if pal_raw else None
+            for tid, fn in tex_names.items():
+                if tid not in (0, 1, 2, 3, 4, 5, 6, 7, 11):
+                    continue
+                raw = self._grab_cat(pcx_dir + fn)
+                if not raw:
+                    continue
+                try:
+                    im = Image.open(io.BytesIO(raw))
+                    if im.mode == "P" and pal:
+                        im.putpalette(pal)
+                    arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
+                    # Lift 12:00 noon daylight slightly for natural outdoor monitor contrast
+                    tex[tid] = np.clip(arr.astype(np.float32) * 1.12 + 4.0, 0, 255).astype(np.uint8)
+                except Exception:
+                    pass
+        with self.lock:
+            self.tex_cache[key] = tex
+        return tex
 
     def world_root(self) -> Path:
         return self.game_dir / "World"
@@ -299,10 +616,74 @@ class WorldCache:
             "treerun": int(raw["treerun"][tz, tx] & 0x0F),
         }
 
+    def render_region(self, world: str, x0: float, z0: float, x1: float, z1: float, size: int = 768) -> bytes:
+        """Render a high-res 12:00 noon daylight crop using the real m1.cat PCX terrain textures."""
+        raw = self.load_raw(world)
+        tex = self.load_world_textures(world)
+        N = max(256, min(1024, int(size)))
+        x0 = max(0.0, min(float(WORLD_MAX_M), float(x0)))
+        z0 = max(0.0, min(float(WORLD_MAX_M), float(z0)))
+        x1 = max(x0 + 50.0, min(float(WORLD_MAX_M), float(x1)))
+        z1 = max(z0 + 50.0, min(float(WORLD_MAX_M), float(z1)))
+
+        xs = np.linspace(x0, x1, N, dtype=np.float32)
+        zs = np.linspace(z0, z1, N, dtype=np.float32)
+        wx, wz = np.meshgrid(xs, zs)
+
+        # World tile coordinates & exact diagonal triangle matching M1TP2 (lx > lz -> t_hi else t_lo)
+        fx = np.clip(wx / CELL_M, 0.0, 255.999)
+        fz = np.clip(wz / CELL_M, 0.0, 255.999)
+        tx = fx.astype(np.int32)
+        tz = fz.astype(np.int32)
+        lx = fx - tx
+        lz = fz - tz
+        t_code = np.where(lx > lz, raw["t_hi"][tz, tx], raw["t_lo"][tz, tx]).astype(np.int32)
+
+        # Repeat each 256x256 PCX texture cleanly at world scale (1 texture tile = 750 m / 2 = 375 m)
+        tex_repeat_m = 375.0
+        u = ((wx % tex_repeat_m) / tex_repeat_m * 255.0).astype(np.int32) & 255
+        v = ((wz % tex_repeat_m) / tex_repeat_m * 255.0).astype(np.int32) & 255
+
+        # Fallback flat mean colors if any texture is missing
+        fallback = {
+            0: (108, 115, 63), 1: (102, 110, 58), 2: (169, 130, 86), 3: (133, 100, 67),
+            4: (133, 115, 73), 5: (141, 121, 92), 6: (74, 84, 53), 7: (64, 106, 132), 14: (74, 84, 53),
+        }
+        out = np.zeros((N, N, 3), dtype=np.float32)
+        for tid in np.unique(t_code).tolist():
+            mask = (t_code == tid)
+            src_tid = 6 if tid == 14 else tid
+            if src_tid in tex:
+                sampled = tex[src_tid][v[mask], u[mask]].astype(np.float32)
+                if tid == 7:
+                    # Noon sky reflection tint on water
+                    sampled = sampled * np.array([0.78, 1.05, 1.38], dtype=np.float32) + np.array([6, 18, 36], dtype=np.float32)
+                out[mask] = sampled
+            else:
+                out[mask] = np.array(fallback.get(tid, (108, 115, 63)), dtype=np.float32)
+
+        # Gentle 12:00 overhead sun elevation shading (bilinear height interpolation).
+        h_raw = raw["height"]
+        h00 = h_raw[tz, tx]
+        h10 = h_raw[tz, np.minimum(255, tx + 1)]
+        h01 = h_raw[np.minimum(255, tz + 1), tx]
+        h11 = h_raw[np.minimum(255, tz + 1), np.minimum(255, tx + 1)]
+        h_interp = (h00 * (1 - lx) + h10 * lx) * (1 - lz) + (h01 * (1 - lx) + h11 * lx) * lz
+        gy, gx = np.gradient(h_interp)
+        # Subtle high-noon sun slightly S-SW (real midday feel, no harsh dark shadows)
+        span_px = max(1.0, (x1 - x0) / N)
+        shade = np.clip(-(gx * 0.28 + gy * 0.35) * (span_px * 0.32), -22.0, 22.0)
+        is_wat = (t_code == 7)
+        out = np.where(is_wat[..., None], out, out + shade[..., None])
+        rgb = np.clip(out, 0, 255).astype(np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+
     def render_layer(self, world: str, style: str) -> bytes:
         style = style.lower()
-        if style not in {"satellite", "topo", "classic", "height"}:
-            style = "satellite"
+        if style not in {"daylight", "satellite", "topo", "classic", "height"}:
+            style = "daylight"
         key = (world.lower(), style)
         with self.lock:
             if key in self.layer_cache:
@@ -358,6 +739,41 @@ class WorldCache:
         if style == "height":
             g = np.clip(elev * 230.0 + slope_nw * 24.0 + 10.0, 0, 255).astype(np.uint8)
             rgb = np.stack([g, g, g], axis=-1)
+        elif style == "daylight":
+            # Full-theater 12:00 noon daylight matching the real m1.cat PCX texture mean colors!
+            tex = self.load_world_textures(world)
+            def tmean(tid: int, fb: tuple[float, float, float]) -> np.ndarray:
+                if tid in tex:
+                    return tex[tid].reshape(-1, 3).mean(axis=0).astype(np.float32)
+                return np.array(fb, dtype=np.float32)
+            pal_t = np.stack([
+                tmean(0, (108, 115, 63)),   # grasslt
+                tmean(1, (102, 110, 58)),   # grassdk
+                tmean(2, (169, 130, 86)),   # fieldlt (golden-brown wheat)
+                tmean(3, (133, 100, 67)),   # fielddk (tilled earth)
+                tmean(4, (133, 115, 73)),   # transg
+                tmean(5, (141, 121, 92)),   # rockg
+                tmean(6, (74, 84, 53)),     # forest
+                tmean(7, (62, 104, 130)),   # water
+            ], axis=0)
+            c_water = pal_t[7] * np.array([0.78, 1.05, 1.38], dtype=np.float32) + np.array([6, 18, 36], dtype=np.float32)
+            base_g = 0.5 * (pal_t[np.minimum(t_lo, 5)] + pal_t[np.minimum(t_hi, 5)])
+            rgb = np.stack([upsample_bilinear(base_g[..., c], N) for c in range(3)], axis=-1)
+            # Soft zenith daylight forest canopy matching real forest0.pcx / tree0.pcx
+            w_mask = np.clip((wood - 0.16 + n_med * 0.09) * 2.2, 0.0, 1.0)
+            crown = np.clip(n_med * 0.12 + n_fine * 0.07, -0.18, 0.18)[..., None]
+            rgb = lerp_rgb(rgb, pal_t[6] * 0.86 * (1.0 + crown), w_mask * 0.94)
+            h_mask = np.clip((tree_line - 0.35) * 1.6, 0.0, 1.0)
+            rgb = lerp_rgb(rgb, pal_t[6] * 0.62, h_mask * 0.34)
+            # Bright 12:00 noon sky-lit water with dark shoreline
+            is_wat = wat > 0.27
+            w_shore = is_wat & (wat < 0.45)
+            rgb = np.where(is_wat[..., None], c_water, rgb)
+            rgb = np.where(w_shore[..., None], rgb * 0.72, rgb)
+            # Soft high-noon overhead shading (no harsh dark side shadows)
+            noon_sun = np.clip(-(gx * 0.30 + gy * 0.42) * (6.5 / max(1.0, h_span / 120.0)), -1.0, 1.0)
+            shade = np.where(is_wat, n_fine * 1.6, noon_sun * 22.0 + elev * 10.0 - 4.0 + n_fine * 3.5)
+            rgb = np.clip(rgb + shade[..., None], 0, 255).astype(np.uint8)
         elif style == "satellite":
             if desert:
                 c_low = np.array([176, 152, 108], dtype=np.float32)
@@ -616,6 +1032,44 @@ def make_handler(cache: WorldCache, html_path: Path):
                         style = parts[4][:-4]
                         png = cache.render_layer(world, style)
                         self.send_bytes(png, "image/png", cache_ctrl="public, max-age=300")
+                        return
+                    if sub == "region.png":
+                        x0 = float(qs.get("x0", ["0"])[0])
+                        z0 = float(qs.get("z0", ["0"])[0])
+                        x1 = float(qs.get("x1", [str(WORLD_MAX_M)])[0])
+                        z1 = float(qs.get("z1", [str(WORLD_MAX_M)])[0])
+                        sz = int(float(qs.get("size", ["768"])[0]))
+                        png = cache.render_region(world, x0, z0, x1, z1, sz)
+                        self.send_bytes(png, "image/png", cache_ctrl="no-store")
+                        return
+                    if sub == "detail":
+                        raw = cache.load_raw(world)
+                        towns, _, _ = cache.load_objects(world)
+                        x0 = float(qs.get("x0", ["0"])[0]) - 700.0
+                        z0 = float(qs.get("z0", ["0"])[0]) - 700.0
+                        x1 = float(qs.get("x1", [str(WORLD_MAX_M)])[0]) + 700.0
+                        z1 = float(qs.get("z1", [str(WORLD_MAX_M)])[0]) + 700.0
+                        out_roads: list[list[float]] = []
+                        out_bldgs: list[dict[str, Any]] = []
+                        out_runways: list[list[float]] = []
+                        for t in towns:
+                            if not (x0 <= t["x"] <= x1 and z0 <= t["z"] <= z1):
+                                continue
+                            lay = expand_town_layout(t["x"], t["z"], t["type"], raw["desert"])
+                            out_roads.extend(lay["roads"])
+                            if "runway" in lay:
+                                out_runways.append(lay["runway"])
+                            for b in lay["bldgs"]:
+                                sp = BLDG_SPEC.get(b["id"])
+                                if not sp:
+                                    continue
+                                w, d, h, col, kind = sp
+                                out_bldgs.append({
+                                    "x": round(b["x"], 1), "z": round(b["z"], 1),
+                                    "deg": round(b["deg"], 1),
+                                    "w": w, "d": d, "h": h, "c": col, "k": kind,
+                                })
+                        self.send_json({"roads": out_roads, "bldgs": out_bldgs, "runways": out_runways})
                         return
                     if sub == "sample":
                         x_m = int(float(qs.get("x", ["0"])[0]))

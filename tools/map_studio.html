@@ -144,7 +144,8 @@
   <div class="sep"></div>
   <select id="worldSel" title="Theater"></select>
   <div class="seg" id="layerSeg">
-    <button data-layer="satellite" class="active">Satellite</button>
+    <button data-layer="daylight" class="active">12:00 Day</button>
+    <button data-layer="satellite">Satellite</button>
     <button data-layer="topo">Topo</button>
     <button data-layer="classic">1998</button>
     <button data-layer="height">Height</button>
@@ -264,10 +265,12 @@
 
   const state = {
     world: 'Poland',
-    layer: 'satellite',
+    layer: 'daylight',
     tool: 'select',
     data: null,
     img: null,
+    region: null,      // {img, x0, z0, x1, z1, world}
+    detail: null,      // {roads, bldgs, runways, x0, z0, x1, z1, world}
     camX: WORLD_M / 2,
     camZ: WORLD_M / 2,
     pxPerM: 0.004,
@@ -283,12 +286,64 @@
     undoStack: [],
     redoStack: [],
     filters: {
-      road1: true, road2: true, hedgerows: true, grid: true,
+      road1: true, road2: true, hedgerows: true, grid: true, buildings: true,
       town1: true, town2: true, town3: true, town4: true,
       town6: true, town7: true, town8: true, town9: true, town10: true,
       sectors: true, frontlines: true, landmarks: true, battleBoxes: true,
     },
   };
+
+  let regionTimer = null, regionSeq = 0, detailTimer = null, detailSeq = 0;
+
+  function scheduleDetailRefresh() {
+    if (!state.data) return;
+    if (state.layer === 'daylight' && state.pxPerM >= 0.022) {
+      clearTimeout(regionTimer);
+      regionTimer = setTimeout(async () => {
+        const [wx0, wz0] = s2w(0, 0);
+        const [wx1, wz1] = s2w(window.innerWidth, window.innerHeight);
+        const padX = (wx1 - wx0) * 0.2, padZ = (wz1 - wz0) * 0.2;
+        const x0 = Math.max(0, Math.round(wx0 - padX));
+        const z0 = Math.max(0, Math.round(wz0 - padZ));
+        const x1 = Math.min(WORLD_M, Math.round(wx1 + padX));
+        const z1 = Math.min(WORLD_M, Math.round(wz1 + padZ));
+        const seq = ++regionSeq;
+        const world = state.world;
+        const img = new Image();
+        img.onload = () => {
+          if (seq !== regionSeq || world !== state.world) return;
+          state.region = { img, x0, z0, x1, z1, world };
+          render();
+        };
+        img.src = `/api/world/${encodeURIComponent(world)}/region.png?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&size=896`;
+      }, 110);
+    } else if (state.pxPerM < 0.022) {
+      state.region = null;
+    }
+
+    if (state.filters.buildings && state.pxPerM >= 0.045) {
+      clearTimeout(detailTimer);
+      detailTimer = setTimeout(async () => {
+        const [wx0, wz0] = s2w(0, 0);
+        const [wx1, wz1] = s2w(window.innerWidth, window.innerHeight);
+        const x0 = Math.max(0, Math.round(wx0 - 400));
+        const z0 = Math.max(0, Math.round(wz0 - 400));
+        const x1 = Math.min(WORLD_M, Math.round(wx1 + 400));
+        const z1 = Math.min(WORLD_M, Math.round(wz1 + 400));
+        const seq = ++detailSeq;
+        const world = state.world;
+        try {
+          const res = await fetch(`/api/world/${encodeURIComponent(world)}/detail?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}`);
+          const d = await res.json();
+          if (seq !== detailSeq || world !== state.world) return;
+          state.detail = { ...d, x0, z0, x1, z1, world };
+          render();
+        } catch {}
+      }, 120);
+    } else if (state.pxPerM < 0.045) {
+      state.detail = null;
+    }
+  }
 
   const canvas = document.getElementById('map');
   const ctx = canvas.getContext('2d');
@@ -322,17 +377,20 @@
     state.pxPerM = Math.max(0.0018, avail / WORLD_M);
     state.camX = WORLD_M * 0.5 + (window.innerWidth > 900 ? -12000 : 0);
     state.camZ = WORLD_M * 0.5;
+    state.region = null;
+    state.detail = null;
     render();
   }
   function zoomAt(sx, sy, factor) {
     const [wx, wz] = s2w(sx, sy);
     const minP = Math.min(window.innerWidth, window.innerHeight) / (WORLD_M * 1.15);
-    const maxP = 0.085; // ~11 m/px super close-up
+    const maxP = 2.0; // zoom all the way down to 0.5 m/px rooftop Google Earth view!
     state.pxPerM = Math.max(minP, Math.min(maxP, state.pxPerM * factor));
     const [wx2, wz2] = s2w(sx, sy);
     state.camX += wx - wx2;
     state.camZ += wz - wz2;
     render();
+    scheduleDetailRefresh();
   }
 
   function showToast(msg, isErr = false) {
@@ -403,6 +461,8 @@
     state.redoStack = [];
     state.selected = null;
     state.roadStart = null;
+    state.region = null;
+    state.detail = null;
     setDirty(false);
     document.getElementById('stSrc').textContent = `${state.data.objectsSource.replace(/.*[/\\]/, '')}`;
     updateInspector();
@@ -437,6 +497,7 @@
       container.appendChild(row);
     };
     const ft = document.getElementById('filterTerrain'); ft.innerHTML = '';
+    mkRow(ft, 'buildings', 'Birdseye 3D Buildings', '#9c5942', 'zoom');
     mkRow(ft, 'road1', 'Highways (ROAD 1)', '#e89b46', countByType(state.data.roads, 1));
     mkRow(ft, 'road2', 'Secondary (ROAD 2)', '#b99d6e', countByType(state.data.roads, 2));
     mkRow(ft, 'hedgerows', 'Hedgerows (treerun)', '#2f5e2c', state.data.hedgerows.length);
@@ -479,9 +540,10 @@
         state.selected = { kind: 'landmark', idx };
         state.camX = lm.gx * 100;
         state.camZ = lm.gz * 100;
-        state.pxPerM = Math.max(state.pxPerM, 0.022);
+        state.pxPerM = Math.max(state.pxPerM, 0.35);
         updateInspector();
         render();
+        scheduleDetailRefresh();
       });
       el.appendChild(div);
     }
@@ -549,6 +611,13 @@
     if (state.img) {
       ctx.imageSmoothingEnabled = state.pxPerM < 0.03;
       ctx.drawImage(state.img, x0, z0, x1 - x0, z1 - z0);
+    }
+    // Live high-res 12:00 daylight crop using real m1.cat PCX ground textures!
+    if (state.layer === 'daylight' && state.region && state.region.world === state.world && state.pxPerM >= 0.020) {
+      const [rx0, rz0] = w2s(state.region.x0, state.region.z0);
+      const [rx1, rz1] = w2s(state.region.x1, state.region.z1);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(state.region.img, rx0, rz0, rx1 - rx0, rz1 - rz0);
     }
     ctx.strokeStyle = 'rgba(240,190,74,0.45)';
     ctx.lineWidth = 1.5;
@@ -621,17 +690,113 @@
         const [ax, ay] = w2s(r.x1, r.z1), [bx, by] = w2s(r.x2, r.z2);
         if (Math.max(ax, bx) < -20 || Math.min(ax, bx) > W + 20 || Math.max(ay, by) < -20 || Math.min(ay, by) > H + 20) continue;
         const sel = state.selected?.kind === 'road' && state.selected.idx === i;
-        const baseW = (isHwy ? 2.6 : 1.5) * Math.min(2.2, Math.sqrt(state.pxPerM / 0.004));
+        const baseW = state.pxPerM >= 0.08
+          ? Math.max(2.0, (isHwy ? 14.0 : 9.0) * state.pxPerM)
+          : (isHwy ? 2.6 : 1.5) * Math.min(2.2, Math.sqrt(state.pxPerM / 0.004));
         ctx.lineCap = 'round';
         ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
         if (pass === 0) {
-          ctx.strokeStyle = sel ? '#fff' : 'rgba(14,18,14,0.8)';
-          ctx.lineWidth = baseW + (sel ? 4 : 2);
+          ctx.strokeStyle = sel ? '#fff' : (state.pxPerM >= 0.08 ? 'rgba(38,38,34,0.75)' : 'rgba(14,18,14,0.8)');
+          ctx.lineWidth = baseW + (sel ? 4 : (state.pxPerM >= 0.08 ? 2.5 : 2));
         } else {
-          ctx.strokeStyle = sel ? '#ffdd55' : (isHwy ? '#e89b46' : '#c9b386');
+          ctx.strokeStyle = sel ? '#ffdd55' : (state.pxPerM >= 0.08 ? (isHwy ? '#5b5852' : '#716a5e') : (isHwy ? '#e89b46' : '#c9b386'));
           ctx.lineWidth = baseW;
         }
         ctx.stroke();
+        if (pass === 1 && isHwy && state.pxPerM >= 0.22 && !sel) {
+          ctx.strokeStyle = 'rgba(232,222,182,0.72)';
+          ctx.lineWidth = Math.max(1.0, state.pxPerM * 0.6);
+          ctx.setLineDash([Math.max(4, 10 * state.pxPerM), Math.max(4, 10 * state.pxPerM)]);
+          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    // Real birdseye 3D town streets, runways, buildings, berms & tree crowns (Google Earth zoom!)
+    const showRealBldgs = state.filters.buildings && state.detail && state.detail.world === state.world && state.pxPerM >= 0.045;
+    if (showRealBldgs) {
+      // Internal town/compound asphalt streets
+      for (const [rt, rx1, rz1, rx2, rz2] of state.detail.roads) {
+        const [ax, ay] = w2s(rx1, rz1), [bx, by] = w2s(rx2, rz2);
+        const rw = Math.max(1.4, (rt <= 1 ? 12.5 : 8.0) * state.pxPerM);
+        ctx.lineCap = 'square';
+        ctx.strokeStyle = rt <= 1 ? '#585650' : '#756d5f';
+        ctx.lineWidth = rw;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        if (rt <= 1 && state.pxPerM >= 0.22) {
+          ctx.strokeStyle = 'rgba(235,226,188,0.65)';
+          ctx.lineWidth = Math.max(0.8, 0.5 * state.pxPerM);
+          ctx.setLineDash([6 * state.pxPerM, 8 * state.pxPerM]);
+          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      // Twin-runway concrete airfields with white markings
+      for (const [ax1, az1, ax2, az2] of (state.detail.runways || [])) {
+        const [sx1, sy1] = w2s(ax1, az1), [sx2, sy2] = w2s(ax2, az2);
+        ctx.strokeStyle = '#686b6e'; ctx.lineWidth = Math.max(4, 42 * state.pxPerM); ctx.lineCap = 'butt';
+        ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(242,242,235,0.85)'; ctx.lineWidth = Math.max(1, 2.2 * state.pxPerM);
+        ctx.setLineDash([28 * state.pxPerM, 24 * state.pxPerM]);
+        ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // Exact 3D building footprints with subtle 12:00 noon contact shadows & roof detail!
+      for (const b of state.detail.bldgs) {
+        const [bx, by] = w2s(b.x, b.z);
+        if (bx < -80 || bx > W + 80 || by < -80 || by > H + 80) continue;
+        const bw = Math.max(1.5, b.w * state.pxPerM);
+        const bd = Math.max(1.5, b.d * state.pxPerM);
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate((b.deg || 0) * Math.PI / 180);
+        if (b.k === 'tree') {
+          const rad = Math.max(1.8, (b.w + b.d) * 0.27 * state.pxPerM);
+          // 12:00 noon slight canopy shadow
+          ctx.fillStyle = 'rgba(14,22,12,0.34)';
+          ctx.beginPath(); ctx.arc(rad * 0.14, rad * 0.18, rad, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = b.c;
+          ctx.beginPath(); ctx.arc(0, 0, rad, 0, Math.PI * 2); ctx.fill();
+          if (state.pxPerM >= 0.25) {
+            ctx.fillStyle = 'rgba(120,165,86,0.28)';
+            ctx.beginPath(); ctx.arc(-rad * 0.2, -rad * 0.2, rad * 0.55, 0, Math.PI * 2); ctx.fill();
+          }
+        } else if (b.k === 'mast') {
+          const r = Math.max(2.5, 4.2 * state.pxPerM);
+          ctx.strokeStyle = 'rgba(20,20,20,0.45)'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(b.h * 0.12 * state.pxPerM, b.h * 0.16 * state.pxPerM); ctx.stroke();
+          ctx.fillStyle = '#e5e5e0'; ctx.strokeStyle = '#c83c32'; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        } else if (b.k === 'berm') {
+          ctx.fillStyle = 'rgba(22,18,12,0.36)';
+          ctx.fillRect(-bw * 0.5 + 1.2, -bd * 0.5 + 1.6, bw, bd);
+          ctx.fillStyle = b.c;
+          ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+          ctx.strokeStyle = 'rgba(182,168,128,0.6)'; ctx.lineWidth = 1;
+          ctx.strokeRect(-bw * 0.5, -bd * 0.5, bw, bd);
+        } else {
+          // 12:00 noon tight ground shadow proportional to actual 3D height
+          const sh = Math.min(8, Math.max(1.0, b.h * 0.16 * state.pxPerM));
+          ctx.fillStyle = 'rgba(10,14,10,0.42)';
+          ctx.fillRect(-bw * 0.5 + sh * 0.65, -bd * 0.5 + sh, bw, bd);
+          // Roof slab
+          ctx.fillStyle = b.c;
+          ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
+          ctx.strokeStyle = 'rgba(18,18,16,0.62)';
+          ctx.lineWidth = state.pxPerM >= 0.25 ? 1.2 : 0.7;
+          ctx.strokeRect(-bw * 0.5, -bd * 0.5, bw, bd);
+          // Pitched ridge highlight for houses, barns & civic hall
+          if ((b.k === 'house' || b.k === 'barn' || b.k === 'civic') && state.pxPerM >= 0.16) {
+            ctx.strokeStyle = 'rgba(255,244,225,0.38)';
+            ctx.lineWidth = Math.max(0.8, 0.9);
+            ctx.beginPath();
+            if (bw >= bd) { ctx.moveTo(-bw * 0.45, 0); ctx.lineTo(bw * 0.45, 0); }
+            else { ctx.moveTo(0, -bd * 0.45); ctx.lineTo(0, bd * 0.45); }
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
       }
     }
 
@@ -654,6 +819,16 @@
       const sel = state.selected?.kind === 'town' && state.selected.idx === i;
       const sc = Math.min(2.2, Math.max(0.75, Math.sqrt(state.pxPerM / 0.006)));
       const r = meta.r * sc;
+
+      // Once zoomed into true rooftop Google Earth view, keep only a subtle center handle (or selection ring)
+      if (showRealBldgs && state.pxPerM >= 0.095) {
+        if (sel) {
+          ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.arc(px, py, 16, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        continue;
+      }
 
       if (sel) {
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
@@ -786,7 +961,7 @@
     // Scale bar (bottom-right above zoom buttons)
     const zoomRatio = state.pxPerM / 0.004;
     document.getElementById('stZoom').textContent = `${zoomRatio.toFixed(1)}×`;
-    const targetKm = zoomRatio > 6 ? 1 : zoomRatio > 2.8 ? 5 : zoomRatio > 1.2 ? 10 : 20;
+    const targetKm = zoomRatio > 160 ? 0.05 : zoomRatio > 60 ? 0.1 : zoomRatio > 24 ? 0.25 : zoomRatio > 10 ? 0.5 : zoomRatio > 6 ? 1 : zoomRatio > 2.8 ? 5 : zoomRatio > 1.2 ? 10 : 20;
     const barPx = targetKm * 1000 * state.pxPerM;
     const bx = W - 64 - barPx, by = H - 46;
     ctx.fillStyle = 'rgba(14,18,15,0.78)';
@@ -794,7 +969,8 @@
     ctx.strokeStyle = '#eef2e6'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(bx, by - 2); ctx.lineTo(bx, by + 3); ctx.lineTo(bx + barPx, by + 3); ctx.lineTo(bx + barPx, by - 2); ctx.stroke();
     ctx.font = 'bold 10px monospace'; ctx.fillStyle = '#eef2e6';
-    ctx.fillText(`${targetKm} km`, bx + barPx / 2 - 14, by - 4);
+    const scaleLbl = targetKm < 1 ? `${Math.round(targetKm * 1000)} m` : `${targetKm} km`;
+    ctx.fillText(scaleLbl, bx + barPx / 2 - 14, by - 4);
   }
 
   function updateInspector() {
@@ -870,7 +1046,7 @@
       el.querySelector('#insGX').onchange = (e) => { pushUndo(); lm.gx = Math.max(0, Math.min(1920, +e.target.value)); render(); sampleSuit(lm.gx * 100, lm.gz * 100); };
       el.querySelector('#insGZ').onchange = (e) => { pushUndo(); lm.gz = Math.max(0, Math.min(1920, +e.target.value)); render(); sampleSuit(lm.gx * 100, lm.gz * 100); };
       el.querySelector('#insBonus').oninput = (e) => { setDirty(true); lm.bonus = e.target.value; };
-      el.querySelector('#insZoom').onclick = () => { state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.042; render(); };
+      el.querySelector('#insZoom').onclick = () => { state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.65; render(); scheduleDetailRefresh(); };
       el.querySelector('#insDel').onclick = () => { pushUndo(); state.data.landmarks.splice(idx, 1); state.selected = null; refreshCounts(); updateInspector(); render(); };
       sampleSuit(lm.gx * 100, lm.gz * 100);
     } else if (kind === 'road') {
@@ -994,6 +1170,7 @@
       state.camX = state.camStart[0] - (e.clientX - state.dragStart[0]) / state.pxPerM;
       state.camZ = state.camStart[1] - (e.clientY - state.dragStart[1]) / state.pxPerM;
       render();
+      scheduleDetailRefresh();
       return;
     }
     if (state.roadStart) render();
@@ -1034,7 +1211,9 @@
       document.querySelectorAll('#layerSeg button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       state.layer = btn.dataset.layer;
+      state.region = null;
       loadLayerImage(state.world, state.layer);
+      scheduleDetailRefresh();
     };
   });
   document.querySelectorAll('#leftDrawer .tabs button').forEach(btn => {
@@ -1109,8 +1288,8 @@
     if (lmIdx >= 0) {
       const lm = state.data.landmarks[lmIdx];
       state.selected = { kind: 'landmark', idx: lmIdx };
-      state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.024;
-      updateInspector(); render(); return;
+      state.camX = lm.gx * 100; state.camZ = lm.gz * 100; state.pxPerM = 0.35;
+      updateInspector(); render(); scheduleDetailRefresh(); return;
     }
     const sec = state.data.sectors.find(s => s.name.toLowerCase().includes(low));
     if (sec) {
