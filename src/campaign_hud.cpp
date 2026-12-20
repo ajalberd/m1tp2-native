@@ -259,7 +259,11 @@ void __cdecl Hook_ShowCampaignUpdate(void* camp) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && CampaignIsActive()) {
         SyncDynamicEnter();
-        if (OverlayRunCampaignUpdateModal()) return;
+        if (dynamic::hasUnshownReport()) {
+            if (OverlayRunCampaignUpdateModal()) return;
+        } else {
+            return; // Already shown (or no post-battle delta to display)
+        }
     }
     reinterpret_cast<ShowUpdateFn>(kVaShowCampaignUpdate)(camp);
 }
@@ -283,6 +287,9 @@ int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     CampaignDirectorOnBriefingEnter();
     SyncDynamicEnter();
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && dynamic::hasUnshownReport()) {
+        OverlayRunCampaignUpdateModal();
+    }
     if (g_cfg.enhancedCampaignMissions && g_cfg.interactiveOpsBoard) {
         if (!OverlayRunMissionSelectModal()) {
             return 0;
@@ -343,12 +350,12 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
             CampaignDirectorGetTheaterSummary(th);
             if (th.valid) {
                 auto summary = dynamic::StrategicTheaterSummary::from(th);
-                dynamic::onPostBattle(after, &summary, won, kia);
+                dynamic::onPostBattle(after, &summary, won, kia, bonusAdvance > 0);
             } else {
-                dynamic::onPostBattle(after, nullptr, won, kia);
+                dynamic::onPostBattle(after, nullptr, won, kia, bonusAdvance > 0);
             }
         } else {
-            dynamic::onPostBattle(after, nullptr, won, kia);
+            dynamic::onPostBattle(after, nullptr, won, kia, bonusAdvance > 0);
         }
         if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
             SyncNativeFrontsLocked(static_cast<uint8_t*>(camp));

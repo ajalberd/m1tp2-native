@@ -58,11 +58,14 @@ struct LastBattleReport {
 
 void install();
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts = nullptr);
-int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia);
+int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia,
+                  bool bonusAdvance = false);
 void onCampaignLeave();
 void captureBattleLosses();
 bool current(DynamicCampaignSlot& out);
 bool lastReport(LastBattleReport& out);
+bool hasUnshownReport();
+void markReportShown();
 // Player Rest & Refit action (+12h / +24h): repairs tanks, ticks formations/AI, expires overdue missions.
 int  restAndRefit(int hours);
 // Select a mission offer on the dynamic mission board (0..kMaxMissions-1).

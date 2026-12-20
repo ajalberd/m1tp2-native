@@ -1700,7 +1700,7 @@ bool OverlayRunMissionSelectModal() {
 
 bool OverlayRunCampaignUpdateModal() {
     if (!g_inited || !VideoGetWindow()) return false;
-    if (campaign_worker::active()) return true; // headless tests don't block on interactive update modal
+    if (campaign_worker::active()) { dynamic::markReportShown(); return true; } // headless tests don't block on interactive update modal
     dynamic::DynamicCampaignSlot slot{};
     if (!dynamic::current(slot) || !slot.worldInitialized) return false;
 
@@ -1742,6 +1742,7 @@ bool OverlayRunCampaignUpdateModal() {
     }
 
     g_updateModalState = 0;
+    dynamic::markReportShown();
     ImGui::GetIO().MouseDrawCursor = g_open;
     return true;
 }

@@ -24,6 +24,7 @@ BattleLoss    g_pendingBlueLoss{};
 BattleLoss    g_pendingRedLoss{};
 ActiveMission    g_committedMission{};
 LastBattleReport g_lastReport{};
+bool             g_reportUnshown = false;
 
 ActiveMission buildActiveMissionLocked(const DynamicCampaignSlot& s, int idx) {
     ActiveMission out{};
@@ -296,7 +297,8 @@ void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary
     LeaveCriticalSection(&g_lock);
 }
 
-int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia) {
+int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia,
+                 bool bonusAdvance) {
     if (NetLanSessionActive() || !snap.valid || !snap.repairKey) return 0;
     ensureLock();
     EnterCriticalSection(&g_lock);
@@ -361,9 +363,11 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                           f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
                           postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
             }
+            bool redDepleted = false;
             if (ri >= 0) {
                 auto& f = s->formations[ri];
                 auto ls = applyLosses(f, redLoss, !won || kia, s->lastBattles);
+                redDepleted = (f.totalAlive() == 0);
                 s->lastRedFormation = uint8_t(ri);
                 std::snprintf(rep.redName, sizeof rep.redName, "%s", f.name);
                 rep.redLosses = int16_t(ls.removed);
@@ -373,7 +377,24 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                           f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
                           postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
             }
-            auto secOut = applyBattleToSectorIndex(s->sectors, targetSector, won && !kia, totalLosses, false);
+            const bool decisive = bonusAdvance || redDepleted;
+            auto secOut = applyBattleToSectorIndex(s->sectors, targetSector, won && !kia, totalLosses, decisive);
+            if (won && !kia && redDepleted && secOut.sectorIdx >= 0 &&
+                s->sectors[secOut.sectorIdx].owner != uint8_t(SectorOwner::Blue)) {
+                // Enemy defending regiment completely annihilated (0 vehicles left) -> sector falls to NATO!
+                Sector& sec = s->sectors[secOut.sectorIdx];
+                sec.control = uint8_t(std::max<int>(sec.control, 72));
+                sec.owner   = uint8_t(SectorOwner::Blue);
+                secOut.newOwner = sec.owner;
+                secOut.flipped  = (secOut.oldOwner != secOut.newOwner);
+                if (secOut.flipped && sec.depth + 1 < kSectorsPerFront) {
+                    int next = sectorIndex(sec.front, sec.depth + 1);
+                    if (next >= 0 && s->sectors[next].owner == uint8_t(SectorOwner::Red)) {
+                        s->sectors[next].owner   = uint8_t(SectorOwner::Contested);
+                        s->sectors[next].control = 40;
+                    }
+                }
+            }
             if (secOut.sectorIdx >= 0) {
                 s->lastBattleSector = uint8_t(secOut.sectorIdx);
                 const auto& sec = s->sectors[secOut.sectorIdx];
@@ -405,6 +426,7 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
                 LogPrintf("[DYNAMIC] THEATER DEFEAT (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
             }
             g_lastReport = rep;
+            g_reportUnshown = true;
             changed = true;
         }
 
@@ -442,6 +464,7 @@ void onCampaignLeave() {
     g_pendingRedLoss    = {};
     g_committedMission  = {};
     g_lastReport        = {};
+    g_reportUnshown     = false;
     LeaveCriticalSection(&g_lock);
 }
 
@@ -452,6 +475,21 @@ bool lastReport(LastBattleReport& out) {
     bool ok = g_lastReport.hasBattle;
     LeaveCriticalSection(&g_lock);
     return ok;
+}
+
+bool hasUnshownReport() {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    bool ok = g_reportUnshown && g_lastReport.hasBattle;
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
+void markReportShown() {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    g_reportUnshown = false;
+    LeaveCriticalSection(&g_lock);
 }
 
 int restAndRefit(int hours) {

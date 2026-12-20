@@ -480,8 +480,9 @@ void Screen::missions(Box b) {
                              m.blueFormation < kMaxFormations;
             float titleW = showUnits ? w * .56f : w;
             label({x, top + row, titleW, row * 1.14f}, m.title, on ? p.accent : p.ink, 1.28f, true);
+            int secCtrl = (m.sectorIdx < kMaxSectors) ? int(s->sectors[m.sectorIdx].control) : 50;
             label({x, top + row * 2.14f, titleW, row},
-                  fmt("Est. %d vehicles   /   %d%% intel", m.estimatedEnemy, m.intelConfidence), p.muted);
+                  fmt("Est. %d veh  /  %d%% NATO  /  %d%% intel", m.estimatedEnemy, secCtrl, m.intelConfidence), p.muted);
             if (showUnits) {
                 label({x + w * .58f, top + row, w * .42f, row * 1.14f}, s->formations[m.blueFormation].name, p.blue,
                       .94f, true, 1);
