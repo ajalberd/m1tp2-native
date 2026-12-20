@@ -12,6 +12,7 @@
 #include "radio_chatter.h"
 #include "proving_grounds.h"
 #include "combat_ai.h"
+#include "combat_ai.h"
 #include "hit_feedback.h"
 #include "realistic_sight.h"
 #include "spatial_audio.h"
@@ -1189,6 +1190,7 @@ void __stdcall gl_grBufferSwap(int) {
     FlushTriBatch();
     DiagnosticsSampleFrame();
     RadioOnFrame();
+    CombatAIOnFrame();
     HitFeedbackOnFrame();
     SpatialAudioUpdateListener();
     PresentGlideFrame();

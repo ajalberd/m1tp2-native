@@ -67,6 +67,7 @@ void RadioOnMissionStart() {}
 void RadioOnMissionEnd() {}
 void RadioOnFrame() {}
 void CombatAIOnMissionStart() {}
+void CombatAIOnFrame() {}
 void HitFeedbackOnMissionStart() {}
 void HitFeedbackOnFrame() {}
 void SpatialAudioOnMissionStart() {}

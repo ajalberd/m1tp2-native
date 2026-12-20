@@ -9,6 +9,7 @@ namespace m1 {
 void CombatAIInstallHooks();
 void CombatAIApplyTables();
 void CombatAIOnMissionStart();
+void CombatAIOnFrame();
 // Weapon table display name ("AT round" when unknown), e.g. for hit/deflection callouts.
 void CombatAIWeaponName(int32_t wid, char* out, unsigned cap);
 // Wraps AI FireWeapon(vehicle) calls from gunnery.cpp to apply OPFOR night/low-vis gunnery dispersion.
@@ -344,7 +345,7 @@ struct FcsAimContext {
     float   tgtAccelMps2 = 0.f;   // target velocity change rate (jinking/braking/turning)
 };
 
-// Pure daytime FCS / stabilization / lead dispersion (triangular half-spread).
+// Pure daytime FCS / stabilization / lead dispersion (1-sigma Gaussian angular spread in degrees).
 inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     NightAimJitter j{};
     if (ctx.objType != 1 || ctx.distM < 25.f) return j;
@@ -356,7 +357,7 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     if (ctx.guidance == 1 || ctx.guidance == 3) {
         if (ctx.shooterMps > 1.5f && (tier == FcsTier::UnstabManual || tier == FcsTier::Older2Plane)) {
             float m = std::clamp(ctx.shooterMps / 8.0f, 0.25f, 1.8f);
-            float base = (tier == FcsTier::UnstabManual) ? 0.30f : 0.16f;
+            float base = (tier == FcsTier::UnstabManual) ? 0.35f : 0.20f;
             j.yawHalfDeg   = base * m;
             j.pitchHalfDeg = base * 0.65f * m;
         }
@@ -370,43 +371,48 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
 
     switch (tier) {
         case FcsTier::ModernFcs:
-            statYaw = 0.025f; statPitch = 0.015f; statRng = 0.010f;
-            moveYaw = 0.055f; movePitch = 0.035f; moveRng = 0.012f;
-            crossYaw = 0.035f; crossPitch = 0.015f; crossRng = 0.010f;
-            jinkYaw = 0.080f; jinkPitch = 0.030f;
+            statYaw = 0.025f; statPitch = 0.018f; statRng = 0.012f;
+            moveYaw = 0.055f; movePitch = 0.040f; moveRng = 0.015f;
+            crossYaw = 0.035f; crossPitch = 0.018f; crossRng = 0.012f;
+            jinkYaw = 0.085f; jinkPitch = 0.035f;
             break;
         case FcsTier::Good2Plane:
-            statYaw = 0.050f; statPitch = 0.030f; statRng = 0.022f;
-            moveYaw = 0.130f; movePitch = 0.085f; moveRng = 0.030f;
-            crossYaw = 0.085f; crossPitch = 0.035f; crossRng = 0.022f;
-            jinkYaw = 0.130f; jinkPitch = 0.045f;
+            statYaw = 0.050f; statPitch = 0.035f; statRng = 0.025f;
+            moveYaw = 0.140f; movePitch = 0.100f; moveRng = 0.035f;
+            crossYaw = 0.095f; crossPitch = 0.045f; crossRng = 0.025f;
+            jinkYaw = 0.150f; jinkPitch = 0.060f;
             break;
         case FcsTier::Older2Plane:
-            // T-72B1/T-72M1, BMP-2/3: noticeably weaker stabilization on the move & older lead FCS.
-            statYaw = 0.085f; statPitch = 0.050f; statRng = 0.038f;
-            moveYaw = 0.280f; movePitch = 0.175f; moveRng = 0.055f;
-            crossYaw = 0.165f; crossPitch = 0.065f; crossRng = 0.038f;
-            jinkYaw = 0.220f; jinkPitch = 0.075f;
+            // T-72B1/T-72M1 (1A40/2E28M): calibrated 1-sigma spread.
+            // @1200m vs M1A2 (front ~1.8m half-w, side ~4.0m half-w, height ~1.2m half-h):
+            //   static vs static:  ~0.08/0.06 deg (~1.7m/1.3m) -> ~45-55% hit rate
+            //   static vs cross:   ~0.30/0.16 deg (~6.3m/3.3m) -> ~22-28% hit rate
+            //   static vs jink:    ~0.58/0.27 deg (~12m/5.6m)  -> ~8-14% hit rate
+            //   move vs static:    ~0.38/0.28 deg (~8.0m/5.9m) -> ~10-18% hit rate
+            statYaw = 0.080f; statPitch = 0.060f; statRng = 0.045f;
+            moveYaw = 0.300f; movePitch = 0.220f; moveRng = 0.070f;
+            crossYaw = 0.220f; crossPitch = 0.095f; crossRng = 0.055f;
+            jinkYaw = 0.280f; jinkPitch = 0.110f;
             break;
         case FcsTier::RadarSpaag:
-            statYaw = 0.110f; statPitch = 0.075f; statRng = 0.040f;
-            moveYaw = 0.240f; movePitch = 0.160f; moveRng = 0.050f;
-            crossYaw = 0.110f; crossPitch = 0.055f; crossRng = 0.030f;
-            jinkYaw = 0.180f; jinkPitch = 0.070f;
+            statYaw = 0.110f; statPitch = 0.080f; statRng = 0.045f;
+            moveYaw = 0.260f; movePitch = 0.180f; moveRng = 0.055f;
+            crossYaw = 0.130f; crossPitch = 0.065f; crossRng = 0.035f;
+            jinkYaw = 0.200f; jinkPitch = 0.080f;
             break;
         case FcsTier::Indirect:
-            statYaw = 0.180f; statPitch = 0.120f; statRng = 0.060f;
-            moveYaw = 0.500f; movePitch = 0.300f; moveRng = 0.080f;
-            crossYaw = 0.240f; crossPitch = 0.090f; crossRng = 0.055f;
-            jinkYaw = 0.280f; jinkPitch = 0.100f;
+            statYaw = 0.180f; statPitch = 0.120f; statRng = 0.065f;
+            moveYaw = 0.500f; movePitch = 0.320f; moveRng = 0.085f;
+            crossYaw = 0.250f; crossPitch = 0.100f; crossRng = 0.060f;
+            jinkYaw = 0.300f; jinkPitch = 0.110f;
             break;
         case FcsTier::UnstabManual:
         default:
             // BRDM-2, BTR-80, BMP-1, ZPU-23, HMMWV, M113: NO stabilizer, NO lead computer!
-            statYaw = 0.160f; statPitch = 0.100f; statRng = 0.065f;
-            moveYaw = 0.680f; movePitch = 0.420f; moveRng = 0.100f;
-            crossYaw = 0.360f; crossPitch = 0.140f; crossRng = 0.070f;
-            jinkYaw = 0.340f; jinkPitch = 0.120f;
+            statYaw = 0.160f; statPitch = 0.110f; statRng = 0.070f;
+            moveYaw = 0.700f; movePitch = 0.450f; moveRng = 0.110f;
+            crossYaw = 0.380f; crossPitch = 0.160f; crossRng = 0.080f;
+            jinkYaw = 0.380f; jinkPitch = 0.140f;
             break;
     }
 
@@ -417,7 +423,7 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     // Target lateral crossing factor (normalized at ~8 m/s).
     float crossF = (ctx.tgtCrossMps > 1.0f) ? std::clamp((ctx.tgtCrossMps - 0.5f) / 7.5f, 0.15f, 1.9f) : 0.0f;
     // Target maneuvering/acceleration factor (turning, braking, accelerating; normalized at ~2.5 m/s^2).
-    float jinkF = (ctx.tgtAccelMps2 > 0.6f) ? std::clamp((ctx.tgtAccelMps2 - 0.4f) / 2.2f, 0.10f, 1.6f) : 0.0f;
+    float jinkF = (ctx.tgtAccelMps2 > 0.5f) ? std::clamp((ctx.tgtAccelMps2 - 0.3f) / 2.2f, 0.10f, 1.8f) : 0.0f;
 
     j.yawHalfDeg   = statYaw * distScale + moveYaw * moveF + crossYaw * crossF * (0.55f + 0.45f * distScale)
                    + jinkYaw * jinkF * (0.55f + 0.45f * distScale);
