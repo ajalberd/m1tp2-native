@@ -289,7 +289,7 @@
       road1: true, road2: true, hedgerows: true, grid: true, buildings: true,
       town1: true, town2: true, town3: true, town4: true,
       town6: true, town7: true, town8: true, town9: true, town10: true,
-      sectors: true, frontlines: true, landmarks: true, battleBoxes: true,
+      sectors: true, frontlines: true, landmarks: true, battleBoxes: true, campaignBoxes: false,
     },
   };
 
@@ -297,27 +297,28 @@
 
   function scheduleDetailRefresh() {
     if (!state.data) return;
-    if (state.layer === 'daylight' && state.pxPerM >= 0.022) {
+    if ((state.layer === 'daylight' || state.layer === 'satellite') && state.pxPerM >= 0.014) {
       clearTimeout(regionTimer);
       regionTimer = setTimeout(async () => {
         const [wx0, wz0] = s2w(0, 0);
         const [wx1, wz1] = s2w(window.innerWidth, window.innerHeight);
-        const padX = (wx1 - wx0) * 0.2, padZ = (wz1 - wz0) * 0.2;
+        const padX = (wx1 - wx0) * 0.18, padZ = (wz1 - wz0) * 0.18;
         const x0 = Math.max(0, Math.round(wx0 - padX));
         const z0 = Math.max(0, Math.round(wz0 - padZ));
         const x1 = Math.min(WORLD_M, Math.round(wx1 + padX));
         const z1 = Math.min(WORLD_M, Math.round(wz1 + padZ));
         const seq = ++regionSeq;
         const world = state.world;
+        const layer = state.layer;
         const img = new Image();
         img.onload = () => {
-          if (seq !== regionSeq || world !== state.world) return;
-          state.region = { img, x0, z0, x1, z1, world };
+          if (seq !== regionSeq || world !== state.world || layer !== state.layer) return;
+          state.region = { img, x0, z0, x1, z1, world, layer };
           render();
         };
-        img.src = `/api/world/${encodeURIComponent(world)}/region.png?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&size=896`;
+        img.src = `/api/world/${encodeURIComponent(world)}/region.png?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&size=896&style=${layer}`;
       }, 110);
-    } else if (state.pxPerM < 0.022) {
+    } else if (state.pxPerM < 0.014) {
       state.region = null;
     }
 
@@ -511,8 +512,9 @@
     const fs = document.getElementById('filterStrat'); fs.innerHTML = '';
     mkRow(fs, 'landmarks', 'Named Landmarks', '#ffd76a', state.data.landmarks.length);
     mkRow(fs, 'sectors', 'Campaign Sectors', '#46a0ff', state.data.sectors.length);
-    mkRow(fs, 'frontlines', 'Frontline Paths', '#e8544c', state.data.frontlines.length);
-    mkRow(fs, 'battleBoxes', '10 km Battle Boxes', '#ffd24c', '');
+    mkRow(fs, 'campaignBoxes', 'All 20 Dynamic Battle Boxes', '#ffd24c', state.data.sectors.length);
+    mkRow(fs, 'frontlines', 'Stock Frontline Tracks', '#e8544c', state.data.frontlines.length);
+    mkRow(fs, 'battleBoxes', 'Selected 10 km Battle Box', '#ffd24c', '');
   }
 
   function refreshCounts() {
@@ -608,15 +610,16 @@
 
     const [x0, z0] = w2s(0, 0);
     const [x1, z1] = w2s(WORLD_M, WORLD_M);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     if (state.img) {
-      ctx.imageSmoothingEnabled = state.pxPerM < 0.03;
       ctx.drawImage(state.img, x0, z0, x1 - x0, z1 - z0);
     }
-    // Live high-res 12:00 daylight crop using real m1.cat PCX ground textures!
-    if (state.layer === 'daylight' && state.region && state.region.world === state.world && state.pxPerM >= 0.020) {
+    // Live high-res Google Earth crop (real PCX + smooth bicubic + organic tree canopies!)
+    if ((state.layer === 'daylight' || state.layer === 'satellite') &&
+        state.region && state.region.world === state.world && state.region.layer === state.layer && state.pxPerM >= 0.014) {
       const [rx0, rz0] = w2s(state.region.x0, state.region.z0);
       const [rx1, rz1] = w2s(state.region.x1, state.region.z1);
-      ctx.imageSmoothingEnabled = true;
       ctx.drawImage(state.region.img, rx0, rz0, rx1 - rx0, rz1 - rz0);
     }
     ctx.strokeStyle = 'rgba(240,190,74,0.45)';
@@ -887,6 +890,21 @@
         ctx.fillStyle = col; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
+    }
+
+    // All 20 Dynamic Campaign 10 km x 10 km battle boxes (shows exactly where battles occur!)
+    if (state.filters.campaignBoxes && state.data.sectors.length) {
+      for (const s of state.data.sectors) {
+        const cx = s.gx * 100, cz = s.gz * 100;
+        const [lx, ty] = w2s(cx - 5000, cz - 5000);
+        const [rx, by] = w2s(cx + 5000, cz + 5000);
+        const col = s.owner === 'blue' ? '#46a0ff' : s.owner === 'red' ? '#e8544c' : '#ffd24c';
+        ctx.fillStyle = col + '18';
+        ctx.fillRect(lx, ty, rx - lx, by - ty);
+        ctx.strokeStyle = col + 'b0'; ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]);
+        ctx.strokeRect(lx, ty, rx - lx, by - ty);
+      }
+      ctx.setLineDash([]);
     }
 
     // 10 km Battle Box around selected object or hovered landmark

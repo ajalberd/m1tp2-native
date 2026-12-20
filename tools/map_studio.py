@@ -332,6 +332,64 @@ def upsample_bilinear(grid: np.ndarray, out_n: int) -> np.ndarray:
     return np.asarray(img.resize((out_n, out_n), resample=Image.Resampling.BILINEAR), dtype=np.float32)
 
 
+def upsample_bicubic(grid: np.ndarray, out_n: int) -> np.ndarray:
+    """Smooth bicubic upsample of a float32 grid to (out_n, out_n) — zero blocky facets."""
+    img = Image.fromarray(grid.astype(np.float32), mode="F")
+    return np.asarray(img.resize((out_n, out_n), resample=Image.Resampling.BICUBIC), dtype=np.float32)
+
+
+def smooth_fbm(out_n: int, seed: int, octaves: tuple[tuple[int, float], ...]) -> np.ndarray:
+    """Smooth multi-octave value noise (zero harsh single-pixel static)."""
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((out_n, out_n), dtype=np.float32)
+    w_sum = 0.0
+    for grid_n, amp in octaves:
+        base = rng.standard_normal((grid_n, grid_n)).astype(np.float32)
+        acc += upsample_bicubic(base, out_n) * amp
+        w_sum += amp
+    return acc / max(1e-5, w_sum)
+
+
+def _sample_grid_fast(grid: np.ndarray, fx: np.ndarray, fz: np.ndarray) -> np.ndarray:
+    """Fast smooth bilinear lookup (4x faster than 16-tap Catmull-Rom; pair with pre-smoothed grids)."""
+    H, W = grid.shape
+    ix = np.floor(fx).astype(np.int32)
+    iz = np.floor(fz).astype(np.int32)
+    tx = fx - ix
+    tz = fz - iz
+    x0 = np.clip(ix, 0, W - 1)
+    x1 = np.clip(ix + 1, 0, W - 1)
+    z0 = np.clip(iz, 0, H - 1)
+    z1 = np.clip(iz + 1, 0, H - 1)
+    return ((grid[z0, x0] * (1.0 - tx) + grid[z0, x1] * tx) * (1.0 - tz)
+            + (grid[z1, x0] * (1.0 - tx) + grid[z1, x1] * tx) * tz)
+
+
+def _world_value_noise(wx: np.ndarray, wz: np.ndarray, cell_m: float, seed: int) -> np.ndarray:
+    """World-locked smooth bilinear value noise in [-1, 1] so zoomed tiles match seamlessly."""
+    fx = wx / cell_m
+    fz = wz / cell_m
+    ix = np.floor(fx).astype(np.int64)
+    iz = np.floor(fz).astype(np.int64)
+    tx = fx - ix
+    tz = fz - iz
+    # Quintic smoothstep for zero grid creases
+    ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
+    uz = tz * tz * tz * (tz * (tz * 6.0 - 15.0) + 10.0)
+
+    def h2(x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        n = (x * 374761393 + z * 668265263 + seed * 1442695041) & 0xFFFFFFFF
+        n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+        n = (n ^ (n >> 16)) & 0xFFFFFFFF
+        return (n.astype(np.float32) / 2147483647.5) - 1.0
+
+    a = h2(ix, iz)
+    b = h2(ix + 1, iz)
+    c = h2(ix, iz + 1)
+    d = h2(ix + 1, iz + 1)
+    return (a * (1.0 - ux) + b * ux) * (1.0 - uz) + (c * (1.0 - ux) + d * ux) * uz
+
+
 class WorldCache:
     def __init__(self, game_dir: Path, mod_name: str):
         self.game_dir = game_dir
@@ -616,65 +674,164 @@ class WorldCache:
             "treerun": int(raw["treerun"][tz, tx] & 0x0F),
         }
 
-    def render_region(self, world: str, x0: float, z0: float, x1: float, z1: float, size: int = 768) -> bytes:
-        """Render a high-res 12:00 noon daylight crop using the real m1.cat PCX terrain textures."""
+    def render_region(self, world: str, x0: float, z0: float, x1: float, z1: float,
+                      size: int = 896, style: str = "daylight") -> bytes:
+        """Render a crisp, smooth Google-Earth aerial crop (zero hard 750m pixels, organic crowns & fields)."""
         raw = self.load_raw(world)
         tex = self.load_world_textures(world)
+        desert = raw["desert"]
+        is_sat = (style.lower() == "satellite")
         N = max(256, min(1024, int(size)))
         x0 = max(0.0, min(float(WORLD_MAX_M), float(x0)))
         z0 = max(0.0, min(float(WORLD_MAX_M), float(z0)))
-        x1 = max(x0 + 50.0, min(float(WORLD_MAX_M), float(x1)))
-        z1 = max(z0 + 50.0, min(float(WORLD_MAX_M), float(z1)))
+        x1 = max(x0 + 40.0, min(float(WORLD_MAX_M), float(x1)))
+        z1 = max(z0 + 40.0, min(float(WORLD_MAX_M), float(z1)))
 
         xs = np.linspace(x0, x1, N, dtype=np.float32)
         zs = np.linspace(z0, z1, N, dtype=np.float32)
         wx, wz = np.meshgrid(xs, zs)
 
-        # World tile coordinates & exact diagonal triangle matching M1TP2 (lx > lz -> t_hi else t_lo)
-        fx = np.clip(wx / CELL_M, 0.0, 255.999)
-        fz = np.clip(wz / CELL_M, 0.0, 255.999)
-        tx = fx.astype(np.int32)
-        tz = fz.astype(np.int32)
-        lx = fx - tx
-        lz = fz - tz
-        t_code = np.where(lx > lz, raw["t_hi"][tz, tx], raw["t_lo"][tz, tx]).astype(np.int32)
+        # Organic world-locked domain warp breaks up 750 m tile squares into natural curved terrain!
+        n_warp_x = _world_value_noise(wx, wz, 420.0, 101) * 165.0 + _world_value_noise(wx, wz, 140.0, 102) * 48.0
+        n_warp_z = _world_value_noise(wx, wz, 420.0, 201) * 165.0 + _world_value_noise(wx, wz, 140.0, 202) * 48.0
+        fx = np.clip((wx + n_warp_x) / CELL_M - 0.5, 0.0, 254.99)
+        fz = np.clip((wz + n_warp_z) / CELL_M - 0.5, 0.0, 254.99)
+        fx_clean = np.clip(wx / CELL_M - 0.5, 0.0, 254.99)
+        fz_clean = np.clip(wz / CELL_M - 0.5, 0.0, 254.99)
 
-        # Repeat each 256x256 PCX texture cleanly at world scale (1 texture tile = 750 m / 2 = 375 m)
-        tex_repeat_m = 375.0
-        u = ((wx % tex_repeat_m) / tex_repeat_m * 255.0).astype(np.int32) & 255
-        v = ((wz % tex_repeat_m) / tex_repeat_m * 255.0).astype(np.int32) & 255
+        t_lo = raw["t_lo"]
+        t_hi = raw["t_hi"]
+        wood_g = 0.5 * ((t_lo == 6).astype(np.float32) + (t_hi == 6).astype(np.float32)
+                        + 0.7 * ((t_lo == 14).astype(np.float32) + (t_hi == 14).astype(np.float32)))
+        wat_g = 0.5 * ((t_lo == 7).astype(np.float32) + (t_hi == 7).astype(np.float32))
+        fld_lt_g = 0.5 * ((t_lo == 2).astype(np.float32) + (t_hi == 2).astype(np.float32))
+        fld_dk_g = 0.5 * ((t_lo == 3).astype(np.float32) + (t_hi == 3).astype(np.float32))
+        dkg_g = 0.5 * ((t_lo == 1).astype(np.float32) + (t_hi == 1).astype(np.float32))
+        rock_g = 0.5 * (((t_lo == 4) | (t_lo == 5)).astype(np.float32) + ((t_hi == 4) | (t_hi == 5)).astype(np.float32))
 
-        # Fallback flat mean colors if any texture is missing
-        fallback = {
-            0: (108, 115, 63), 1: (102, 110, 58), 2: (169, 130, 86), 3: (133, 100, 67),
-            4: (133, 115, 73), 5: (141, 121, 92), 6: (74, 84, 53), 7: (64, 106, 132), 14: (74, 84, 53),
-        }
-        out = np.zeros((N, N, 3), dtype=np.float32)
-        for tid in np.unique(t_code).tolist():
-            mask = (t_code == tid)
-            src_tid = 6 if tid == 14 else tid
-            if src_tid in tex:
-                sampled = tex[src_tid][v[mask], u[mask]].astype(np.float32)
-                if tid == 7:
-                    # Noon sky reflection tint on water
-                    sampled = sampled * np.array([0.78, 1.05, 1.38], dtype=np.float32) + np.array([6, 18, 36], dtype=np.float32)
-                out[mask] = sampled
+        # Use bicubic-upsampled 512x512 biome grids + fast bilinear sampling -> silky smooth & 4x faster!
+        wood = np.clip(_sample_grid_fast(upsample_bicubic(wood_g, 512), fx * 2.0, fz * 2.0), 0.0, 1.0)
+        fx_w = np.clip((wx + n_warp_x * 0.35) / CELL_M - 0.5, 0.0, 254.99)
+        fz_w = np.clip((wz + n_warp_z * 0.35) / CELL_M - 0.5, 0.0, 254.99)
+        wat = np.clip(_sample_grid_fast(upsample_bicubic(wat_g, 512), fx_w * 2.0, fz_w * 2.0), 0.0, 1.0)
+        fld_lt = np.clip(_sample_grid_fast(upsample_bicubic(fld_lt_g, 512), fx * 2.0, fz * 2.0), 0.0, 1.0)
+        fld_dk = np.clip(_sample_grid_fast(upsample_bicubic(fld_dk_g, 512), fx * 2.0, fz * 2.0), 0.0, 1.0)
+        dkg = np.clip(_sample_grid_fast(upsample_bicubic(dkg_g, 512), fx * 2.0, fz * 2.0), 0.0, 1.0)
+        rock = np.clip(_sample_grid_fast(upsample_bicubic(rock_g, 512), fx * 2.0, fz * 2.0), 0.0, 1.0)
+
+        h_interp = _sample_grid_fast(upsample_bicubic(raw["height"], 512), fx_clean * 2.0, fz_clean * 2.0)
+        h_span = max(1.0, raw["h_max"] - raw["h_min"])
+        elev = np.clip((h_interp - raw["h_min"]) / h_span, 0.0, 1.0)
+
+        # Multi-scale smooth organic surface detail (adds crisp 3.5m meadow/soil detail up close!)
+        m_macro = _world_value_noise(wx, wz, 220.0, 301)
+        m_mid = _world_value_noise(wx, wz, 55.0, 302)
+        m_fine = _world_value_noise(wx, wz, 14.0, 303)
+        m_per_px = max(0.5, (x1 - x0) / N)
+        m_micro = _world_value_noise(wx, wz, 3.8, 304) if m_per_px < 4.5 else 0.0
+
+        # Blend real m1.cat PCX texture softly where available (dual-scale so it never looks like stretched 1998 texels)
+        def sample_pcx(tid: int, fb: tuple[float, float, float]) -> np.ndarray:
+            if tid not in tex:
+                return np.broadcast_to(np.array(fb, dtype=np.float32), (N, N, 3)).copy()
+            arr = tex[tid]
+            u1 = ((wx % 260.0) / 260.0 * 255.0).astype(np.int32) & 255
+            v1 = ((wz % 260.0) / 260.0 * 255.0).astype(np.int32) & 255
+            u2 = (((wx + 73.0) % 92.0) / 92.0 * 255.0).astype(np.int32) & 255
+            v2 = (((wz + 41.0) % 92.0) / 92.0 * 255.0).astype(np.int32) & 255
+            # Blend 55% smooth biome mean + 30% macro PCX + 15% fine PCX -> crisp & organic!
+            mean_c = arr.reshape(-1, 3).mean(axis=0).astype(np.float32)
+            return mean_c * 0.52 + arr[v1, u1].astype(np.float32) * 0.32 + arr[v2, u2].astype(np.float32) * 0.16
+
+        if is_sat:
+            if desert:
+                c_grass = np.array([178, 154, 112], dtype=np.float32) + m_macro[..., None] * 10.0 + m_mid[..., None] * 5.0
+                c_dkg = np.array([154, 132, 94], dtype=np.float32)
+                c_flt = np.array([196, 174, 128], dtype=np.float32)
+                c_fdk = np.array([148, 126, 86], dtype=np.float32)
+                c_rock = np.array([142, 120, 92], dtype=np.float32)
+                c_forest = np.array([62, 82, 46], dtype=np.float32)
+                c_w_sh = np.array([68, 134, 154], dtype=np.float32)
+                c_w_dp = np.array([26, 78, 118], dtype=np.float32)
             else:
-                out[mask] = np.array(fallback.get(tid, (108, 115, 63)), dtype=np.float32)
+                # Lush true-color Google Earth Central Europe satellite palette
+                c_grass = np.array([92, 114, 64], dtype=np.float32) + (m_macro * 9.0 + m_mid * 6.0 + m_fine * 4.5 + m_micro * 4.5)[..., None]
+                c_dkg = np.array([72, 95, 50], dtype=np.float32)
+                c_flt = np.array([152, 138, 86], dtype=np.float32)
+                c_fdk = np.array([104, 92, 62], dtype=np.float32)
+                c_rock = np.array([136, 126, 102], dtype=np.float32)
+                c_forest = np.array([38, 62, 34], dtype=np.float32)
+                c_w_sh = np.array([54, 114, 140], dtype=np.float32)
+                c_w_dp = np.array([24, 68, 108], dtype=np.float32)
+            out = c_grass
+            out = lerp_rgb(out, c_dkg + m_mid[..., None] * 4.0, np.clip(dkg * 1.15, 0.0, 1.0))
+        else:
+            # 12:00 Day: anchored to the real m1.cat PCX ground textures!
+            out = sample_pcx(0, (108, 115, 63))
+            out = lerp_rgb(out, sample_pcx(1, (102, 110, 58)), np.clip(dkg * 1.15, 0.0, 1.0))
+            c_flt = sample_pcx(2, (169, 130, 86))
+            c_fdk = sample_pcx(3, (133, 100, 67))
+            c_rock = sample_pcx(5, (141, 121, 92))
+            c_forest = sample_pcx(6, (62, 74, 44)) * 0.88
+            c_w_sh = np.array([58, 108, 134], dtype=np.float32)
+            c_w_dp = np.array([34, 78, 112], dtype=np.float32)
+            out = out + (m_macro * 6.0 + m_mid * 3.5)[..., None]
 
-        # Gentle 12:00 overhead sun elevation shading (bilinear height interpolation).
-        h_raw = raw["height"]
-        h00 = h_raw[tz, tx]
-        h10 = h_raw[tz, np.minimum(255, tx + 1)]
-        h01 = h_raw[np.minimum(255, tz + 1), tx]
-        h11 = h_raw[np.minimum(255, tz + 1), np.minimum(255, tx + 1)]
-        h_interp = (h00 * (1 - lx) + h10 * lx) * (1 - lz) + (h01 * (1 - lx) + h11 * lx) * lz
+        # Realistic agricultural crop parcels & plow rows inside farmland masks
+        parcel_ang = 0.22
+        rx = wx * math.cos(parcel_ang) - wz * math.sin(parcel_ang)
+        rz = wx * math.sin(parcel_ang) + wz * math.cos(parcel_ang)
+        px_id = np.floor(rx / 240.0).astype(np.int64)
+        pz_id = np.floor(rz / 180.0).astype(np.int64)
+        parcel_h = (((px_id * 1103515245 + pz_id * 12345) & 0xFFFF).astype(np.float32) / 65535.0) - 0.5
+        plow = np.sin(rx * (2.0 * math.pi / 18.0)) * 3.5
+        fld_tint = (parcel_h * 18.0 + plow)[..., None]
+        out = lerp_rgb(out, c_flt + fld_tint, np.clip(fld_lt * 1.15, 0.0, 0.92))
+        out = lerp_rgb(out, c_fdk + fld_tint * 0.8, np.clip(fld_dk * 1.15, 0.0, 0.92))
+        out = lerp_rgb(out, c_rock + m_mid[..., None] * 6.0, np.clip(rock * 1.1, 0.0, 0.85))
+        # Subtle highland sun-baked elevation shift
+        out = lerp_rgb(out, out * np.array([1.08, 1.04, 0.96], dtype=np.float32) + 8.0, np.clip((elev - 0.55) * 1.3, 0.0, 0.5))
+
+        # Organic dense forest canopies with individual shaded tree-crown domes!
+        f_mask = np.clip((wood - 0.16 + m_mid * 0.12) * 2.4, 0.0, 1.0)
+        if f_mask.max() > 0.01:
+            # Two-layer world-locked crown domes (~22 m & ~11 m tree canopies)
+            cr1 = _world_value_noise(wx, wz, 22.0, 501)
+            cr2 = _world_value_noise(wx, wz, 10.5, 502)
+            # Crown directional lighting (12:00 noon slightly NW-lit crown tops + dark crevices between trees)
+            cr_off = _world_value_noise(wx - 4.5, wz - 5.5, 22.0, 501)
+            crown_lit = np.clip((cr1 - cr_off) * 1.6 + cr1 * 0.45 + cr2 * 0.35, -0.7, 0.8)
+            canopy = c_forest * (0.84 + crown_lit[..., None] * 0.38)
+            # Soft cast shadow halo just SE of forest edge
+            f_edge_sh = np.clip((_sample_grid_fast(upsample_bicubic(wood_g, 512), np.clip((wx - 22.0 + n_warp_x) / CELL_M - 0.5, 0, 254.99) * 2.0,
+                                                   np.clip((wz - 26.0 + n_warp_z) / CELL_M - 0.5, 0, 254.99) * 2.0) - 0.25) * 2.2, 0.0, 1.0)
+            out = lerp_rgb(out, out * 0.72, np.clip(f_edge_sh - f_mask, 0.0, 1.0) * 0.45)
+            out = lerp_rgb(out, canopy, f_mask * 0.96)
+
+        # Crisp smooth shoreline water with shallow rim & soft ripple glint
+        wat_soft = np.clip((wat - 0.28) / 0.12, 0.0, 1.0)
+        if wat_soft.max() > 0.01:
+            depth_t = np.clip((wat - 0.30) / 0.52, 0.0, 1.0)
+            w_col = lerp_rgb(c_w_sh, c_w_dp, depth_t) + m_fine[..., None] * 2.5
+            # Soft dark riverbank right at shoreline transition
+            bank = np.clip(1.0 - np.abs(wat - 0.30) / 0.08, 0.0, 1.0)
+            out = lerp_rgb(out, out * 0.72, bank * 0.45)
+            out = lerp_rgb(out, w_col, wat_soft)
+
+        # Smooth Lambertian terrain hillshade (true surface normals, zero stair-stepping!)
         gy, gx = np.gradient(h_interp)
-        # Subtle high-noon sun slightly S-SW (real midday feel, no harsh dark shadows)
-        span_px = max(1.0, (x1 - x0) / N)
-        shade = np.clip(-(gx * 0.28 + gy * 0.35) * (span_px * 0.32), -22.0, 22.0)
-        is_wat = (t_code == 7)
-        out = np.where(is_wat[..., None], out, out + shade[..., None])
+        m_per_px = max(0.5, (x1 - x0) / N)
+        # Normalize gradients to world rise/run (height units ~= 0.25m)
+        nx = -(gx * 0.25) / m_per_px
+        nz = -(gy * 0.25) / m_per_px
+        ny = np.ones_like(nx)
+        inv_l = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+        # 12:00 high sun (slight NW angle for depth perception)
+        lx_s, ly_s, lz_s = (-0.32, 0.90, -0.30) if not is_sat else (-0.42, 0.83, -0.37)
+        ndotl = (nx * lx_s + ny * ly_s + nz * lz_s) * inv_l
+        shade = np.clip((ndotl - ly_s) * (155.0 if is_sat else 115.0), -26.0, 26.0)
+        out = out + np.where(wat_soft > 0.5, 0.0, shade)[..., None]
+
         rgb = np.clip(out, 0, 255).astype(np.uint8)
         buf = io.BytesIO()
         Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
@@ -690,9 +847,8 @@ class WorldCache:
                 return self.layer_cache[key]
 
         raw = self.load_raw(world)
-        N = 1536
+        N = 2048 if style in {"daylight", "satellite"} else 1536
         h_sm = raw["height"].copy()
-        # Two light 3x3 Gaussian passes remove tile stair-stepping while keeping ridges crisp.
         for _ in range(2):
             hp = np.pad(h_sm, 1, mode="edge")
             h_sm = (
@@ -702,7 +858,7 @@ class WorldCache:
             ) / 16.0
 
         h_raw = raw["height"]
-        h = upsample_bilinear(h_sm, N)
+        h = upsample_bicubic(h_sm, N)
         h_min, h_max = float(h_raw.min()), float(h_raw.max())
         h_span = max(1.0, h_max - h_min)
         elev = np.clip((h - h_min) / h_span, 0.0, 1.0)
@@ -712,117 +868,111 @@ class WorldCache:
         wood_g = 0.5 * ((t_lo == 6).astype(np.float32) + (t_hi == 6).astype(np.float32)
                         + 0.65 * ((t_lo == 14).astype(np.float32) + (t_hi == 14).astype(np.float32)))
         wat_g = 0.5 * ((t_lo == 7).astype(np.float32) + (t_hi == 7).astype(np.float32))
-        field_g = 0.5 * (((t_lo == 2) | (t_lo == 3)).astype(np.float32) + ((t_hi == 2) | (t_hi == 3)).astype(np.float32))
+        fld_lt_g = 0.5 * ((t_lo == 2).astype(np.float32) + (t_hi == 2).astype(np.float32))
+        fld_dk_g = 0.5 * ((t_lo == 3).astype(np.float32) + (t_hi == 3).astype(np.float32))
         rock_g = 0.5 * (((t_lo == 4) | (t_lo == 5)).astype(np.float32) + ((t_hi == 4) | (t_hi == 5)).astype(np.float32))
         dkgrass_g = 0.5 * ((t_lo == 1).astype(np.float32) + (t_hi == 1).astype(np.float32))
         tree_g = (raw["treerun"] > 0).astype(np.float32)
 
-        wood = upsample_bilinear(wood_g, N)
-        wat = upsample_bilinear(wat_g, N)
-        field = upsample_bilinear(field_g, N)
-        rock = upsample_bilinear(rock_g, N)
-        dkgrass = upsample_bilinear(dkgrass_g, N)
-        tree_line = upsample_bilinear(tree_g, N)
+        # Smooth multi-octave fBm (zero single-pixel digital static!)
+        fbm_macro = smooth_fbm(N, 199801, ((64, 0.6), (192, 0.4)))
+        fbm_detail = smooth_fbm(N, 199802, ((192, 0.5), (512, 0.5)))
 
-        # Deterministic spatial noise for organic forest canopies and farmland micro-texture.
-        rng = np.random.default_rng(19980615)
-        n_fine = rng.standard_normal((N, N)).astype(np.float32)
-        n_med = upsample_bilinear(rng.standard_normal((512, 512)).astype(np.float32), N)
+        # Domain-warp biome masks slightly so 750 m squares become organic Google Earth shapes!
+        if style in {"daylight", "satellite"}:
+            lin = np.linspace(0.0, 510.0, N, dtype=np.float32)
+            gx_i, gz_i = np.meshgrid(lin, lin)
+            wx_d = smooth_fbm(N, 199803, ((64, 0.7), (160, 0.3))) * 1.10
+            wz_d = smooth_fbm(N, 199804, ((64, 0.7), (160, 0.3))) * 1.10
+            fx = np.clip(gx_i + wx_d, 0.0, 510.99)
+            fz = np.clip(gz_i + wz_d, 0.0, 510.99)
+            wood = np.clip(_sample_grid_fast(upsample_bicubic(wood_g, 512), fx, fz), 0.0, 1.0)
+            wat = np.clip(_sample_grid_fast(upsample_bicubic(wat_g, 512), np.clip(gx_i + wx_d * 0.3, 0, 510.99), np.clip(gz_i + wz_d * 0.3, 0, 510.99)), 0.0, 1.0)
+            fld_lt = np.clip(_sample_grid_fast(upsample_bicubic(fld_lt_g, 512), fx, fz), 0.0, 1.0)
+            fld_dk = np.clip(_sample_grid_fast(upsample_bicubic(fld_dk_g, 512), fx, fz), 0.0, 1.0)
+            rock = np.clip(_sample_grid_fast(upsample_bicubic(rock_g, 512), fx, fz), 0.0, 1.0)
+            dkgrass = np.clip(_sample_grid_fast(upsample_bicubic(dkgrass_g, 512), fx, fz), 0.0, 1.0)
+            tree_line = np.clip(upsample_bicubic(tree_g, N), 0.0, 1.0)
+        else:
+            wood = np.clip(upsample_bicubic(wood_g, N), 0.0, 1.0)
+            wat = np.clip(upsample_bicubic(wat_g, N), 0.0, 1.0)
+            fld_lt = np.clip(upsample_bicubic(fld_lt_g, N), 0.0, 1.0)
+            fld_dk = np.clip(upsample_bicubic(fld_dk_g, N), 0.0, 1.0)
+            rock = np.clip(upsample_bicubic(rock_g, N), 0.0, 1.0)
+            dkgrass = np.clip(upsample_bicubic(dkgrass_g, N), 0.0, 1.0)
+            tree_line = np.clip(upsample_bicubic(tree_g, N), 0.0, 1.0)
 
-        # NW directional sunlight hillshade.
+        # True smooth surface-normal lighting from bicubic height
         gy, gx = np.gradient(h)
         slope_nw = np.clip(-(gx * 0.72 + gy * 0.72) * (10.5 / max(1.0, h_span / 120.0)), -1.0, 1.0)
         slope_mag = np.sqrt(gx * gx + gy * gy)
-
         desert = raw["desert"]
 
         if style == "height":
             g = np.clip(elev * 230.0 + slope_nw * 24.0 + 10.0, 0, 255).astype(np.uint8)
             rgb = np.stack([g, g, g], axis=-1)
-        elif style == "daylight":
-            # Full-theater 12:00 noon daylight matching the real m1.cat PCX texture mean colors!
+        elif style in {"daylight", "satellite"}:
+            is_sat = (style == "satellite")
             tex = self.load_world_textures(world)
             def tmean(tid: int, fb: tuple[float, float, float]) -> np.ndarray:
                 if tid in tex:
                     return tex[tid].reshape(-1, 3).mean(axis=0).astype(np.float32)
                 return np.array(fb, dtype=np.float32)
-            pal_t = np.stack([
-                tmean(0, (108, 115, 63)),   # grasslt
-                tmean(1, (102, 110, 58)),   # grassdk
-                tmean(2, (169, 130, 86)),   # fieldlt (golden-brown wheat)
-                tmean(3, (133, 100, 67)),   # fielddk (tilled earth)
-                tmean(4, (133, 115, 73)),   # transg
-                tmean(5, (141, 121, 92)),   # rockg
-                tmean(6, (74, 84, 53)),     # forest
-                tmean(7, (62, 104, 130)),   # water
-            ], axis=0)
-            c_water = pal_t[7] * np.array([0.78, 1.05, 1.38], dtype=np.float32) + np.array([6, 18, 36], dtype=np.float32)
-            base_g = 0.5 * (pal_t[np.minimum(t_lo, 5)] + pal_t[np.minimum(t_hi, 5)])
-            rgb = np.stack([upsample_bilinear(base_g[..., c], N) for c in range(3)], axis=-1)
-            # Soft zenith daylight forest canopy matching real forest0.pcx / tree0.pcx
-            w_mask = np.clip((wood - 0.16 + n_med * 0.09) * 2.2, 0.0, 1.0)
-            crown = np.clip(n_med * 0.12 + n_fine * 0.07, -0.18, 0.18)[..., None]
-            rgb = lerp_rgb(rgb, pal_t[6] * 0.86 * (1.0 + crown), w_mask * 0.94)
-            h_mask = np.clip((tree_line - 0.35) * 1.6, 0.0, 1.0)
-            rgb = lerp_rgb(rgb, pal_t[6] * 0.62, h_mask * 0.34)
-            # Bright 12:00 noon sky-lit water with dark shoreline
-            is_wat = wat > 0.27
-            w_shore = is_wat & (wat < 0.45)
-            rgb = np.where(is_wat[..., None], c_water, rgb)
-            rgb = np.where(w_shore[..., None], rgb * 0.72, rgb)
-            # Soft high-noon overhead shading (no harsh dark side shadows)
-            noon_sun = np.clip(-(gx * 0.30 + gy * 0.42) * (6.5 / max(1.0, h_span / 120.0)), -1.0, 1.0)
-            shade = np.where(is_wat, n_fine * 1.6, noon_sun * 22.0 + elev * 10.0 - 4.0 + n_fine * 3.5)
-            rgb = np.clip(rgb + shade[..., None], 0, 255).astype(np.uint8)
-        elif style == "satellite":
-            if desert:
-                c_low = np.array([176, 152, 108], dtype=np.float32)
-                c_mid = np.array([196, 169, 121], dtype=np.float32)
-                c_high = np.array([154, 126, 92], dtype=np.float32)
-                c_field = np.array([148, 134, 88], dtype=np.float32)
-                c_wood = np.array([78, 92, 54], dtype=np.float32)
-                c_water_deep = np.array([34, 92, 132], dtype=np.float32)
-                c_water_sh = np.array([76, 136, 152], dtype=np.float32)
+
+            if is_sat:
+                if desert:
+                    c_g0, c_g1 = np.array([178, 154, 112], np.float32), np.array([154, 132, 94], np.float32)
+                    c_fl, c_fd = np.array([196, 174, 128], np.float32), np.array([148, 126, 86], np.float32)
+                    c_rk, c_wd = np.array([142, 120, 92], np.float32), np.array([62, 82, 46], np.float32)
+                    c_ws, c_wdp = np.array([68, 134, 154], np.float32), np.array([26, 78, 118], np.float32)
+                else:
+                    c_g0, c_g1 = np.array([92, 114, 64], np.float32), np.array([72, 95, 50], np.float32)
+                    c_fl, c_fd = np.array([150, 136, 86], np.float32), np.array([104, 92, 62], np.float32)
+                    c_rk, c_wd = np.array([136, 126, 102], np.float32), np.array([38, 62, 34], np.float32)
+                    c_ws, c_wdp = np.array([54, 114, 140], np.float32), np.array([24, 68, 108], np.float32)
             else:
-                # Lush Central European satellite palette (meadows, patchwork fields, dark pine canopy).
-                c_low = np.array([74, 98, 56], dtype=np.float32)
-                c_mid = np.array([102, 118, 70], dtype=np.float32)
-                c_high = np.array([138, 126, 96], dtype=np.float32)
-                c_field = np.array([138, 132, 78], dtype=np.float32)
-                c_wood = np.array([36, 62, 34], dtype=np.float32)
-                c_water_deep = np.array([28, 78, 122], dtype=np.float32)
-                c_water_sh = np.array([58, 122, 146], dtype=np.float32)
+                c_g0, c_g1 = tmean(0, (108, 115, 63)), tmean(1, (102, 110, 58))
+                c_fl, c_fd = tmean(2, (169, 130, 86)), tmean(3, (133, 100, 67))
+                c_rk, c_wd = tmean(5, (141, 121, 92)), tmean(6, (62, 74, 44)) * 0.86
+                c_ws = np.array([58, 108, 134], np.float32)
+                c_wdp = np.array([34, 78, 112], np.float32)
 
-            rgb = lerp_rgb(c_low, c_mid, np.clip(elev * 1.45, 0.0, 1.0))
-            rgb = lerp_rgb(rgb, c_high, np.clip((elev - 0.56) * 2.1, 0.0, 1.0))
-            rgb = lerp_rgb(rgb, rgb * 0.84, dkgrass * 0.65)
+            rgb = np.broadcast_to(c_g0, (N, N, 3)).copy()
+            rgb += fbm_macro[..., None] * 7.5 + fbm_detail[..., None] * 4.5
+            rgb = lerp_rgb(rgb, c_g1 + fbm_detail[..., None] * 3.5, np.clip(dkgrass * 1.15, 0.0, 1.0))
 
-            # Subtle field patchwork pattern.
-            yy, xx = np.indices((N, N))
-            patch = (((xx // 14) + (yy // 18)) & 1).astype(np.float32) * 0.14 - 0.07
-            rgb = lerp_rgb(rgb, c_field * (1.0 + patch[..., None]), field * 0.82)
-            rgb = lerp_rgb(rgb, np.array([128, 118, 94], dtype=np.float32), rock * 0.55)
+            # Subtle organic agricultural field parcels (looks like real aerial farmland)
+            yy, xx = np.indices((N, N), dtype=np.float32)
+            rx = xx * 0.97 - yy * 0.24
+            rz = xx * 0.24 + yy * 0.97
+            pid = (np.floor(rx / 10.0).astype(np.int32) * 37 + np.floor(rz / 8.0).astype(np.int32) * 17) & 31
+            p_var = ((pid.astype(np.float32) / 31.0) - 0.5) * 14.0
+            rgb = lerp_rgb(rgb, c_fl + p_var[..., None], np.clip(fld_lt * 1.15, 0.0, 0.90))
+            rgb = lerp_rgb(rgb, c_fd + p_var[..., None] * 0.8, np.clip(fld_dk * 1.15, 0.0, 0.90))
+            rgb = lerp_rgb(rgb, c_rk + fbm_detail[..., None] * 5.0, np.clip(rock * 1.1, 0.0, 0.82))
+            # Subtle warm highland elevation tint
+            rgb = lerp_rgb(rgb, rgb * np.array([1.08, 1.03, 0.94], np.float32) + 9.0, np.clip((elev - 0.54) * 1.35, 0.0, 0.52))
 
-            # Organic pine canopy with textured crowns.
-            w_mask = np.clip((wood - 0.18 + n_med * 0.11) * 2.1, 0.0, 1.0)
-            crown_var = np.clip(n_med * 0.16 + n_fine * 0.08, -0.22, 0.22)[..., None]
-            rgb = lerp_rgb(rgb, c_wood * (1.0 + crown_var), w_mask * 0.94)
-            # Subtle hedgerow darkness.
-            h_mask = np.clip((tree_line - 0.35) * 1.8, 0.0, 1.0)
-            rgb = lerp_rgb(rgb, np.array([28, 48, 26], dtype=np.float32), h_mask * 0.32)
+            # Lush smooth forest canopies with subtle crown clusters (zero single-pixel static!)
+            w_mask = np.clip((wood - 0.16 + fbm_detail * 0.10) * 2.4, 0.0, 1.0)
+            crown = np.clip(fbm_detail * 0.22 + fbm_macro * 0.10, -0.25, 0.28)[..., None]
+            rgb = lerp_rgb(rgb, c_wd * (0.92 + crown), w_mask * 0.95)
+            h_mask = np.clip((tree_line - 0.35) * 1.6, 0.0, 1.0)
+            rgb = lerp_rgb(rgb, c_wd * 0.65, h_mask * 0.26)
 
-            # Water bodies with crisp shoreline & depth fade.
-            is_wat = wat > 0.28
-            shore_t = np.clip((wat - 0.28) / 0.52, 0.0, 1.0)
-            w_col = lerp_rgb(c_water_sh, c_water_deep, shore_t)
-            w_edge = is_wat & (wat < 0.44)
-            rgb = np.where(is_wat[..., None], w_col, rgb)
-            rgb = np.where(w_edge[..., None], rgb * 0.72, rgb)
+            # Anti-aliased shorelines + sky-lit deep water
+            wat_soft = np.clip((wat - 0.27) / 0.12, 0.0, 1.0)
+            depth_t = np.clip((wat - 0.29) / 0.52, 0.0, 1.0)
+            w_col = lerp_rgb(c_ws, c_wdp, depth_t) + fbm_detail[..., None] * 2.0
+            bank = np.clip(1.0 - np.abs(wat - 0.29) / 0.08, 0.0, 1.0)
+            rgb = lerp_rgb(rgb, rgb * 0.72, bank * 0.42)
+            rgb = lerp_rgb(rgb, w_col, wat_soft)
 
-            # Natural hillshade + micro grain.
-            shade = np.where(is_wat, n_fine * 2.0, slope_nw * 34.0 + n_fine * 3.8 + n_med * 2.6)
+            # Smooth Lambertian hillshade (silky rolling hills!)
+            sun_gain = 26.0 if is_sat else 20.0
+            noon_sun = np.clip(-(gx * (0.48 if is_sat else 0.32) + gy * (0.56 if is_sat else 0.42)) * (9.5 / max(1.0, h_span / 120.0)), -1.0, 1.0)
+            shade = np.where(wat_soft > 0.5, 0.0, noon_sun * sun_gain + elev * 8.0 - 3.0)
             rgb = np.clip(rgb + shade[..., None], 0, 255).astype(np.uint8)
-
         elif style == "topo":
             c_land = np.array([234, 228, 206], dtype=np.float32) if not desert else np.array([236, 222, 192], dtype=np.float32)
             c_high = np.array([210, 195, 160], dtype=np.float32)
@@ -855,11 +1005,11 @@ class WorldCache:
             rgb = lerp_rgb(rgb, np.array([178, 160, 116], dtype=np.float32), np.clip((elev - 0.44) * 1.4, 0.0, 0.72))
             yy, xx = np.indices((N, N))
             bayer = np.array([[0.12, 0.62], [0.87, 0.37]], dtype=np.float32)[yy & 1, xx & 1]
-            w_amt = np.clip((wood - 0.22) * 2.2 + n_fine * 0.08, 0.0, 1.0)
+            w_amt = np.clip((wood - 0.22) * 2.2 + fbm_detail * 0.08, 0.0, 1.0)
             dark_dot = w_amt > bayer
             f_col = np.where(dark_dot[..., None], np.array([27, 46, 22], dtype=np.float32), np.array([54, 77, 42], dtype=np.float32))
             rgb = lerp_rgb(rgb, f_col, np.clip(w_amt * 1.25, 0.0, 0.92))
-            rgb = rgb + slope_nw[..., None] * 30.0 + n_fine[..., None] * 3.5
+            rgb = rgb + slope_nw[..., None] * 30.0 + fbm_detail[..., None] * 3.5
             is_wat = wat > 0.26
             w_col = np.array([35, 128, 236], dtype=np.float32) + np.where(wat < 0.62, -42.0, 0.0)[..., None]
             rgb = np.where(is_wat[..., None], w_col, rgb)
@@ -1038,8 +1188,9 @@ def make_handler(cache: WorldCache, html_path: Path):
                         z0 = float(qs.get("z0", ["0"])[0])
                         x1 = float(qs.get("x1", [str(WORLD_MAX_M)])[0])
                         z1 = float(qs.get("z1", [str(WORLD_MAX_M)])[0])
-                        sz = int(float(qs.get("size", ["768"])[0]))
-                        png = cache.render_region(world, x0, z0, x1, z1, sz)
+                        sz = int(float(qs.get("size", ["896"])[0]))
+                        st = qs.get("style", ["daylight"])[0]
+                        png = cache.render_region(world, x0, z0, x1, z1, sz, st)
                         self.send_bytes(png, "image/png", cache_ctrl="no-store")
                         return
                     if sub == "detail":
