@@ -163,6 +163,12 @@ int main(int argc, char** argv) {
     render(3440, 1440, "nightwide");
     render(640, 480, "narrowmap");
     render(1024, 768, "classicmap");
+    board.offers[0].objGridX = 904;
+    board.offers[0].objGridZ = 1252;
+    render(1280, 720, "crowded");
+    assert(click(372, 464).mission == 2);
+    board.offers[0].objGridX = 1045;
+    board.offers[0].objGridZ = 330;
     render(1280, 720, "mapbase");
     assert(click(311, 342).mission == 1);
     // Clicking a counter selects its assignment only while the layer is visible.

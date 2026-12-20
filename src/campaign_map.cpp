@@ -315,6 +315,36 @@ int Map::overlay(bool hovered, bool click) {
     used.push_back({pos.x + 1.64f * e, pos.y + 1.55f * e, 1.1f * e, 1.55f * e});
     used.push_back({pos.x + size.x / 2, pos.y + .57f * e, size.x / 2, .51f * e});
     used.push_back({pos.x + .78f * e, pos.y + size.y / 2, .78f * e, size.y / 2});
+    auto fits = [&](ImVec2 c, float w) {
+        if (!visible({c.x - w, c.y - .54f * e}) || !visible({c.x + w, c.y + .54f * e})) return false;
+        for (auto area : used)
+            if (std::abs(c.x - area.x) < area.w + w && std::abs(c.y - area.y) < area.h + .54f * e) return false;
+        return true;
+    };
+    // Preserve the operation number when a tactical target shares its grid.
+    auto target = project({order.objGridX * .1f, order.objGridZ * .1f});
+    bool showTarget = order.objGridX > 0 && order.objGridZ > 0 && visible(target, .7f * e);
+    Color gold = paper ? rgb(0x8c3812) : rgb(0xffcb69);
+    if (showTarget) {
+        float r = .62f * e;
+        for (int i = 0; i < kMaxSectors; ++i) {
+            if (numbers[i] < 0) continue;
+            auto at = point(i);
+            if (std::hypot(at.x - target.x, at.y - target.y) < .8f * e) r = 1.21f * e;
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            float l = pass ? .09f * e : .21f * e;
+            Color color = pass ? gold : backing();
+            dl->AddCircle(target, r, color, 24, l);
+            for (int sign : {-1, 1}) {
+                dl->AddLine({target.x + sign * r * .57f, target.y}, {target.x + sign * r * 1.52f, target.y}, color,
+                            l);
+                dl->AddLine({target.x, target.y + sign * r * .57f}, {target.x, target.y + sign * r * 1.52f}, color,
+                            l);
+            }
+        }
+        used.push_back({target.x, target.y, .91f * e, .91f * e});
+    }
     for (int i = 0; i < kMaxSectors; ++i) {
         const auto& sec = s.sectors[i];
         if (!sec.valid) continue;
@@ -376,27 +406,6 @@ int Map::overlay(bool hovered, bool click) {
             text(at, num, 1.14f * e, rgb(0x14191b), false);
         }
     }
-    auto target = project({order.objGridX * .1f, order.objGridZ * .1f});
-    if (order.objGridX > 0 && order.objGridZ > 0 && visible(target, .7f * e)) {
-        Color gold = paper ? rgb(0x8c3812) : rgb(0xffcb69);
-        float r = .62f * e;
-        for (int pass = 0; pass < 2; ++pass) {
-            float l = pass ? .09f * e : .21f * e;
-            Color color = pass ? gold : backing();
-            dl->AddCircle(target, r, color, 24, l);
-            for (int sign : {-1, 1}) {
-                dl->AddLine({target.x + sign * r * .57f, target.y}, {target.x + sign * r * 1.52f, target.y}, color,
-                            l);
-                dl->AddLine({target.x, target.y + sign * r * .57f}, {target.x, target.y + sign * r * 1.52f}, color,
-                            l);
-            }
-        }
-        used.push_back({target.x, target.y, r, r});
-        if (visible({target.x + 3 * e, target.y}, .5f * e)) {
-            text({target.x + 1.94f * e, target.y}, "OBJ", .97f * e, gold);
-            used.push_back({target.x + 1.94f * e, target.y, 1.02f * e, .53f * e});
-        }
-    }
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < kMaxSectors; ++i) {
             const auto& sec = s.sectors[i];
@@ -406,18 +415,12 @@ int Map::overlay(bool hovered, bool click) {
             if (!visible(at)) continue;
             float font = (objective ? 1.09f : .95f) * e;
             float w = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0, sec.name).x / 2 + .17f * e;
-            for (auto offset : {ImVec2{0, 1}, ImVec2{0, -1}, ImVec2{-1, 0}, ImVec2{1, 0}, ImVec2{-.5f, 1},
-                                ImVec2{.5f, 1}, ImVec2{-.5f, -1}, ImVec2{.5f, -1}, ImVec2{0, 1.55f},
-                                ImVec2{0, -1.55f}, ImVec2{0, 2.1f}, ImVec2{0, -2.1f}}) {
+            for (auto offset : {ImVec2{0, 1}, ImVec2{.75f, 1}, ImVec2{-.75f, 1}, ImVec2{0, -1}, ImVec2{-1, 0},
+                                ImVec2{1, 0}, ImVec2{-.5f, 1}, ImVec2{.5f, 1}, ImVec2{-.5f, -1}, ImVec2{.5f, -1},
+                                ImVec2{0, 1.55f}, ImVec2{0, -1.55f}, ImVec2{0, 2.1f}, ImVec2{0, -2.1f}}) {
+                if (!objective && std::abs(offset.x) == .75f) continue;
                 ImVec2 c{at.x + offset.x * (w + .5f * e), at.y + offset.y * (objective ? 1.56f : 1.03f) * e};
-                if (!visible({c.x - w, c.y - .54f * e}) || !visible({c.x + w, c.y + .54f * e})) continue;
-                bool overlap = false;
-                for (auto area : used)
-                    if (std::abs(c.x - area.x) < area.w + w && std::abs(c.y - area.y) < area.h + .54f * e) {
-                        overlap = true;
-                        break;
-                    }
-                if (overlap) continue;
+                if (!fits(c, w)) continue;
                 used.push_back({c.x, c.y, w, .55f * e});
                 if (hovered && std::abs(mouse.x - c.x) < w && std::abs(mouse.y - c.y) < .57f * e) hit = i;
                 if (objective) {
@@ -428,6 +431,15 @@ int Map::overlay(bool hovered, bool click) {
                 break;
             }
         }
+    if (showTarget) {
+        for (auto offset : {ImVec2{2, 0}, ImVec2{-2, 0}, ImVec2{0, 1.55f}, ImVec2{0, -1.55f}, ImVec2{1.86f, 1.18f},
+                            ImVec2{-1.86f, 1.18f}}) {
+            ImVec2 c{target.x + offset.x * e, target.y + offset.y * e};
+            if (!fits(c, e)) continue;
+            text(c, "OBJ", .97f * e, gold);
+            break;
+        }
+    }
     if (hit >= 0 && (!view.measuring || click)) {
         if (click) view.measuring = false;
         auto& sec = s.sectors[hit];
