@@ -11,6 +11,7 @@ namespace m1::dynamic {
 int planEnemyPlatoons(int,int,int*,int*,char*,size_t,int) { return 0; }
 bool activeMission(ActiveMission&) { return false; }
 bool corridorProgress(int[4]) { return false; }
+bool current(DynamicCampaignSlot&) { return false; }
 }
 namespace m1 {
 bool InstallCallVerified(unsigned,unsigned,void*) { return false; }
@@ -334,6 +335,8 @@ static void checkSectorsAiAndSimulator() {
     countSectorControl(sec, b, r, c);
     assert(b == 8 && r == 8 && c == 4);
     assert(sideControlsAirfield(sec, Side::Blue) && sideControlsAirfield(sec, Side::Red));
+    auto tb = computeTheaterBonuses(sec, Side::Blue);
+    assert(tb.cities >= 1 && tb.airfields == 1 && tb.reqBudgetBonus() >= 1 && tb.dailyCpBonus() >= 1 && tb.intelBonus() == 10);
     assert(activeSectorForFront(sec, 0) == 2); // Bydgoszcz Hub starts contested
 
     // Flipping a contested sector pushes the line of contact into the neighbor.

@@ -286,28 +286,28 @@ def expand_town_layout(tx_m: int, tz_m: int, ttype: int, desert: bool) -> dict[s
 
     return {"roads": roads, "bldgs": bldgs}
 
-# Strategic sector seeds matching src/sectors.h (Poland).
+# Strategic sector seeds matching src/sectors.h (Poland — 100% real-geography anchored).
 POLAND_SECTORS = [
     {"name": "West Airbase",   "front": 0, "depth": 0, "kind": "airbase",  "gx": 359,  "gz": 855,  "owner": "blue",      "value": 2},
-    {"name": "Torun Crossing", "front": 0, "depth": 1, "kind": "crossing", "gx": 560,  "gz": 760,  "owner": "blue",      "value": 1},
-    {"name": "Bydgoszcz Hub",  "front": 0, "depth": 2, "kind": "city",     "gx": 780,  "gz": 620,  "owner": "contested", "value": 2},
-    {"name": "Olsztyn Depot",  "front": 0, "depth": 3, "kind": "depot",    "gx": 1060, "gz": 420,  "owner": "red",       "value": 2},
+    {"name": "Torun Crossing", "front": 0, "depth": 1, "kind": "crossing", "gx": 423,  "gz": 375,  "owner": "blue",      "value": 1},
+    {"name": "Bydgoszcz Hub",  "front": 0, "depth": 2, "kind": "city",     "gx": 746,  "gz": 393,  "owner": "contested", "value": 2},
+    {"name": "Olsztyn Depot",  "front": 0, "depth": 3, "kind": "depot",    "gx": 1046, "gz": 329,  "owner": "red",       "value": 2},
     {"name": "East Airbase",   "front": 0, "depth": 4, "kind": "airbase",  "gx": 1315, "gz": 287,  "owner": "red",       "value": 2},
-    {"name": "Poznan Staging", "front": 1, "depth": 0, "kind": "depot",    "gx": 420,  "gz": 1040, "owner": "blue",      "value": 2},
-    {"name": "Konin Ridge",    "front": 1, "depth": 1, "kind": "ridge",    "gx": 650,  "gz": 990,  "owner": "blue",      "value": 1},
-    {"name": "Plock Bridge",   "front": 1, "depth": 2, "kind": "crossing", "gx": 920,  "gz": 890,  "owner": "contested", "value": 2},
-    {"name": "Ostroleka",      "front": 1, "depth": 3, "kind": "town",     "gx": 1220, "gz": 740,  "owner": "red",       "value": 1},
-    {"name": "Bialystok HQ",   "front": 1, "depth": 4, "kind": "city",     "gx": 1520, "gz": 620,  "owner": "red",       "value": 2},
-    {"name": "Wroclaw Depot",  "front": 2, "depth": 0, "kind": "depot",    "gx": 460,  "gz": 1340, "owner": "blue",      "value": 2},
-    {"name": "Lodz West",      "front": 2, "depth": 1, "kind": "town",     "gx": 720,  "gz": 1260, "owner": "blue",      "value": 1},
-    {"name": "Radom Road",     "front": 2, "depth": 2, "kind": "city",     "gx": 980,  "gz": 1180, "owner": "contested", "value": 2},
-    {"name": "Siedlce Yard",   "front": 2, "depth": 3, "kind": "depot",    "gx": 1280, "gz": 1080, "owner": "red",       "value": 2},
-    {"name": "Brest Crossing", "front": 2, "depth": 4, "kind": "crossing", "gx": 1560, "gz": 990,  "owner": "red",       "value": 2},
-    {"name": "Opole Valley",   "front": 3, "depth": 0, "kind": "town",     "gx": 520,  "gz": 1600, "owner": "blue",      "value": 1},
-    {"name": "Kielce Heights", "front": 3, "depth": 1, "kind": "ridge",    "gx": 780,  "gz": 1540, "owner": "blue",      "value": 1},
-    {"name": "Vistula South",  "front": 3, "depth": 2, "kind": "crossing", "gx": 1040, "gz": 1460, "owner": "contested", "value": 2},
-    {"name": "Lublin Depot",   "front": 3, "depth": 3, "kind": "depot",    "gx": 1300, "gz": 1380, "owner": "red",       "value": 2},
-    {"name": "Chelm Sector",   "front": 3, "depth": 4, "kind": "city",     "gx": 1560, "gz": 1300, "owner": "red",       "value": 2},
+    {"name": "Poznan Staging", "front": 1, "depth": 0, "kind": "depot",    "gx": 431,  "gz": 1038, "owner": "blue",      "value": 2},
+    {"name": "Konin Ridge",    "front": 1, "depth": 1, "kind": "ridge",    "gx": 790,  "gz": 751,  "owner": "blue",      "value": 1},
+    {"name": "Plock Bridge",   "front": 1, "depth": 2, "kind": "crossing", "gx": 918,  "gz": 978,  "owner": "contested", "value": 2},
+    {"name": "Ostroleka",      "front": 1, "depth": 3, "kind": "town",     "gx": 1151, "gz": 753,  "owner": "red",       "value": 1},
+    {"name": "Bialystok HQ",   "front": 1, "depth": 4, "kind": "city",     "gx": 1627, "gz": 844,  "owner": "red",       "value": 2},
+    {"name": "Wroclaw Depot",  "front": 2, "depth": 0, "kind": "depot",    "gx": 435,  "gz": 1369, "owner": "blue",      "value": 2},
+    {"name": "Lodz West",      "front": 2, "depth": 1, "kind": "town",     "gx": 760,  "gz": 1280, "owner": "blue",      "value": 1},
+    {"name": "Radom Road",     "front": 2, "depth": 2, "kind": "city",     "gx": 907,  "gz": 1248, "owner": "contested", "value": 2},
+    {"name": "Siedlce Yard",   "front": 2, "depth": 3, "kind": "depot",    "gx": 1140, "gz": 1162, "owner": "red",       "value": 2},
+    {"name": "Brest Crossing", "front": 2, "depth": 4, "kind": "crossing", "gx": 1590, "gz": 1353, "owner": "red",       "value": 2},
+    {"name": "Opole Valley",   "front": 3, "depth": 0, "kind": "city",     "gx": 600,  "gz": 1601, "owner": "blue",      "value": 2},
+    {"name": "Kielce Heights", "front": 3, "depth": 1, "kind": "ridge",    "gx": 870,  "gz": 1608, "owner": "blue",      "value": 1},
+    {"name": "Vistula South",  "front": 3, "depth": 2, "kind": "crossing", "gx": 1106, "gz": 1650, "owner": "contested", "value": 2},
+    {"name": "Lublin Depot",   "front": 3, "depth": 3, "kind": "depot",    "gx": 1338, "gz": 1548, "owner": "red",       "value": 2},
+    {"name": "Chelm Sector",   "front": 3, "depth": 4, "kind": "city",     "gx": 1413, "gz": 1689, "owner": "red",       "value": 2},
 ]
 
 

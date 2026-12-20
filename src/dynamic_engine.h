@@ -138,11 +138,12 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         m.estimatedEnemy  = int16_t(estimateForce(redF.totalAlive(), m.intelConfidence, eco.rngSeed));
 
         bool redAttacking = (static_cast<Posture>(redF.posture) == Posture::Attack && redF.canAttack());
+        bool isMajorCity = (sec.kind == uint8_t(SectorKind::City) && sec.value >= 2);
         if (redAttacking) {
             m.opKind        = 2; // Defense
             m.priority      = (sec.value >= 2 || oi == 0) ? 2 : 1;
             m.expiresAtTick = int16_t(currentTick + (oi == 0 ? 4 : 3));
-            m.rewardCp      = int16_t(2 + sec.value);
+            m.rewardCp      = int16_t(2 + sec.value + (isMajorCity ? 1 : 0));
             m.expiryPenalty = int16_t(oi == 0 ? (10 + 2 * sec.value) : 6);
             std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d ctrl (%s probes)", m.expiryPenalty, redF.name);
@@ -156,9 +157,9 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             std::snprintf(m.consequence, sizeof m.consequence, "Ignore: OPFOR keeps supply hub");
         } else {
             m.opKind        = (oi == 2) ? 1 : 0; // Raid/SEAD or Maneuver
-            m.priority      = (oi == 0) ? 1 : 0;
+            m.priority      = isMajorCity ? 2 : (oi == 0 ? 1 : 0);
             m.expiresAtTick = int16_t(currentTick + 4 + (oi % 2));
-            m.rewardCp      = int16_t(1 + sec.value);
+            m.rewardCp      = int16_t(1 + sec.value + (isMajorCity ? 1 : 0));
             m.expiryPenalty = int16_t(oi == 0 ? 6 : 0);
             std::snprintf(m.title, sizeof m.title, "%s %s", m.opKind == 1 ? "Raid" : "Push", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
@@ -206,8 +207,8 @@ inline float formationPower(const Formation& f, const Sector& sec, bool defendin
     float mods = (0.5f + 0.005f * float(f.readiness)) * (0.6f + 0.004f * float(f.supply));
     if (defending) {
         mods *= (1.0f + 0.08f * float(sec.fortified));
-        if (sec.kind == uint8_t(SectorKind::Crossing) || sec.kind == uint8_t(SectorKind::City))
-            mods *= 1.12f;
+        if (sec.kind == uint8_t(SectorKind::Crossing)) mods *= 1.18f;
+        else if (sec.kind == uint8_t(SectorKind::City)) mods *= 1.14f;
     }
     return base * mods;
 }
@@ -226,6 +227,13 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
         if (!oob[i].valid || oob[i].front >= 4) continue;
         int bonus = sectorSupplyBonus(sectors, static_cast<Side>(oob[i].side), oob[i].front);
         oob[i].supply = uint8_t(std::min(100, int(oob[i].supply) + bonus));
+    }
+    // Daily Command Point dividend from NATO-held Major Cities (every 4 ticks = 24h).
+    if (currentTick > 0 && (currentTick % 4) == 0) {
+        int cpGain = computeTheaterBonuses(sectors, Side::Blue).dailyCpBonus();
+        if (cpGain > 0) {
+            eco.commandPoints = int16_t(std::min(500, int(eco.commandPoints) + cpGain));
+        }
     }
 
     // Hard AI checks more aggressively for threatened sectors and reserve commits.

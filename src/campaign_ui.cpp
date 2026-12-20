@@ -617,6 +617,12 @@ void Screen::details(Box b) {
                 ImGui::EndTable();
             }
         }
+        if (s) {
+            auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
+            text(p.gold, fmt("Held assets: %d Cities (+%d req pt, +%d CP/d)  |  %d Airbase (+%d%% intel)  |  %d Depots",
+                             tb.cities, tb.reqBudgetBonus(), tb.dailyCpBonus(),
+                             tb.airfields, tb.intelBonus(), tb.depots));
+        }
     } else {
         if (s && selected >= 0) {
             const auto& m = s->missions[selected];
@@ -651,6 +657,11 @@ void Screen::details(Box b) {
                 text(p.red, fmt("OPFOR    %s    /    Est. %d vehicles (%d%% intel)",
                                 s->formations[m.redFormation].name, m.estimatedEnemy, m.intelConfidence));
             text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
+            {
+                auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
+                text(p.muted, fmt("Held assets: %d Cities (+%d req pt, +%d CP/d)  /  %d Airbases  /  %d Depots",
+                                  tb.cities, tb.reqBudgetBonus(), tb.dailyCpBonus(), tb.airfields, tb.depots));
+            }
             if (o.supportNote[0]) {
                 bool holdFallback = (m.opKind == 2 && o.opKind != 6 && o.opKind != 9);
                 text(p.muted, fmt("Support    %s", holdFallback ? "Organic Fire Support + M109A6 HE" : o.supportNote));

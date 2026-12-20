@@ -107,35 +107,36 @@ inline Sector makeSector(const char* name, uint8_t front, uint8_t depth, SectorK
     return s;
 }
 
-// Seeds the 20-sector theater map. Poland (theaterId == 1) anchors airfields to the
-// two real TOWN 4 coordinates found in World/poland/objects.txt: (359,855) and (1315,287).
+// Seeds the 20-sector theater map. Poland (theaterId == 1) anchors EVERY sector
+// to real World/poland/objects.txt cities (TOWN 1/2), airbases (TOWN 4), depots
+// (TOWN 7/8), river crossings, and highland ridges — zero empty pastures or lakes.
 inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
     for (int i = 0; i < kMaxSectors; ++i) out[i] = Sector{};
     if (theaterId == 1) {
-        // Front 0 (RED — Northern corridor)
-        out[0]  = makeSector("West Airbase",  0, 0, SectorKind::Airfield, 359,  855, 2);
-        out[1]  = makeSector("Torun Crossing",0, 1, SectorKind::Crossing, 560,  760, 1);
-        out[2]  = makeSector("Bydgoszcz Hub", 0, 2, SectorKind::City,     780,  620, 2);
-        out[3]  = makeSector("Olsztyn Depot", 0, 3, SectorKind::Depot,    1060, 420, 2);
-        out[4]  = makeSector("East Airbase",  0, 4, SectorKind::Airfield, 1315, 287, 2);
-        // Front 1 (GRN — North-Central corridor)
-        out[5]  = makeSector("Poznan Staging",1, 0, SectorKind::Depot,    420,  1040, 2);
-        out[6]  = makeSector("Konin Ridge",   1, 1, SectorKind::Ridge,    650,  990,  1);
-        out[7]  = makeSector("Plock Bridge",  1, 2, SectorKind::Crossing, 920,  890,  2);
-        out[8]  = makeSector("Ostroleka",     1, 3, SectorKind::Town,     1220, 740,  1);
-        out[9]  = makeSector("Bialystok HQ",  1, 4, SectorKind::City,     1520, 620,  2);
-        // Front 2 (YEL — South-Central corridor)
-        out[10] = makeSector("Wroclaw Depot", 2, 0, SectorKind::Depot,    460,  1340, 2);
-        out[11] = makeSector("Lodz West",     2, 1, SectorKind::Town,     720,  1260, 1);
-        out[12] = makeSector("Radom Road",    2, 2, SectorKind::City,     980,  1180, 2);
-        out[13] = makeSector("Siedlce Yard",  2, 3, SectorKind::Depot,    1280, 1080, 2);
-        out[14] = makeSector("Brest Crossing",2, 4, SectorKind::Crossing, 1560, 990,  2);
-        // Front 3 (BLU — Southern quiet corridor)
-        out[15] = makeSector("Opole Valley",  3, 0, SectorKind::Town,     520,  1600, 1);
-        out[16] = makeSector("Kielce Heights",3, 1, SectorKind::Ridge,    780,  1540, 1);
-        out[17] = makeSector("Vistula South", 3, 2, SectorKind::Crossing, 1040, 1460, 2);
-        out[18] = makeSector("Lublin Depot",  3, 3, SectorKind::Depot,    1300, 1380, 2);
-        out[19] = makeSector("Chelm Sector",  3, 4, SectorKind::City,     1560, 1300, 2);
+        // Front 0 (RED — Northern corridor: real airbases, major cities & 5-11 highway hubs)
+        out[0]  = makeSector("West Airbase",   0, 0, SectorKind::Airfield, 359,  855,  2); // stock T4 + T1 river city
+        out[1]  = makeSector("Torun Crossing", 0, 1, SectorKind::Crossing, 423,  375,  1); // real T2 + 5 roads
+        out[2]  = makeSector("Bydgoszcz Hub",  0, 2, SectorKind::City,     746,  393,  2); // real T1 + T4 strip + 7 roads
+        out[3]  = makeSector("Olsztyn Depot",  0, 3, SectorKind::Depot,    1046, 329,  2); // real T1 + 11 highways
+        out[4]  = makeSector("East Airbase",   0, 4, SectorKind::Airfield, 1315, 287,  2); // stock T4 + T1 + 5 roads
+        // Front 1 (GRN — North-Central corridor: river city -> central highways -> eastern twin city)
+        out[5]  = makeSector("Poznan Staging", 1, 0, SectorKind::Depot,    431,  1038, 2); // real T1 river city (6.7% water, 6 roads)
+        out[6]  = makeSector("Konin Ridge",    1, 1, SectorKind::Ridge,    790,  751,  1); // real T2 + 5 roads
+        out[7]  = makeSector("Plock Bridge",   1, 2, SectorKind::Crossing, 918,  978,  2); // real T2 + 6 roads
+        out[8]  = makeSector("Ostroleka",      1, 3, SectorKind::Town,     1151, 753,  1); // real T1 + 6 roads
+        out[9]  = makeSector("Bialystok HQ",   1, 4, SectorKind::City,     1627, 844,  2); // real twin T1 + lakes + 3 roads
+        // Front 2 (YEL — South-Central corridor: staging city -> ridge FOB -> 10-road hub -> 4-cluster citadel)
+        out[10] = makeSector("Wroclaw Depot",  2, 0, SectorKind::Depot,    435,  1369, 2); // real T1 + river + 4 roads
+        out[11] = makeSector("Lodz West",      2, 1, SectorKind::Town,     760,  1280, 1); // real T7 FOB on h=870 ridge
+        out[12] = makeSector("Radom Road",     2, 2, SectorKind::City,     907,  1248, 2); // real twin T1 + T8 works + 10 roads
+        out[13] = makeSector("Siedlce Yard",   2, 3, SectorKind::Depot,    1140, 1162, 2); // real twin T1 + 4 roads (off lake!)
+        out[14] = makeSector("Brest Crossing", 2, 4, SectorKind::Crossing, 1590, 1353, 2); // real 4x T1 mega-city + SAM + 5 roads
+        // Front 3 (BLU — Southern highland corridor: highland cities & ridges)
+        out[15] = makeSector("Opole Valley",   3, 0, SectorKind::City,     600,  1601, 2); // real T1 highland city (h=773, 5 roads)
+        out[16] = makeSector("Kielce Heights", 3, 1, SectorKind::Ridge,    870,  1608, 1); // real T3 + h=769 ridge + 4 roads
+        out[17] = makeSector("Vistula South",  3, 2, SectorKind::Crossing, 1106, 1650, 2); // real T2 + h=859 dominant ridge
+        out[18] = makeSector("Lublin Depot",   3, 3, SectorKind::Depot,    1338, 1548, 2); // real twin T1 + 7 roads
+        out[19] = makeSector("Chelm Sector",   3, 4, SectorKind::City,     1413, 1689, 2); // real T7 FOB + 4x T1 city + 5 roads
         return;
     }
 
@@ -316,6 +317,34 @@ inline bool sideControlsAirfield(const Sector sectors[kMaxSectors], Side side) {
         if (sectors[i].valid && sectors[i].kind == uint8_t(SectorKind::Airfield) && sectors[i].owner == want)
             return true;
     return false;
+}
+
+// Strategic bonuses earned by controlling Major Cities, Airfields, Depots, and Crossings.
+struct TheaterControlBonuses {
+    int cities    = 0;
+    int airfields = 0;
+    int depots    = 0;
+    int crossings = 0;
+    int reqBudgetBonus() const { return std::min(2, (cities + 1) / 2); } // +1 pt at 1+ cities, +2 pts at 3+ cities
+    int dailyCpBonus()   const { return std::min(3, cities); }           // +1 CP/day per held Major City (cap +3)
+    int intelBonus()     const { return airfields > 0 ? 10 : 0; }        // +10% intel when holding an airbase
+};
+
+inline TheaterControlBonuses computeTheaterBonuses(const Sector sectors[kMaxSectors], Side side = Side::Blue) {
+    TheaterControlBonuses b{};
+    uint8_t want = (side == Side::Blue) ? uint8_t(SectorOwner::Blue) : uint8_t(SectorOwner::Red);
+    for (int i = 0; i < kMaxSectors; ++i) {
+        const auto& s = sectors[i];
+        if (!s.valid || s.owner != want) continue;
+        switch (static_cast<SectorKind>(s.kind)) {
+            case SectorKind::City:     ++b.cities;    break;
+            case SectorKind::Airfield: ++b.airfields; break;
+            case SectorKind::Depot:    ++b.depots;    break;
+            case SectorKind::Crossing: ++b.crossings; break;
+            default: break;
+        }
+    }
+    return b;
 }
 
 } // namespace m1::dynamic

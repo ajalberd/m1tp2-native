@@ -2635,13 +2635,20 @@ void SyncRequisitionSummaryLocked() {
     std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", s.c_str());
 }
 
+static int DynamicCityReqBonus() {
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC) return 0;
+    dynamic::DynamicCampaignSlot slot{};
+    if (!dynamic::current(slot) || !slot.worldInitialized) return 0;
+    return dynamic::computeTheaterBonuses(slot.sectors, dynamic::Side::Blue).reqBudgetBonus();
+}
+
 static void ApplyRequisitionPresetLocked(int presetIdx) {
     if (!g_board.ready || g_board.offerCount <= 0) return;
     int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
     const DirectorOpOffer& sel = g_board.offers[idx];
-    g_board.reqBudget = (sel.opKind == 5) ? 8
+    g_board.reqBudget = ((sel.opKind == 5) ? 8
                       : (sel.difficulty == OP_DIFF_EASY) ? 3
-                      : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7;
+                      : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7) + DynamicCityReqBonus();
     g_board.reqPresetIdx = presetIdx;
     g_board.reqCount = 0;
     g_board.reqSpent = 0;
