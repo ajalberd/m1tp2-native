@@ -640,7 +640,10 @@ void Screen::details(Box b) {
                 text(p.red, fmt("OPFOR    %s    /    Est. %d vehicles (%d%% intel)",
                                 s->formations[m.redFormation].name, m.estimatedEnemy, m.intelConfidence));
             text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
-            if (o.supportNote[0]) text(p.muted, fmt("Support    %s", o.supportNote));
+            if (o.supportNote[0]) {
+                bool holdFallback = (m.opKind == 2 && o.opKind != 6 && o.opKind != 9);
+                text(p.muted, fmt("Support    %s", holdFallback ? "Organic Fire Support + M109A6 HE" : o.supportNote));
+            }
         } else {
             text(p.accent, fmt("%s    /    %s", o.title, board.isDefense ? "DEFENSE" : "OFFENSE"));
             if (board.postureReason[0]) text(p.muted, board.postureReason);
@@ -838,12 +841,14 @@ void Screen::footer(Box b) {
     int footGx = o.objGridX, footGz = o.objGridZ;
     const char* footTitle = o.title;
     const char* footPosture = board.isDefense ? "Defense" : "Offense";
+    const char* footSupport = o.supportNote;
     if (s && selected >= 0 && s->missions[selected].valid && s->missions[selected].sectorIdx < kMaxSectors) {
         const auto& m = s->missions[selected];
         const auto& sec = s->sectors[m.sectorIdx];
         if (sec.valid && sec.gx > 0 && sec.gz > 0) { footGx = sec.gx; footGz = sec.gz; }
         footTitle = m.title;
         footPosture = missionPostureLabel(m.opKind);
+        if (m.opKind == 2 && o.opKind != 6 && o.opKind != 9) footSupport = "Organic Fire Support + M109A6 HE";
     }
     if (s && theme >= FieldMap && room > 10.3f * e && footGx > 0 && footGz > 0) {
         room -= 10.3f * e;
@@ -858,7 +863,7 @@ void Screen::footer(Box b) {
     }
     if (room > 12 * e) {
         label({x, y - .12f * e, room, 1.38f * e}, footTitle, p.ink, 1.08f, true);
-        label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, o.supportNote), p.muted, .94f);
+        label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .94f);
     }
 }
 } // namespace

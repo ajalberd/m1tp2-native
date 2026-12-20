@@ -31,7 +31,7 @@ inline int matchDirectorOffer(const DirectorBoardState& board, const dynamic::Dy
         return -1;
     };
     int idx = -1;
-    if (m.opKind == 2)      idx = findKind({6, 9, 2});       // Hold -> Defense / Delay
+    if (m.opKind == 2)      idx = findKind({6, 9});          // Hold -> Defense / Delay (never Deep Strike opKind 2!)
     else if (m.opKind == 1) idx = findKind({1, 2, 7, 8});    // Raid -> SEAD / Deep Strike / Fuel
     else if (m.opKind == 3) idx = findKind({3, 4, 5, 2});    // Seize -> Airfield / Strongpoint / Coalition
     else                    idx = findKind({4, 3, 5, 8, 1}); // Push -> Assault / Strongpoint / Recon

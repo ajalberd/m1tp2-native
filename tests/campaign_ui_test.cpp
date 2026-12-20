@@ -32,6 +32,16 @@ int main(int argc, char** argv) {
     assert(campaign_ui::matchDirectorOffer(mb, dm) == 3);
     assert(std::strcmp(campaign_ui::missionPostureLabel(2), "DEFENSE") == 0);
     assert(std::strcmp(campaign_ui::missionPostureLabel(1), "RAID") == 0);
+    // Regression: on an offense-only board (no opKind 6/9), Hold must NOT match Deep Strike (opKind 2).
+    DirectorBoardState offBoard{};
+    offBoard.offerCount = 4;
+    offBoard.selectedIdx = 0;
+    offBoard.offers[0].opKind = 8; // Convoy Ambush
+    offBoard.offers[1].opKind = 1; // SEAD
+    offBoard.offers[2].opKind = 2; // Deep Strike (SRBM/MLRS)
+    offBoard.offers[3].opKind = 4; // Strongpoint Assault
+    dm.opKind = 2; // Hold
+    assert(campaign_ui::matchDirectorOffer(offBoard, dm) != 2);
 
     campaign_ui::map::View view;
     view.magnify(2, {12, -16});
