@@ -295,3 +295,29 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-19 | Added `G  Classic 98` (`Classic1998`, `StyleCount = 7`) to the Dynamic Campaign command screen and `board-G.bmp` capture: olive-charcoal/yellow-amber monospace theme with crisp beveled sharp frames, bilinear-blended `terrain.dat` + hypsometric `height.dat` contours & hillshade, ordered-dither pine forests, `treerun.dat` hedgerows, shoreline-shaded water, slate-blue/tan roads, white city squares, `POLAND` watermark, 8-neighbor outlined yellow labels, and rectangular NATO/OPFOR counters with echelon pips and unit tags. Header style grid expanded to 4×2 for `A–G`. |
 | 2026-12-19 | Fixed Dynamic `Hold` mission turning into `DEEP STRIKE: SRBM & MLRS DEPOT`: removed `opKind 2` (Deep Strike) from `Hold`'s `matchDirectorOffer()` list, used `effectiveOpKind = 6` when `defending` on a non-defense native turn (skipping offensive raid live sites, depot TEL/Smerch spawns, `MISSION_BLUE_DELIBERATE`, and SRBM HVT masks), updated `CampaignDirectorBuildOpsOrdersText()` to read `dynamic::activeMission()` for Dynamic mode so the green OPORD matches the chosen mission/sector/posture, and updated Dynamic Hold fallback support label to `Organic Fire Support + M109A6 HE`. |
 | 2026-12-19 | Replaced the stock 1998 `CAMPAIGN UPDATE` splash (`0x4010E0`, called at `0x4292E6` and `0x429400`) in Dynamic mode with a full-window `campaign_ui::drawUpdate()` screen backed by `dynamic::LastBattleReport` (real Poland map, sector flip delta, formation losses, CP/salvage, ticks, intel event, and 4-corridor front summary — matching `A–G` styles including `Classic 98`). Also updated the right sidebar `Payoff:` line in Dynamic mode to show actual `Reward: +N CP (<sector>)` instead of Enhanced `rewardNote`. |
+| 2026-12-20 | Recorded planned multi-window Dynamic pre-battle flow (see backlog below): (1) Select Mission -> (2) F3-style tactical birdseye preview showing starting point, objective, terrain/roads/towns/forests -> (3) Task Force / allies point spending. |
+| 2026-12-20 | Recorded F1 CITV (`view == 0`) audit findings for later verification without modifying CITV code yet (see backlog below). |
+
+## Recorded Follow-Ups / Backlog (2026-12-20)
+
+### 1. Multi-window Dynamic pre-battle flow
+Splitting the pre-battle command screen into focused sequential windows is explicitly acceptable:
+1. **Select Mission** — strategic theater map, operations list, intel, posture, and CP reward.
+2. **Tactical Birdseye Preview (F3-style)** — specific battle-area map showing the **starting point**, **objective area**, terrain contours, roads, towns, and forests *before* committing forces.
+3. **Task Force / Allies Point Spending** — allocate points and pick attached platoons (plus crew deployment/hull swap) after seeing the exact map and objective.
+
+### 2. F1 CITV (`view == 0`) audit notes (not changed yet)
+- Native state machine (`td+0x124`, jump table `0x435600`): `0 = manual`, `1 = scan`, `2 = direct gunner/override`, `3 = slave`.
+- Existing hooks do **not** directly disable Scan (`0x438650 -> 0x43519A`) or Override/Direct Fire (`0x4388C8 -> 0x435244 -> 0x43528C`).
+- Potential causes of "scan / directing gunner doesn't work":
+  - **Designate Target (`0x435129 -> 0x416950`)** casts a zero-width hairline ray through `0x4169FF` (wrapped by `forest_cover.cpp` thin-treeline/3D-grove LOS check). Slight aim miss or cover in front silently returns `0` with no `phrase 21` order.
+  - **Scan Mode (`0x43519A`)** only sweeps `+/-15 deg`, never auto-designates, and exits back to `0` on any mouse delta or button (`0x435215`).
+  - **Thermal display quirks (`glide_gl.cpp:1767-1795`)**: main-gun muzzle-blast flash blinds the roof-mounted CITV (`view <= 6`), and `uDetectorRows` follows the gunner's 10x zoom flag (`td+0x100 == 1`) on the small console viewport.
+  - **`tc_spotter` dwell pause**: `RealisticSightDrawOverlay()` only executes in `GPS (3)` / `GAS (4)`, pausing independent CITV dwell while the player is actually inside `F1 (0)`.
+- Follow-up once verified in-game: add small cone tolerance + `[CITV]` log on `0x416950`, exclude `view == 0` from muzzle-blast flash / gunner 10x row count, and confirm keybinds for scan/designate/override.
+
+### 3. Crew comms & AI gunnery follow-ups
+- **`Sound\tc_spotter\identified.wav`**: hook wired in `tc_spotter.h` (`0.90 s` after `ON!`, once per target); still needs a generated gunner clip (distinct from `V3` TC voice).
+- **`Sound\tc_spotter\over.wav`**: `tc_spotter::Tracker::onRoundFired()` stub still waiting to be wired to main-gun firing.
+- **AT-8 Overwatch range**: `IsOverwatchMbt()` still chooses `AT-8` at `1200–4000 m`; verify how the new in-flight ATGM drift (`1f39de9`) feels when crossing/jinking before adjusting standoff range.
+- **FCS dispersion**: `d0b1cec` / `dd29c48` calibrated primarily on T-72B1 so far; revisit BRDM-2, BMP-1/2/3, ZSU-23/4, 2S6, T-80U/T-90E after more range data.
