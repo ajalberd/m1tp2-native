@@ -136,9 +136,31 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia);
 // Called during 3D battles (from OverlayRender) to track live HVT unit destruction.
 void CampaignDirectorTick3D();
 
+struct BattleLayoutPreview {
+    bool valid = false;
+    bool defending = false;
+    bool spoiling = false;
+    int  effectiveOpKind = 0;
+    int  shiftX = 0, shiftZ = 0;
+    int  bfGridX = 0, bfGridZ = 0;   // exact 10 km battle-box center (1 grid = 100 m)
+    int  objGridX = 0, objGridZ = 0; // exact objective center (1 km radius circle)
+    int  blueGridX = 0, blueGridZ = 0;
+    int  blueHdgDeg = 0;
+    int  redGridX = 0, redGridZ = 0;
+    int  attackHdgDeg = 0;
+    int  siteType = 0;               // 0=none, 6=SAM, 7=depot, 8=fuel, 9=oasis, 10=berms
+    char sectorName[32] = {};
+    char enemyFormation[32] = {};
+    int  estEnemyVehicles = 0;
+    int  intelConfidencePct = 0;
+    char world[32] = {};
+};
+
 // Query / select on the interactive Pre-Battle Ops Tasking Board.
 void CampaignDirectorGetBoard(DirectorBoardState& out);
 void CampaignDirectorSelectOffer(int idx);
+// Returns the exact locked battle-box, spawn, and objective that GenerateEnhancedBattleLocked() writes.
+bool CampaignDirectorGetBattlePreview(BattleLayoutPreview& out);
 // Rebuild the synthesized battle.txt immediately after committing a Dynamic operation.
 bool CampaignDirectorRebuildForSelectedMission();
 int  CampaignDirectorGetRequisitionCatalog(int serviceBranch, const char* world, bool isCoalition,

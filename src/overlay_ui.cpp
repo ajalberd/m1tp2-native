@@ -427,7 +427,21 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     int count =
         CampaignDirectorGetRequisitionCatalog(board.serviceBranch, board.world, offer.opKind == 5, catalog, 20);
     auto dir = damage::gameFile("World\\") + board.world + "\\";
+    BattleLayoutPreview battlePreview{};
+    bool hasPreview = CampaignDirectorGetBattlePreview(battlePreview);
+    if (hasPreview && dynamicMode) {
+        int mi = campaign_ui::selectedMission(slot);
+        if (mi >= 0 && mi < dynamic::kMaxMissions && slot.missions[mi].valid) {
+            const auto& dm = slot.missions[mi];
+            battlePreview.estEnemyVehicles   = dm.estimatedEnemy;
+            battlePreview.intelConfidencePct = dm.intelConfidence;
+            if (dm.redFormation < dynamic::kMaxFormations && slot.formations[dm.redFormation].valid)
+                std::snprintf(battlePreview.enemyFormation, sizeof battlePreview.enemyFormation, "%s",
+                              slot.formations[dm.redFormation].name);
+        }
+    }
     campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count, deploy::requested()};
+    if (hasPreview) input.preview = &battlePreview;
     input.resolveWorldFile = [](const char* dir, const char* world, const char* name) {
         std::string path;
         if (g_cfg.enableMods && VfsResolvePath(std::string("World\\") + world + "\\" + name, path)) return path;

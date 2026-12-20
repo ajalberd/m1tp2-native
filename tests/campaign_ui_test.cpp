@@ -183,6 +183,28 @@ int main(int argc, char** argv) {
     render(1280, 720, "relief");
     key(ImGuiKey_G);
     assert(style == 6);
+    // Test 3-step sequential flow with a real locked tactical battle-box preview in Classic 98.
+    BattleLayoutPreview samplePrev{};
+    samplePrev.valid = true;
+    samplePrev.defending = false;
+    samplePrev.bfGridX = 940; samplePrev.bfGridZ = 880;
+    samplePrev.objGridX = 960; samplePrev.objGridZ = 860;
+    samplePrev.blueGridX = 918; samplePrev.blueGridZ = 905;
+    samplePrev.redGridX = 970; samplePrev.redGridZ = 852;
+    samplePrev.siteType = 6;
+    samplePrev.estEnemyVehicles = 24;
+    samplePrev.intelConfidencePct = 78;
+    std::snprintf(samplePrev.enemyFormation, sizeof samplePrev.enemyFormation, "42nd Tank Rgt");
+    std::snprintf(samplePrev.world, sizeof samplePrev.world, "poland");
+    input.preview = &samplePrev;
+    assert(!click(1100, 685).accept); // Step 1 (Map) -> Step 2 (Tactical)
+    render(1280, 720, "tactical");
+    assert(!click(1100, 685).accept); // Step 2 (Tactical) -> Step 3 (Task force)
+    assert(click(1100, 685).accept);  // Step 3 (Task force) -> accept/launch
+    assert(!click(80, 685).cancel);   // Back from Task force -> Tactical
+    assert(!click(80, 685).cancel);   // Back from Tactical -> Map
+    assert(click(80, 685).cancel);    // Back from Map -> cancel
+    input.preview = nullptr;
     render(1280, 720, "classic98");
     zoom = 150;
     for (int i = campaign_ui::FieldMap; i < campaign_ui::StyleCount; ++i) {

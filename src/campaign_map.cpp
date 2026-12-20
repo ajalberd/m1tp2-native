@@ -672,9 +672,401 @@ void Map::marginalia(bool hovered) {
 }
 } // namespace
 
+struct TacSheet {
+    GLuint texture = 0;
+    int style = -1;
+    int bfX = -1, bfZ = -1;
+    std::string path;
+    std::vector<uint32_t> height;
+    std::vector<uint16_t> terrain;
+    std::vector<uint16_t> treerun;
+    float hMin = 0.f, hMax = 1.f;
+    bool loadedData = false;
+    void loadData(const Input& in) {
+        if (loadedData && path == in.worldDir) return;
+        height.assign(65536, 0);
+        terrain.assign(65536, 0);
+        treerun.assign(65536, 0);
+        loadedData = readGrid(file(in, "height.dat"), height) && readGrid(file(in, "terrain.dat"), terrain);
+        readGrid(file(in, "treerun.dat"), treerun);
+        if (loadedData) {
+            hMin = float(height[0]); hMax = float(height[0]);
+            for (uint32_t hv : height) { hMin = std::min(hMin, float(hv)); hMax = std::max(hMax, float(hv)); }
+            if (hMax - hMin < 1.f) hMax = hMin + 1.f;
+        }
+        path = in.worldDir;
+    }
+    float sampleHeightKm(float kmX, float kmZ) const {
+        if (!loadedData) return 0.f;
+        float tx = std::clamp(kmX / 0.75f, 0.f, 254.99f);
+        float tz = std::clamp(kmZ / 0.75f, 0.f, 254.99f);
+        int ix = int(tx), iz = int(tz);
+        float u = tx - ix, v = tz - iz;
+        int i = iz * 256 + ix;
+        float a = float(height[i]), b = float(height[i + 1]);
+        float c = float(height[i + 256]), d = float(height[i + 257]);
+        return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+    }
+    void bake(const Input& in, int theme, int centerGx, int centerGz, float spanXKm, float spanZKm) {
+        loadData(in);
+        if (!loadedData) return;
+        static float s_lastSpanX = 0.f;
+        if (texture && style == theme && bfX == centerGx && bfZ == centerGz &&
+            std::fabs(s_lastSpanX - spanXKm) < 0.05f && path == in.worldDir) return;
+        if (texture) { glDeleteTextures(1, &texture); texture = 0; }
+        style = theme; bfX = centerGx; bfZ = centerGz; s_lastSpanX = spanXKm;
+        // Reuse the theater sheet's parsed roads/sites for the same world.
+        if (sheet.path != in.worldDir) sheet.load(in, theme);
+
+        constexpr int N = 512;
+        const int W = std::clamp(int(std::lround(N * (spanXKm / spanZKm))), 384, 768);
+        const int H = N;
+        std::vector<Color> px(W * H);
+        const Ink& p = (theme >= FieldMap && theme < StyleCount) ? inks[theme - FieldMap] : inks[0];
+        bool dark = (theme == NightMap || theme == Terminal || theme == 0 || theme == 2);
+        bool classic = (theme == Classic1998);
+        float km0X = centerGx * 0.1f - spanXKm * 0.5f;
+        float km0Z = centerGz * 0.1f - spanZKm * 0.5f;
+        float hSpan = std::max(1.f, hMax - hMin);
+        float contourStep = std::max(12.f, hSpan / 22.f); // crisp topo intervals
+        auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+        auto blendC = [&](Color c0, Color c1, float t) {
+            t = std::clamp(t, 0.f, 1.f);
+            auto ch = [&](int bits) { return int(lerp(float((c0 >> bits) & 255), float((c1 >> bits) & 255), t)); };
+            return IM_COL32(ch(0), ch(8), ch(16), 255);
+        };
+        auto tileFrac = [&](int tx, int tz, int matchA, int matchB) -> float {
+            int idx = std::clamp(tz, 0, 255) * 256 + std::clamp(tx, 0, 255);
+            int tLo = terrain[idx] & 15, tHi = (terrain[idx] >> 8) & 15;
+            return 0.5f * ((tLo == matchA || tLo == matchB) + (tHi == matchA || tHi == matchB));
+        };
+        auto bilerpTerrain = [&](float kmX, float kmZ, int matchA, int matchB) -> float {
+            float fx = std::clamp(kmX / 0.75f - 0.5f, 0.f, 254.99f);
+            float fz = std::clamp(kmZ / 0.75f - 0.5f, 0.f, 254.99f);
+            int ix = int(fx), iz = int(fz);
+            float u = fx - ix, v = fz - iz;
+            return lerp(lerp(tileFrac(ix, iz, matchA, matchB), tileFrac(ix + 1, iz, matchA, matchB), u),
+                        lerp(tileFrac(ix, iz + 1, matchA, matchB), tileFrac(ix + 1, iz + 1, matchA, matchB), u), v);
+        };
+        static constexpr Color kPaperLand   = rgb(0xece7d4);
+        static constexpr Color kPaperForest = rgb(0xa8c298);
+        static constexpr Color kPaperWater  = rgb(0x78b5d1);
+        static constexpr Color kPaperCont   = rgb(0x7d6b4f);
+        static constexpr Color kClsLand     = rgb(0x5b643f);
+        static constexpr Color kClsForest   = rgb(0x283e21);
+        static constexpr Color kClsWater    = rgb(0x2878d8);
+        static constexpr Color kClsCont     = rgb(0xcab668);
+        Color baseLand   = classic ? kClsLand   : dark ? p.land   : kPaperLand;
+        Color baseForest = classic ? kClsForest : dark ? p.forest : kPaperForest;
+        Color baseWater  = classic ? kClsWater  : dark ? p.water  : kPaperWater;
+        Color contColor  = classic ? kClsCont   : dark ? p.ink    : kPaperCont;
+
+        unsigned seed = 911;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                float kmX = km0X + (x + 0.5f) / W * spanXKm;
+                float kmZ = km0Z + (y + 0.5f) / H * spanZKm;
+                if (kmX < 0.f || kmZ < 0.f || kmX >= 192.f || kmZ >= 192.f) {
+                    px[y * W + x] = rgb(0x141914);
+                    continue;
+                }
+                // True bilinear forest & water blending for organic topo contours.
+                float woodF = bilerpTerrain(kmX, kmZ, 6, 14);
+                float watF  = bilerpTerrain(kmX, kmZ, 7, 7);
+
+                float h  = sampleHeightKm(kmX, kmZ);
+                float hx = sampleHeightKm(kmX + 0.08f, kmZ) - sampleHeightKm(kmX - 0.08f, kmZ);
+                float hz = sampleHeightKm(kmX, kmZ + 0.08f) - sampleHeightKm(kmX, kmZ - 0.08f);
+                float hill = std::clamp(-(hx + hz) * 0.11f, -26.f, 26.f);
+                float elev = std::clamp((h - hMin) / hSpan, 0.f, 1.f);
+                seed = seed * 1664525u + 1013904223u;
+                float grain = (float(seed >> 24) - 128.f) / 128.f * 4.f;
+
+                if (watF > 0.35f) {
+                    bool shore = watF < 0.65f;
+                    float wOff = shore ? -34.f : grain * 0.6f;
+                    auto wc = [&](int bits) { return std::clamp(int(float((baseWater >> bits) & 255) + wOff), 0, 255); };
+                    px[y * W + x] = IM_COL32(wc(0), wc(8), wc(16), 255);
+                    continue;
+                }
+                Color col = baseLand;
+                if (classic) {
+                    col = blendC(col, rgb(0x7c6f46), elev * 0.42f);
+                } else if (!dark) {
+                    col = blendC(col, rgb(0xd9ceb0), elev * 0.38f);
+                }
+                if (woodF > 0.12f) {
+                    bool dither = ((x + y * 3) & 3) == 0;
+                    float wf = std::clamp((woodF - 0.12f) * 1.45f, 0.f, 1.f) * (dither ? 0.78f : 1.f);
+                    col = blendC(col, baseForest, wf);
+                }
+                auto applyTone = [&](Color c, float off) {
+                    auto ch = [&](int bits) { return std::clamp(int(float((c >> bits) & 255) + off), 0, 255); };
+                    return IM_COL32(ch(0), ch(8), ch(16), 255);
+                };
+                col = applyTone(col, hill + grain);
+
+                // Crisp topographic contour lines (intermediate + bold 5th index contour).
+                float cPos = h / contourStep;
+                float cFrac = cPos - std::floor(cPos);
+                float slopeMag = std::sqrt(hx * hx + hz * hz) / contourStep + 0.04f;
+                float lineW = std::clamp(0.08f * slopeMag, 0.025f, 0.14f);
+                if (cFrac < lineW || cFrac > 1.f - lineW) {
+                    int ci = int(std::round(cPos));
+                    bool indexLine = (ci % 5) == 0;
+                    col = blendC(col, contColor, indexLine ? 0.48f : 0.20f);
+                }
+                px[y * W + x] = col;
+            }
+        }
+        GLint old = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        glBindTexture(GL_TEXTURE_2D, old);
+    }
+} tacSheet;
+
 void shutdown() {
     if (sheet.texture) glDeleteTextures(1, &sheet.texture);
     sheet = {};
+    if (tacSheet.texture) glDeleteTextures(1, &tacSheet.texture);
+    tacSheet = {};
+}
+
+static void drawDashed(ImDrawList* dl, ImVec2 a, ImVec2 b, Color col, float dash, float gap, float th) {
+    float dx = b.x - a.x, dy = b.y - a.y, len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.f) return;
+    dx /= len; dy /= len;
+    for (float t = 0.f; t < len; t += dash + gap) {
+        float e = std::min(len, t + dash);
+        dl->AddLine({a.x + dx * t, a.y + dy * t}, {a.x + dx * e, a.y + dy * e}, col, th);
+    }
+}
+
+void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
+                  ImVec2 pos, ImVec2 size, float em) {
+    constexpr float kSpanZKm = 11.8f; // 10 km exact battle box + margin top/bottom
+    float aspect = std::max(0.8f, size.x / std::max(1.f, size.y));
+    float spanXKm = std::clamp(kSpanZKm * aspect, kSpanZKm, 18.0f);
+    ImVec2 mapPos = pos;
+    ImVec2 mapEnd{pos.x + size.x, pos.y + size.y};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool classic = (theme == Classic1998);
+    bool dark = (theme == NightMap || theme == Terminal || theme == 0 || theme == 2);
+    const Ink& p = (theme >= FieldMap && theme < StyleCount) ? inks[theme - FieldMap] : inks[0];
+    Color ink     = classic ? rgb(0xffe45e) : dark ? rgb(0xe8efe9) : rgb(0x1f2620);
+    Color gridCol = alpha(ink, dark || classic ? 42 : 52);
+    Color blue    = classic ? rgb(0x4ea6ff) : p.blue;
+    Color red     = classic ? rgb(0xf2554e) : p.red;
+    Color gold    = classic ? rgb(0xffd24c) : rgb(0xe5a020);
+    Color roadC   = classic ? rgb(0x9fb8c9) : dark ? rgb(0xcab486) : rgb(0xbe6641);
+    Color roadOut = rgb(0x181b16, 170);
+
+    tacSheet.bake(in, theme, L.bfGridX, L.bfGridZ, spanXKm, kSpanZKm);
+    float km0X = L.bfGridX * 0.1f - spanXKm * 0.5f;
+    float km0Z = L.bfGridZ * 0.1f - kSpanZKm * 0.5f;
+    auto toPx = [&](float kmX, float kmZ) -> ImVec2 {
+        return {mapPos.x + (kmX - km0X) / spanXKm * size.x,
+                mapPos.y + (kmZ - km0Z) / kSpanZKm * size.y};
+    };
+    float pxPerKm = size.y / kSpanZKm;
+
+    dl->PushClipRect(mapPos, mapEnd, true);
+    if (tacSheet.texture) {
+        dl->AddImage((ImTextureID)(uintptr_t)tacSheet.texture, mapPos, mapEnd);
+    } else {
+        dl->AddRectFilled(mapPos, mapEnd, dark || classic ? rgb(0x1a2219) : rgb(0xece7d4));
+    }
+
+    // Hedgerows / treelines from treerun.dat (tactical hull-down lines).
+    if (tacSheet.loadedData) {
+        Color hedge = classic ? rgb(0x1c2f16, 210) : dark ? rgb(0x163822, 200) : rgb(0x3f6b3a, 185);
+        int tx0 = std::clamp(int(km0X / 0.75f), 0, 255), tx1 = std::clamp(int((km0X + spanXKm) / 0.75f) + 1, 0, 255);
+        int tz0 = std::clamp(int(km0Z / 0.75f), 0, 255), tz1 = std::clamp(int((km0Z + kSpanZKm) / 0.75f) + 1, 0, 255);
+        for (int tz = tz0; tz <= tz1; ++tz) {
+            for (int tx = tx0; tx <= tx1; ++tx) {
+                uint16_t tr = tacSheet.treerun[tz * 256 + tx];
+                if (!tr) continue;
+                ImVec2 a = toPx(tx * 0.75f, tz * 0.75f);
+                ImVec2 b = toPx((tx + 1) * 0.75f, tz * 0.75f);
+                ImVec2 c = toPx(tx * 0.75f, (tz + 1) * 0.75f);
+                if (tr & 1) dl->AddLine(a, b, hedge, 2.0f);
+                if (tr & 2) dl->AddLine(a, c, hedge, 2.0f);
+                if (tr & 4) dl->AddLine(a, toPx((tx + 1) * 0.75f, (tz + 1) * 0.75f), hedge, 1.8f);
+            }
+        }
+    }
+
+    // Cased vector roads & exact towns from objects.txt.
+    for (const auto& r : sheet.roads) {
+        float x0 = std::min(r.a.x, r.b.x), x1 = std::max(r.a.x, r.b.x);
+        float z0 = std::min(r.a.y, r.b.y), z1 = std::max(r.a.y, r.b.y);
+        if (x1 < km0X - 1 || x0 > km0X + spanXKm + 1 || z1 < km0Z - 1 || z0 > km0Z + kSpanZKm + 1) continue;
+        ImVec2 pa = toPx(r.a.x, r.a.y), pb = toPx(r.b.x, r.b.y);
+        float w = (r.type <= 1) ? 3.2f : 2.0f;
+        dl->AddLine(pa, pb, roadOut, w + 1.8f);
+        dl->AddLine(pa, pb, r.type <= 1 ? roadC : alpha(roadC, 210), w);
+    }
+    for (const auto& s : sheet.sites) {
+        if (s.at.x < km0X - 0.5f || s.at.x > km0X + spanXKm + 0.5f ||
+            s.at.y < km0Z - 0.5f || s.at.y > km0Z + kSpanZKm + 0.5f) continue;
+        ImVec2 c = toPx(s.at.x, s.at.y);
+        float bw = (s.type == 4) ? 10.f : 6.f;
+        if (s.type == 4) {
+            dl->AddRectFilled({c.x - bw, c.y - 3}, {c.x + bw, c.y + 3}, rgb(0x3a3e44));
+            dl->AddLine({c.x - bw + 2, c.y}, {c.x + bw - 2, c.y}, rgb(0xf0f0e0), 1.0f);
+        } else {
+            dl->AddRectFilled({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
+                              classic ? rgb(0xf2e9c7) : dark ? rgb(0xd4ccac) : rgb(0x4f4438));
+            dl->AddRect({c.x - bw * 0.5f, c.y - bw * 0.5f}, {c.x + bw * 0.5f, c.y + bw * 0.5f},
+                        rgb(0x141814, 220));
+        }
+    }
+
+    // 1 km MGRS tactical grid with clean non-overlapping 4-digit edge labels.
+    int gStartX = int(std::ceil(km0X));
+    int gStartZ = int(std::ceil(km0Z));
+    float lblSz = std::max(10.f, em * 0.72f);
+    for (int kx = gStartX; kx <= int(km0X + spanXKm); ++kx) {
+        ImVec2 a = toPx(float(kx), km0Z), b = toPx(float(kx), km0Z + kSpanZKm);
+        dl->AddLine(a, b, gridCol, (kx % 5 == 0) ? 1.3f : 0.8f);
+        if (a.x > mapPos.x + 36 && a.x < mapEnd.x - 68) {
+            char gbuf[12]; std::snprintf(gbuf, sizeof gbuf, "%04d", kx * 10);
+            dl->AddText(ImGui::GetFont(), lblSz, {a.x + 3, mapPos.y + 3}, alpha(ink, 205), gbuf);
+        }
+    }
+    for (int kz = gStartZ; kz <= int(km0Z + kSpanZKm); ++kz) {
+        ImVec2 a = toPx(km0X, float(kz)), b = toPx(km0X + spanXKm, float(kz));
+        dl->AddLine(a, b, gridCol, (kz % 5 == 0) ? 1.3f : 0.8f);
+        if (a.y > mapPos.y + 20 && a.y < mapEnd.y - 42) {
+            char gbuf[12]; std::snprintf(gbuf, sizeof gbuf, "%04d", kz * 10);
+            dl->AddText(ImGui::GetFont(), lblSz, {mapPos.x + 4, a.y + 2}, alpha(ink, 205), gbuf);
+        }
+    }
+
+    // Exact 10 km x 10 km battle-box operational boundary (matches F3 map 1:1).
+    ImVec2 bx0 = toPx((L.bfGridX - 50) * 0.1f, (L.bfGridZ - 50) * 0.1f);
+    ImVec2 bx1 = toPx((L.bfGridX + 50) * 0.1f, (L.bfGridZ + 50) * 0.1f);
+    drawDashed(dl, {bx0.x, bx0.y}, {bx1.x, bx0.y}, alpha(gold, 210), 8, 5, 1.8f);
+    drawDashed(dl, {bx1.x, bx0.y}, {bx1.x, bx1.y}, alpha(gold, 210), 8, 5, 1.8f);
+    drawDashed(dl, {bx1.x, bx1.y}, {bx0.x, bx1.y}, alpha(gold, 210), 8, 5, 1.8f);
+    drawDashed(dl, {bx0.x, bx1.y}, {bx0.x, bx0.y}, alpha(gold, 210), 8, 5, 1.8f);
+    dl->AddText(ImGui::GetFont(), lblSz, {bx0.x + 6, bx1.y - lblSz - 5}, gold, "10 KM BATTLE AREA (EXACT F3 BOX)");
+
+    ImVec2 blueP = toPx(L.blueGridX * 0.1f, L.blueGridZ * 0.1f);
+    ImVec2 objP  = toPx(L.objGridX * 0.1f,  L.objGridZ * 0.1f);
+    ImVec2 redP  = toPx(L.redGridX * 0.1f,  L.redGridZ * 0.1f);
+
+    // Fuzzy RED threat zone (no cheating exact hidden vehicle spawns).
+    float rx = pxPerKm * 1.45f, rz = pxPerKm * 1.05f;
+    dl->AddEllipseFilled(redP, {rx, rz}, alpha(red, 42), 0.f, 32);
+    dl->AddEllipse(redP, {rx, rz}, alpha(red, 210), 0.f, 32, 1.8f);
+    char redLbl[96];
+    if (L.enemyFormation[0])
+        std::snprintf(redLbl, sizeof redLbl, "%s  ~%d veh (%d%%)",
+                      L.enemyFormation, L.estEnemyVehicles > 0 ? L.estEnemyVehicles : 20,
+                      L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
+    else
+        std::snprintf(redLbl, sizeof redLbl, "OPFOR EST. ZONE");
+    ImVec2 rts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, redLbl);
+    float rly = std::max(mapPos.y + 8.f, redP.y - rz * 0.72f - rts.y * 0.5f);
+    dl->AddRectFilled({redP.x - rts.x * 0.5f - 4, rly - 2},
+                      {redP.x + rts.x * 0.5f + 4, rly + rts.y + 2}, rgb(0x141414, 210), 2.f);
+    dl->AddText(ImGui::GetFont(), lblSz, {redP.x - rts.x * 0.5f, rly}, red, redLbl);
+
+    // Avenue of approach (Attack) or Engagement Area arc (Defense).
+    if (L.defending) {
+        float dirRad = std::atan2(redP.x - blueP.x, -(redP.y - blueP.y));
+        float eaR = pxPerKm * 2.4f;
+        for (int s = -1; s <= 1; s += 2) {
+            float a = dirRad + s * 0.52f;
+            drawDashed(dl, blueP, {blueP.x + std::sin(a) * eaR, blueP.y - std::cos(a) * eaR},
+                       alpha(blue, 210), 7, 5, 1.8f);
+        }
+        dl->AddText(ImGui::GetFont(), lblSz, {blueP.x + 12, blueP.y + 10}, blue, "DEFENSIVE LINE / EA");
+    } else {
+        drawDashed(dl, blueP, objP, alpha(blue, 225), 9, 5, 2.2f);
+        float ang = std::atan2(objP.y - blueP.y, objP.x - blueP.x);
+        ImVec2 tip{blueP.x + (objP.x - blueP.x) * 0.62f, blueP.y + (objP.y - blueP.y) * 0.62f};
+        dl->AddTriangleFilled(
+            {tip.x + std::cos(ang) * 9, tip.y + std::sin(ang) * 9},
+            {tip.x + std::cos(ang + 2.4f) * 8, tip.y + std::sin(ang + 2.4f) * 8},
+            {tip.x + std::cos(ang - 2.4f) * 8, tip.y + std::sin(ang - 2.4f) * 8}, blue);
+    }
+
+    // Exact Objective 1 km circle (OBJECTIVE_ONEKRADIUS = 10 grid units) with non-clipping label pill.
+    float objR = pxPerKm * 1.0f;
+    dl->AddCircleFilled(objP, objR, alpha(gold, 24), 40);
+    dl->AddCircle(objP, objR, gold, 40, 2.2f);
+    dl->AddLine({objP.x - 10, objP.y}, {objP.x + 10, objP.y}, gold, 1.6f);
+    dl->AddLine({objP.x, objP.y - 10}, {objP.x, objP.y + 10}, gold, 1.6f);
+    const char* siteName = (L.siteType == 6) ? " (SA-3)"
+                         : (L.siteType == 7) ? " (DEPOT)"
+                         : (L.siteType == 8) ? " (FUEL)"
+                         : (L.siteType == 9) ? " (CHKPT)"
+                         : (L.siteType == 10) ? " (BERMS)" : "";
+    char objLbl[64];
+    std::snprintf(objLbl, sizeof objLbl, "OBJ %04d %04d%s", L.objGridX, L.objGridZ, siteName);
+    ImVec2 ots = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, objLbl);
+    float olx = std::clamp(objP.x - ots.x * 0.5f, mapPos.x + 8.f, mapEnd.x - ots.x - 12.f);
+    float oly = (redP.y <= objP.y) ? (objP.y + objR + 5.f) : (objP.y - objR - ots.y - 9.f);
+    oly = std::clamp(oly, mapPos.y + 8.f, mapEnd.y - ots.y - 12.f);
+    dl->AddRectFilled({olx - 4, oly - 2}, {olx + ots.x + 4, oly + ots.y + 2}, rgb(0x141814, 210), 2.f);
+    dl->AddText(ImGui::GetFont(), lblSz, {olx, oly}, gold, objLbl);
+
+    // Exact BLUE player start point (NATO armor counter).
+    float bw = 11.f, bh = 7.f;
+    dl->AddRectFilled({blueP.x - bw, blueP.y - bh}, {blueP.x + bw, blueP.y + bh}, blue);
+    dl->AddRect({blueP.x - bw, blueP.y - bh}, {blueP.x + bw, blueP.y + bh}, rgb(0x101418), 0.f, 0, 1.6f);
+    dl->AddEllipse(blueP, {bw * 0.62f, bh * 0.62f}, rgb(0xffffff), 0.f, 16, 1.4f);
+    char startLbl[48];
+    std::snprintf(startLbl, sizeof startLbl, "START %04d %04d", L.blueGridX, L.blueGridZ);
+    ImVec2 sts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, startLbl);
+    float slx = std::clamp(blueP.x - sts.x * 0.5f, mapPos.x + 8.f, mapEnd.x - sts.x - 12.f);
+    float sly = blueP.y - bh - sts.y - 7.f;
+    dl->AddRectFilled({slx - 4, sly - 2}, {slx + sts.x + 4, sly + sts.y + 2}, rgb(0x141814, 210), 2.f);
+    dl->AddText(ImGui::GetFont(), lblSz, {slx, sly}, blue, startLbl);
+
+    // North arrow (top-right, clean clearance) & 2 km scale bar (bottom-left).
+    ImVec2 nPos{mapEnd.x - 24, mapPos.y + 38};
+    dl->AddCircleFilled(nPos, 15, rgb(0x141814, 195));
+    dl->AddCircle(nPos, 15, alpha(ink, 210), 20, 1.2f);
+    dl->AddTriangleFilled({nPos.x, nPos.y - 9}, {nPos.x - 5, nPos.y + 6}, {nPos.x + 5, nPos.y + 6}, ink);
+    ImVec2 nts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, "N");
+    dl->AddText(ImGui::GetFont(), lblSz, {nPos.x - nts.x * 0.5f, nPos.y - 15 - nts.y - 2}, ink, "N");
+
+    ImVec2 sb{mapPos.x + 14, mapEnd.y - 20};
+    float bar2 = pxPerKm * 2.0f;
+    dl->AddRectFilled({sb.x - 6, sb.y - 10}, {sb.x + bar2 + 44, sb.y + 10}, rgb(0x141814, 195), 2.f);
+    dl->AddRectFilled(sb, {sb.x + bar2 * 0.5f, sb.y + 5}, ink);
+    dl->AddRectFilled({sb.x + bar2 * 0.5f, sb.y}, {sb.x + bar2, sb.y + 5}, alpha(ink, 80));
+    dl->AddRect(sb, {sb.x + bar2, sb.y + 5}, ink);
+    dl->AddText(ImGui::GetFont(), lblSz, {sb.x + bar2 + 6, sb.y - 5}, ink, "2 km");
+
+    // Live cursor 4-digit grid + elevation readout.
+    ImVec2 mp = ImGui::GetMousePos();
+    if (mp.x >= mapPos.x && mp.x <= mapEnd.x && mp.y >= mapPos.y && mp.y <= mapEnd.y) {
+        float hKmX = km0X + (mp.x - mapPos.x) / size.x * spanXKm;
+        float hKmZ = km0Z + (mp.y - mapPos.y) / size.y * kSpanZKm;
+        int gx = std::clamp(int(std::lround(hKmX * 10.f)), 0, 1920);
+        int gz = std::clamp(int(std::lround(hKmZ * 10.f)), 0, 1920);
+        float elevM = tacSheet.sampleHeightKm(hKmX, hKmZ) * 0.25f;
+        char cbuf[48];
+        std::snprintf(cbuf, sizeof cbuf, "Grid %04d %04d  ~%.0fm", gx, gz, elevM);
+        ImVec2 cts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, cbuf);
+        dl->AddRectFilled({mapEnd.x - cts.x - 16, mapEnd.y - cts.y - 10},
+                          {mapEnd.x - 6, mapEnd.y - 4}, rgb(0x141814, 210), 2.f);
+        dl->AddText(ImGui::GetFont(), lblSz, {mapEnd.x - cts.x - 11, mapEnd.y - cts.y - 7}, ink, cbuf);
+    }
+
+    dl->PopClipRect();
+    dl->AddRect(mapPos, mapEnd, alpha(ink, 165), 0.f, 0, 1.5f);
 }
 
 int draw(const Input& in, int theme, View& view, ImVec2 pos, ImVec2 size, float em) {

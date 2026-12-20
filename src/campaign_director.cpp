@@ -1498,6 +1498,92 @@ static uint64_t HvtMaskForOp(int opKind, char* labelOut, size_t labelCap) {
     return 0ULL;
 }
 
+static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& sel,
+                                bool isDefenseBoard, const dynamic::ActiveMission* dynM,
+                                const std::string& gameRoot, BattleLayoutPreview& out) {
+    out = BattleLayoutPreview{};
+    if (!pb.valid) return false;
+    int shiftX = sel.shiftX;
+    int shiftZ = sel.shiftZ;
+    int finalObjX = sel.objGridX;
+    int finalObjZ = sel.objGridZ;
+    const bool hasDyn = (dynM != nullptr && dynM->gx > 0 && dynM->gz > 0);
+    if (hasDyn) {
+        int relShiftX = dynM->gx - pb.bx;
+        int relShiftZ = dynM->gz - pb.bz;
+        ClampShiftForBattle(pb, pb.bx, pb.bz, relShiftX, relShiftZ);
+        auto relTerr = LoadWorldTerrain(gameRoot, pb.world);
+        int candObjX = ClampGrid(pb.bx + relShiftX);
+        int candObjZ = ClampGrid(pb.bz + relShiftZ);
+        if (relTerr.valid() && !relTerr.isOpenSite(candObjX, candObjZ, 220.f)) {
+            bool moved = false;
+            for (int r = 1; r <= 24 && !moved; ++r) {
+                for (int dz = -r; dz <= r && !moved; ++dz) {
+                    for (int dx = -r; dx <= r && !moved; ++dx) {
+                        if (std::abs(dx) != r && std::abs(dz) != r) continue;
+                        int nx = ClampGrid(candObjX + dx), nz = ClampGrid(candObjZ + dz);
+                        if (relTerr.isOpenSite(nx, nz, 180.f)) {
+                            relShiftX = nx - pb.bx;
+                            relShiftZ = nz - pb.bz;
+                            ClampShiftForBattle(pb, pb.bx, pb.bz, relShiftX, relShiftZ);
+                            candObjX = ClampGrid(pb.bx + relShiftX);
+                            candObjZ = ClampGrid(pb.bz + relShiftZ);
+                            moved = true;
+                        }
+                    }
+                }
+            }
+        }
+        shiftX = relShiftX;
+        shiftZ = relShiftZ;
+        finalObjX = candObjX;
+        finalObjZ = candObjZ;
+    }
+
+    const int finalBlueX = ClampGrid(pb.blueX + shiftX);
+    const int finalBlueZ = ClampGrid(pb.blueZ + shiftZ);
+    const int finalRedX  = ClampGrid(pb.redX + shiftX);
+    const int finalRedZ  = ClampGrid(pb.redZ + shiftZ);
+    const bool defending = (sel.opKind == 6 || sel.opKind == 9 || (hasDyn && dynM->opKind == 2));
+    const int effectiveOpKind = (defending && sel.opKind != 6 && sel.opKind != 9) ? 6 : sel.opKind;
+    const bool spoiling = isDefenseBoard && !defending;
+
+    float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
+    float dirZ = float((defending ? finalRedZ : finalObjZ) - finalBlueZ);
+    float dirL = std::sqrt(dirX * dirX + dirZ * dirZ);
+    if (dirL < 1.0f) { dirX = 0.0f; dirZ = -1.0f; dirL = 1.0f; }
+    dirX /= dirL; dirZ /= dirL;
+
+    const int finalBfX = ClampGrid(defending ? finalBlueX + int(std::lround(dirX * 14)) : (finalBlueX + finalObjX) / 2);
+    const int finalBfZ = ClampGrid(defending ? finalBlueZ + int(std::lround(dirZ * 14)) : (finalBlueZ + finalObjZ) / 2);
+    const int attackHeading = (360 + int(std::lround(std::atan2(dirX, dirZ) * 57.29577951))) % 360;
+    const int blueHeading   = defending ? (attackHeading + 180) % 360 : pb.blueHdg;
+
+    out.valid = true;
+    out.defending = defending;
+    out.spoiling = spoiling;
+    out.effectiveOpKind = effectiveOpKind;
+    out.shiftX = shiftX;
+    out.shiftZ = shiftZ;
+    out.bfGridX = finalBfX;
+    out.bfGridZ = finalBfZ;
+    out.objGridX = finalObjX;
+    out.objGridZ = finalObjZ;
+    out.blueGridX = finalBlueX;
+    out.blueGridZ = finalBlueZ;
+    out.blueHdgDeg = blueHeading;
+    out.redGridX = finalRedX;
+    out.redGridZ = finalRedZ;
+    out.attackHdgDeg = attackHeading;
+    out.siteType = defending ? 10 : (sel.needsLiveSite ? sel.liveSiteType : 0);
+    std::snprintf(out.world, sizeof out.world, "%s", pb.world.c_str());
+    if (dynM) {
+        std::snprintf(out.sectorName, sizeof out.sectorName, "%s", dynM->sectorName);
+        std::snprintf(out.enemyFormation, sizeof out.enemyFormation, "%s", dynM->redName);
+    }
+    return true;
+}
+
 static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std::string& gameRoot) {
     g_pendingSite = DynamicSiteReq{};
     g_hvtUnitMask = 0;
@@ -1527,40 +1613,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
     dynamic::ActiveMission dynMission{};
     const bool hasDynMission = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) && dynamic::activeMission(dynMission);
-    int shiftX = sel.shiftX;
-    int shiftZ = sel.shiftZ;
-    int finalObjX  = sel.objGridX;
-    int finalObjZ  = sel.objGridZ;
+    BattleLayoutPreview layout{};
+    ComputeBattleLayout(g_parsed, sel, g_board.isDefense, hasDynMission ? &dynMission : nullptr, gameRoot, layout);
+    const int shiftX     = layout.shiftX;
+    const int shiftZ     = layout.shiftZ;
+    const int finalObjX  = layout.objGridX;
+    const int finalObjZ  = layout.objGridZ;
     if (hasDynMission && dynMission.gx > 0 && dynMission.gz > 0) {
-        int relShiftX = dynMission.gx - g_parsed.bx;
-        int relShiftZ = dynMission.gz - g_parsed.bz;
-        ClampShiftForBattle(g_parsed, g_parsed.bx, g_parsed.bz, relShiftX, relShiftZ);
-        auto relTerr = LoadWorldTerrain(gameRoot, g_parsed.world);
-        int candObjX = ClampGrid(g_parsed.bx + relShiftX);
-        int candObjZ = ClampGrid(g_parsed.bz + relShiftZ);
-        if (relTerr.valid() && !relTerr.isOpenSite(candObjX, candObjZ, 220.f)) {
-            bool moved = false;
-            for (int r = 1; r <= 24 && !moved; ++r) {
-                for (int dz = -r; dz <= r && !moved; ++dz) {
-                    for (int dx = -r; dx <= r && !moved; ++dx) {
-                        if (std::abs(dx) != r && std::abs(dz) != r) continue;
-                        int nx = ClampGrid(candObjX + dx), nz = ClampGrid(candObjZ + dz);
-                        if (relTerr.isOpenSite(nx, nz, 180.f)) {
-                            relShiftX = nx - g_parsed.bx;
-                            relShiftZ = nz - g_parsed.bz;
-                            ClampShiftForBattle(g_parsed, g_parsed.bx, g_parsed.bz, relShiftX, relShiftZ);
-                            candObjX = ClampGrid(g_parsed.bx + relShiftX);
-                            candObjZ = ClampGrid(g_parsed.bz + relShiftZ);
-                            moved = true;
-                        }
-                    }
-                }
-            }
-        }
-        shiftX = relShiftX;
-        shiftZ = relShiftZ;
-        finalObjX = candObjX;
-        finalObjZ = candObjZ;
         g_activeOffer.shiftX = shiftX;
         g_activeOffer.shiftZ = shiftZ;
         g_activeOffer.objGridX = finalObjX;
@@ -1571,21 +1630,21 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                   dynMission.sectorName, dynMission.front, dynMission.gx, dynMission.gz,
                   shiftX, shiftZ, finalObjX, finalObjZ);
     }
-    const int finalBlueX = ClampGrid(g_parsed.blueX + shiftX);
-    const int finalBlueZ = ClampGrid(g_parsed.blueZ + shiftZ);
-    const int finalRedX  = ClampGrid(g_parsed.redX + shiftX);
-    const int finalRedZ  = ClampGrid(g_parsed.redZ + shiftZ);
-    const bool defending = (sel.opKind==6 || sel.opKind==9 || (hasDynMission && dynMission.opKind==2));
-    const int effectiveOpKind = (defending && sel.opKind != 6 && sel.opKind != 9) ? 6 : sel.opKind;
-    const bool spoiling = g_board.isDefense && !defending;
+    const int finalBlueX = layout.blueGridX;
+    const int finalBlueZ = layout.blueGridZ;
+    const int finalRedX  = layout.redGridX;
+    const int finalRedZ  = layout.redGridZ;
+    const bool defending = layout.defending;
+    const int effectiveOpKind = layout.effectiveOpKind;
+    const bool spoiling = layout.spoiling;
     float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
     float dirZ = float((defending ? finalRedZ : finalObjZ) - finalBlueZ);
     float dirL = std::sqrt(dirX * dirX + dirZ * dirZ);
     if (dirL < 1.0f) { dirX = 0.0f; dirZ = -1.0f; dirL = 1.0f; }
     dirX /= dirL; dirZ /= dirL;
     // Keep the line and the incoming echelons inside the same 10 km battle box.
-    const int finalBfX = ClampGrid(defending ? finalBlueX + int(std::lround(dirX*14)) : (finalBlueX+finalObjX)/2);
-    const int finalBfZ = ClampGrid(defending ? finalBlueZ + int(std::lround(dirZ*14)) : (finalBlueZ+finalObjZ)/2);
+    const int finalBfX = layout.bfGridX;
+    const int finalBfZ = layout.bfGridZ;
     const auto terrain = defending ? LoadWorldTerrain(gameRoot,g_parsed.world) : WorldTerrainMap{};
     std::vector<std::pair<int,int>> starts;
     auto approach = [&](int depth,int lateral,int& x,int& z) {
@@ -1608,8 +1667,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         }
         return false;
     };
-    const int attackHeading = (360+int(std::lround(std::atan2(dirX,dirZ)*57.29577951)))%360;
-    const int blueHeading = defending ? (attackHeading+180)%360 : g_parsed.blueHdg;
+    const int attackHeading = layout.attackHdgDeg;
+    const int blueHeading = layout.blueHdgDeg;
 
     int reserveTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 37 : 35) : 41;
     int garrisonTankPid = lateCampaign ? (IsDesertWorld(g_parsed.world) ? 39 : 37) : 41;
@@ -2410,6 +2469,48 @@ void CampaignDirectorGetBoard(DirectorBoardState& out) {
     EnterCriticalSection(&g_dirLock);
     out = g_board;
     LeaveCriticalSection(&g_dirLock);
+}
+
+bool CampaignDirectorGetBattlePreview(BattleLayoutPreview& out) {
+    out = BattleLayoutPreview{};
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    if (!g_board.ready || !g_parsed.valid || g_board.offerCount <= 0) {
+        LeaveCriticalSection(&g_dirLock);
+        return false;
+    }
+    int selIdx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
+    const DirectorOpOffer& sel = g_board.offers[selIdx];
+    dynamic::ActiveMission dynMission{};
+    const bool hasDyn = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) && dynamic::activeMission(dynMission);
+    static struct PreviewCache {
+        int selIdx = -1, offerGx = -1, offerGz = -1, opKind = -1;
+        int dynGx = -1, dynGz = -1, dynOp = -1, dynSec = -1;
+        int pbBx = -1, pbBz = -1;
+        std::string world;
+        BattleLayoutPreview data{};
+    } s_cache;
+    int dGx = hasDyn ? dynMission.gx : -1;
+    int dGz = hasDyn ? dynMission.gz : -1;
+    int dOp = hasDyn ? int(dynMission.opKind) : -1;
+    int dSec = hasDyn ? int(dynMission.sectorIdx) : -1;
+    if (s_cache.data.valid &&
+        s_cache.selIdx == selIdx && s_cache.offerGx == sel.objGridX && s_cache.offerGz == sel.objGridZ &&
+        s_cache.opKind == sel.opKind && s_cache.dynGx == dGx && s_cache.dynGz == dGz &&
+        s_cache.dynOp == dOp && s_cache.dynSec == dSec &&
+        s_cache.pbBx == g_parsed.bx && s_cache.pbBz == g_parsed.bz && s_cache.world == g_parsed.world) {
+        out = s_cache.data;
+        LeaveCriticalSection(&g_dirLock);
+        return true;
+    }
+    const std::string& root = GetGameRoot();
+    bool ok = ComputeBattleLayout(g_parsed, sel, g_board.isDefense, hasDyn ? &dynMission : nullptr, root, out);
+    if (ok) {
+        s_cache = {selIdx, sel.objGridX, sel.objGridZ, sel.opKind, dGx, dGz, dOp, dSec,
+                   g_parsed.bx, g_parsed.bz, g_parsed.world, out};
+    }
+    LeaveCriticalSection(&g_dirLock);
+    return ok;
 }
 
 static const char* RequisitionUnitLabel(int pid) {

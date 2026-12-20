@@ -448,7 +448,10 @@ void Screen::missions(Box b) {
         bool hover = ImGui::IsItemHovered();
         bool twice = hover && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
         if (clicked || twice || ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false)) act.mission = i;
-        if (twice) act.accept = true;
+        if (twice) {
+            if (s != nullptr && theme >= FieldMap && page == Operations) page = Briefing;
+            else act.accept = true;
+        }
         fill(card, p.panel, .16f);
         if (on || hover) fill(card, fade(p.accent, on ? 24 : 12), .16f);
         outline(card, on ? p.accent : hover ? p.muted : p.line, on ? .09f * e : 1);
@@ -685,8 +688,8 @@ void Screen::planning(Box b) {
     float tab = std::min(5.6f * e, left * .158f);
     float x = b.x, y = b.y;
     for (int i = 0; i < 3; ++i) {
-        const char* titles[] = {"Map", "Briefing", "Task force"};
-        float tw = tab * (i == 0 ? .76f : i == 1 ? 1.f : 1.24f);
+        const char* titles[] = {"1. Map", "2. Tactical", "3. Task force"};
+        float tw = tab * (i == 0 ? .88f : i == 1 ? 1.12f : 1.30f);
         if (button({x, y, tw - .21f * e, 2.15f * e}, titles[i], titles[i], page == i)) page = Page(i);
         x += tw;
     }
@@ -721,12 +724,20 @@ void Screen::planning(Box b) {
         label({b.x, y, left * .24f, 2.02f * e}, fmt("NATO  %02d", blue), p.blue, 1, true);
         label({b.x + left * .24f, y, left * .52f, 2.02f * e}, fmt("Contested  %02d", cont), p.gold, 1, true, .5f);
         label({b.x + left * .76f, y, left * .24f, 2.02f * e}, fmt("OPFOR  %02d", red), p.red, 1, true, 1);
+    } else if (page == Briefing && in.preview && in.preview->valid) {
+        // Window 2: 1:1 locked 1:50,000 NATO tactical battle-box preview (matches exact F3 map box!).
+        map::drawTactical(in, *in.preview, theme, {b.x, b.y + 2.58f * e}, {left, mapHeight}, e);
+        y = b.y + mapHeight + 2.7f * e;
+        const auto& L = *in.preview;
+        label({b.x, y, left * .34f, 2.02f * e}, fmt("START  %04d %04d", L.blueGridX, L.blueGridZ), p.blue, .96f, true);
+        label({b.x + left * .34f, y, left * .32f, 2.02f * e}, L.defending ? "DEFEND / EA" : "ASSAULT / 1 KM OBJ", p.gold, .96f, true, .5f);
+        label({b.x + left * .66f, y, left * .34f, 2.02f * e}, fmt("OBJ  %04d %04d", L.objGridX, L.objGridZ), p.gold, .96f, true, 1);
     } else
         details({b.x, b.y + 2.58f * e, left, mapHeight + 2.04f * e});
     float right = narrow ? b.w : b.w - left - gap;
     x = narrow ? b.x : b.x + left + gap;
     y = narrow ? b.y + mapHeight + 5.1f * e : b.y;
-    if (!narrow && page == Operations && right >= 53 * e) {
+    if (!narrow && (page == Operations || page == Briefing) && right >= 53 * e) {
         float listWidth = std::max(29 * e, right * .51f);
         float briefingX = x + listWidth + gap, briefingW = right - listWidth - gap;
         label({briefingX, y, briefingW, 2.35f * e}, "Briefing", p.ink, 1.35f, true);
@@ -830,12 +841,27 @@ void Screen::footer(Box b) {
     fill(b, p.panel);
     fill({b.x, b.y, b.w, 1}, p.line);
     float pad = std::min(b.w * .03f, 1.1f * e);
-    float w = std::min(b.w * .31f, 7.7f * e), h = 2.36f * e, y = b.mid().y - h * .5f;
+    float w = std::min(b.w * .31f, 8.8f * e), h = 2.36f * e, y = b.mid().y - h * .5f;
     float primary = std::min(b.w * .56f, 14.4f * e);
-    if (button({b.x + pad, y, w, h}, "back", w < 6 * e ? "Back" : "Back   Esc")) act.cancel = true;
-    if (button({b.x + b.w - pad - primary, y, primary, h}, "accept",
-               primary < 11 * e ? "View orders" : "View orders    Enter", false, true))
-        act.accept = true;
+    bool stepFlow = (s != nullptr && theme >= FieldMap);
+    const char* backText = !stepFlow ? (w < 6 * e ? "Back" : "Back   Esc")
+                         : (page == Operations) ? "Back   Esc"
+                         : (page == Briefing)   ? "<-  Map"
+                         :                        "<-  Tactical";
+    const char* nextText = !stepFlow ? (primary < 11 * e ? "View orders" : "View orders    Enter")
+                         : (page == Operations) ? "Tactical map  ->"
+                         : (page == Briefing)   ? "Task force  ->"
+                         :                        "Launch op    Enter";
+    if (button({b.x + pad, y, w, h}, "back", backText)) {
+        if (!stepFlow || page == Operations) act.cancel = true;
+        else if (page == Briefing) page = Operations;
+        else page = Briefing;
+    }
+    if (button({b.x + b.w - pad - primary, y, primary, h}, "accept", nextText, false, true)) {
+        if (!stepFlow || page == TaskForce) act.accept = true;
+        else if (page == Operations) page = Briefing;
+        else page = TaskForce;
+    }
     float room = b.w - 2 * pad - w - primary - 2 * e, x = b.x + pad + w + e;
     const auto& o = board.offers[board.selectedIdx];
     int footGx = o.objGridX, footGz = o.objGridZ;

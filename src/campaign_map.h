@@ -25,4 +25,8 @@ struct View {
 void shutdown();
 // The world is a square. Distance, scale and symbols share the same transform.
 int draw(const Input& in, int theme, View& view, ImVec2 pos, ImVec2 size, float em);
+// Exact 1:50,000-style NATO tactical battle-box preview (10 km x 10 km + 1 km margin),
+// locked 1:1 to the coordinates GenerateEnhancedBattleLocked() writes for the F3 map.
+void drawTactical(const Input& in, const BattleLayoutPreview& layout, int theme,
+                  ImVec2 pos, ImVec2 size, float em);
 } // namespace m1::campaign_ui::map

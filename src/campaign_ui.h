@@ -48,6 +48,7 @@ struct Input {
     unsigned crews;
     int hull[4]{0, 1, 2, 3};
     int repairHours[4]{};
+    const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for Tactical Map window
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
 
