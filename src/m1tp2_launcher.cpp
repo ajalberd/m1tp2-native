@@ -41,7 +41,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.0-rc.2-dev";
+constexpr const char* kLauncherVersion = "2.0.0-rc.2";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
