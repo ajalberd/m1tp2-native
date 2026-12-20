@@ -8,6 +8,20 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
 
 ---
 
+## Screenshots & Gameplay Demo
+
+| 3D Woodland, Powerlines & CAS (21:9 Ultrawide) | Realistic Gunner's Sight (F4 GPS) |
+| :---: | :---: |
+| ![A-10 Warthog flying low over dense 3D woodland and high-voltage powerline corridor](docs/previews/example_a10_woodland.jpg) | ![Realistic F4 GPS gunner sight looking across a village with utility poles, burning silos, and enemy armor](docs/previews/example_realistic_gps.jpg) |
+
+**Gameplay Demo (41 s, 720p H.264, 3.5 MB)** — M1A2 TIS thermal engagement, gunnery, and battlefield audio:
+
+[![M1TP2 Native gameplay demo — click to watch (MP4, 41s, 720p)](docs/previews/example_gameplay_poster.jpg)](docs/previews/m1tp2_native_demo.mp4)
+
+> Click the thumbnail above to watch or download [`docs/previews/m1tp2_native_demo.mp4`](docs/previews/m1tp2_native_demo.mp4) (transcoded from 1440p60 AV1 to 720p30 H.264 for broad browser/player compatibility).
+
+---
+
 ## Features
 
 - **Native GUI Launcher (`m1tp2_native.exe`)**:
