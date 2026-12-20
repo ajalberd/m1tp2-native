@@ -1,0 +1,36 @@
+# M1TP2 Dynamic Campaign Landmarks & Major Cities — Poland
+# Format: tier|kind|gx|gz|name|bonus
+# tier: 1 = Notable Landmark, 2 = Key City / Hub, 3 = Major City
+# kind: city, crossing, airbase, sam, depot, industrial, ridge, monument
+# Anchored 100% to real World\Poland objects.txt cities, airfields, rivers, ridges, and highway hubs!
+# Edit visually anytime with:  python tools/map_studio.py
+3|city|746|393|Bydgoszcz Hub|Major northern city & 7-road nexus — +1 CP/day & req pts when held
+3|city|1627|844|Bialystok HQ|Eastern twin-city command center — decisive theater victory target
+3|city|907|1248|Radom City|Twin-city 10-highway crossroads & industrial hub — +1 CP/day & req pts
+3|city|1590|1353|Brest Citadel|4-district eastern mega-city & SAM bastion — decisive OPFOR stronghold
+3|city|1151|753|Ostroleka|Major central highway city (5 routes) — anchors eastern advance
+3|city|600|1601|Opole City|Highland southern staging city (773m) — +1 CP/day & southern anchor
+3|city|1413|1689|Chelm Sector|Southern 4-district city & FOB depot — OPFOR southern logistics anchor
+2|airbase|359|855|West Airbase|NATO river airbase & urban complex — +10% theater intel & CAS ops
+2|airbase|1315|287|East Airbase|Twin-runway OPFOR northern airbase — capture boosts NATO air ops
+2|airbase|761|424|Northern Strip|Forward fighter strip 3.5 km from Bydgoszcz Hub
+2|airbase|1245|980|Siedlce Airfield|Central theater forward strip controlling mid-corridor skies
+2|airbase|1716|1241|Border Airbase|Deep eastern strategic airfield behind OPFOR lines
+2|airbase|269|296|NW Reserve Strip|Northwestern NATO reserve airfield
+2|depot|431|1038|Poznan Staging|Major riverfront staging city (6 highways) — +4 corridor supply
+2|crossing|423|375|Torun Junction|Northern 5-highway town crossroads — +18% defensive choke bonus
+2|crossing|918|978|Plock Junction|Central 6-highway town crossroads — +18% defensive choke bonus
+2|depot|1046|329|Olsztyn Depot|11-highway northern rail & city hub — +4 corridor supply per tick
+2|depot|435|1369|Wroclaw Depot|Western staging city & river logistics yard — +4 corridor supply
+2|depot|1140|1162|Siedlce Yard|Twin-city central supply yard — +4 corridor supply per tick
+2|depot|1338|1548|Lublin Depot|Twin-city 6-road southern rail hub — +4 corridor supply per tick
+2|industrial|956|1210|Radom Works|Heavy industrial complex 5 km NE of Radom City (9 highways)
+2|industrial|574|410|Northern Refinery|Petrochemical plant feeding northern armored columns
+2|industrial|1154|1066|Central Refinery|Lake-side fuel plant feeding central OPFOR reserves
+2|sam|702|398|Bydgoszcz SA-3 Ring|SAM battery guarding Bydgoszcz Hub & Northern Strip
+2|sam|591|602|Central SA-3 Ring|Mid-corridor integrated SAM battery
+2|sam|1678|1361|Brest SAM Battery|Heavy air-defense ring shielding Brest Citadel
+1|ridge|760|1280|Lodz Ridge|Commanding 870m ridge & forward supply FOB
+1|ridge|870|1608|Kielce Heights|769m open highland highway ridge guarding southern approaches
+1|ridge|1106|1650|Tarnow Pass|Dominant 859m highland pass overlooking the southern front (+18% def)
+1|city|790|751|Konin Town|5-road central market town anchoring NATO center
