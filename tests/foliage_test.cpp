@@ -878,6 +878,36 @@ static void checkDamage() {
         assert(tr.onRoundFired(1400) == tc_spotter::Cue::Over);
         assert(tr.update(1500, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
         assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady);
+
+        // GHPC-style threat prioritization checks (verified M1TP2 unit IDs).
+        assert(tc_spotter::classifyUnit(27, 1) == tc_spotter::TargetClass::Mbt);        // T-90E
+        assert(tc_spotter::classifyUnit(38, 1) == tc_spotter::TargetClass::Atgm);       // BRDM-3 TD
+        assert(tc_spotter::classifyUnit(31, 1) == tc_spotter::TargetClass::Ifv);        // BMP-3
+        assert(tc_spotter::classifyUnit(40, 1) == tc_spotter::TargetClass::AirDefense); // 2S6
+        assert(tc_spotter::classifyUnit(42, 1) == tc_spotter::TargetClass::Soft);       // ZIL truck
+        assert(tc_spotter::classifyUnit(88, 1) == tc_spotter::TargetClass::Soft);       // T-72 TARGET hull
+        assert(tc_spotter::classifyUnit(66, 9) == tc_spotter::TargetClass::AirThreat);  // Mi-24F
+        assert(tc_spotter::classifyUnit(69, 9) == tc_spotter::TargetClass::Soft);       // Mi-8 transport
+
+        tc_spotter::Candidate truck{1, 42, 1, 400.f, 0.f, 0.f, 0, false, false};
+        tc_spotter::Candidate t80Far{2, 28, 1, 1800.f, 10.f, 0.f, 0, false, false};
+        tc_spotter::Candidate t80Aiming{3, 28, 1, 1900.f, 20.f, 0.f, 0, true, false};
+        tc_spotter::Candidate t90Crippled{4, 27, 1, 1800.f, 10.f, 0.f, 0x20u, false, false};
+        tc_spotter::Candidate atgm{5, 38, 1, 1200.f, 5.f, 0.f, 0, false, false};
+        tc_spotter::Candidate bmp2{6, 32, 1, 1200.f, 5.f, 0.f, 0, false, false};
+        tc_spotter::Candidate mi24{7, 66, 9, 1500.f, 5.f, 0.f, 0, false, false};
+        tc_spotter::Candidate mi8{8, 69, 9, 1500.f, 5.f, 0.f, 0, false, false};
+
+        assert(tc_spotter::threatScore(t80Far, 0) > tc_spotter::threatScore(truck, 0));
+        assert(tc_spotter::threatScore(t80Aiming, 0) > tc_spotter::threatScore(t80Far, 0));
+        assert(tc_spotter::threatScore(t80Far, 0) > tc_spotter::threatScore(t90Crippled, 0));
+        assert(tc_spotter::threatScore(atgm, 0) > tc_spotter::threatScore(bmp2, 0));
+        assert(tc_spotter::threatScore(mi24, 0) > tc_spotter::threatScore(mi8, 0));
+        // Sticky hysteresis keeps current T-80U ahead of a slightly closer unalerted peer,
+        // while an enemy actively targeting the player breaks lock.
+        tc_spotter::Candidate t80Peer{9, 28, 1, 1600.f, 5.f, 0.f, 0, false, false};
+        assert(tc_spotter::threatScore(t80Far, t80Far.id) > tc_spotter::threatScore(t80Peer, t80Far.id));
+        assert(tc_spotter::threatScore(t80Aiming, t80Far.id) > tc_spotter::threatScore(t80Far, t80Far.id));
     }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));

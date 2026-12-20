@@ -184,14 +184,16 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImFont* font = ImGui::GetFont();
 
-    // GHPC-style TC spotter cue (GPS & GAS): guides the gunner onto the priority ALREADY-SPOTTED enemy
-    // (obj+0x148 within M1TP2's 20 s sighting window). Placeholder voice hooks load Sound\tc_spotter\*.wav.
+    // GHPC-style TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
+    // Prioritizes already-spotted enemies (obj+0x148 within M1TP2's 20 s sighting window) by threat class,
+    // whether they are targeting you/platoon, range, damage state, and stickiness.
     static tc_spotter::Tracker s_spotter{};
     static uint32_t s_lastMissionTick = 0;
     uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
     if (nowTick < s_lastMissionTick) s_spotter.reset();
     s_lastMissionTick = nowTick;
     if (!mem<int32_t>(addr::g_GamePaused)) {
+        uint32_t myId   = *reinterpret_cast<const uint32_t*>(player + 0x00);
         uint32_t mySide = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
         float px = *reinterpret_cast<const int32_t*>(player + 0x40) / 256.f;
         float py = *reinterpret_cast<const int32_t*>(player + 0x44) / 256.f;
@@ -200,8 +202,23 @@ void RealisticSightDrawOverlay(int winW, int winH) {
         float gunPitchDeg = *reinterpret_cast<const int32_t*>(player + 0x7C) * (360.f / 4294967296.f);
 
         int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
-        uint32_t bestId = 0;
-        float bestScore = 1e9f, bestYawErr = 0.f, bestPitchErr = 0.f, bestDist = 0.f;
+        // Gather live friendly IDs so we can boost enemies actively targeting platoon/allies.
+        uint32_t friendlyIds[64]{};
+        int friendlyCount = 0;
+        for (int i = 0; i < objCount && friendlyCount < 64; ++i) {
+            uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
+            const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
+            if (!ValidPtr(obj)) continue;
+            int32_t otype = *reinterpret_cast<const int32_t*>(obj + 0x38);
+            if (otype != 1 && otype != 9 && otype != 14) continue;
+            const uint8_t* otd = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
+            if (!ValidPtr(otd) || !otd[0x30]) continue;
+            if ((*reinterpret_cast<const uint32_t*>(otd + 0x30) & 0xC000u) == mySide)
+                friendlyIds[friendlyCount++] = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+        }
+
+        tc_spotter::Candidate best{};
+        float bestScore = -1e9f;
         for (int i = 0; i < objCount; ++i) {
             uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
             const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
@@ -221,47 +238,44 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             float horiz = std::sqrt(dx * dx + dz * dz);
             float dist = std::sqrt(horiz * horiz + dy * dy);
             if (dist < 25.f || dist > 4500.f) continue;
-            float score = (otype == 9 || otype == 14) ? dist * 0.85f : dist;
-            if (score < bestScore) {
+
+            tc_spotter::Candidate cand{};
+            cand.id        = *reinterpret_cast<const uint32_t*>(obj + 0x00);
+            cand.unitType  = *reinterpret_cast<const int32_t*>(obj + 0x74);
+            cand.objType   = otype;
+            cand.distM     = dist;
+            cand.dmgFlags  = *reinterpret_cast<const uint32_t*>(otd + 0xB4);
+            float tYawDeg  = std::atan2(dx, dz) * (180.f / 3.14159265f);
+            float tPitchDeg = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
+            cand.yawErrDeg   = tc_spotter::wrapDeg180(tYawDeg - gunYawDeg);
+            cand.pitchErrDeg = tc_spotter::wrapDeg180(tPitchDeg - gunPitchDeg);
+            uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
+            if (enemyTgt != 0 && enemyTgt != 0xFFFFFFFFu) {
+                if (myId != 0 && enemyTgt == myId) {
+                    cand.targetingPlayer = true;
+                } else {
+                    for (int f = 0; f < friendlyCount; ++f) {
+                        if (friendlyIds[f] == enemyTgt) { cand.targetingFriendly = true; break; }
+                    }
+                }
+            }
+
+            float score = tc_spotter::threatScore(cand, s_spotter.targetId);
+            if (score > bestScore) {
                 bestScore = score;
-                bestId = *reinterpret_cast<const uint32_t*>(obj + 0x00);
-                bestDist = dist;
-                float tYawDeg = std::atan2(dx, dz) * (180.f / 3.14159265f);
-                float tPitchDeg = std::atan2(dy, std::max(1.f, horiz)) * (180.f / 3.14159265f);
-                bestYawErr = tc_spotter::wrapDeg180(tYawDeg - gunYawDeg);
-                bestPitchErr = tc_spotter::wrapDeg180(tPitchDeg - gunPitchDeg);
+                best = cand;
             }
         }
         bool aligned = false;
-        auto cue = s_spotter.update(nowTick, bestId != 0, bestId, bestYawErr, bestPitchErr, aligned);
+        auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned);
         if (cue != tc_spotter::Cue::None) {
-            LogPrintf("[SPOTTER] %s id=%u dist=%dm yawErr=%.1f pitchErr=%.1f\n",
-                      tc_spotter::cueLabel(cue), bestId, int(std::lround(bestDist)), bestYawErr, bestPitchErr);
+            auto cls = tc_spotter::classifyUnit(best.unitType, best.objType);
+            LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f pitchErr=%.1f tgtP=%d tgtF=%d score=%.1f\n",
+                      tc_spotter::cueLabel(cue), tc_spotter::classLabel(cls),
+                      best.id, best.unitType, int(std::lround(best.distM)),
+                      best.yawErrDeg, best.pitchErrDeg,
+                      best.targetingPlayer ? 1 : 0, best.targetingFriendly ? 1 : 0, bestScore);
             if (const char* wav = tc_spotter::cueFile(cue)) SpatialAudioPlayVoiceFile(wav);
-        }
-        if (bestId != 0) {
-            char cueBuf[64];
-            ImU32 col;
-            if (aligned) {
-                std::snprintf(cueBuf, sizeof cueBuf, "TC: ON!   ~%dm", int(std::lround(bestDist)));
-                col = ImGui::GetColorU32(ImVec4(0.38f, 1.0f, 0.48f, 0.92f));
-            } else if (std::fabs(bestYawErr) <= tc_spotter::Tracker::kSteadyDeg) {
-                std::snprintf(cueBuf, sizeof cueBuf, "TC: STEADY   ~%dm", int(std::lround(bestDist)));
-                col = ImGui::GetColorU32(ImVec4(1.0f, 0.90f, 0.36f, 0.92f));
-            } else if (bestYawErr < 0.f) {
-                std::snprintf(cueBuf, sizeof cueBuf, "<  TC: TRAVERSE LEFT   ~%dm", int(std::lround(bestDist)));
-                col = ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.24f, 0.90f));
-            } else {
-                std::snprintf(cueBuf, sizeof cueBuf, "TC: TRAVERSE RIGHT   ~%dm  >", int(std::lround(bestDist)));
-                col = ImGui::GetColorU32(ImVec4(1.0f, 0.72f, 0.24f, 0.90f));
-            }
-            float cs = std::max(11.f, R * .058f);
-            ImVec2 ts = font->CalcTextSizeA(cs, FLT_MAX, 0.f, cueBuf);
-            float cyTop = cy - R * .76f;
-            dl->AddRectFilled(ImVec2(cx - ts.x * .5f - 7, cyTop - ts.y * .5f - 3),
-                              ImVec2(cx + ts.x * .5f + 7, cyTop + ts.y * .5f + 3),
-                              IM_COL32(8, 12, 8, 168), 3.f);
-            dl->AddText(font, cs, ImVec2(cx - ts.x * .5f, cyTop - ts.y * .5f), col, cueBuf);
         }
     }
 

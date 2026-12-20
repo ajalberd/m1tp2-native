@@ -53,6 +53,131 @@ inline float wrapDeg180(float deg) {
     return deg;
 }
 
+// GHPC-style target classification based on verified M1TP2 UnitTypeTable IDs (0x479A08).
+enum class TargetClass : uint8_t {
+    Soft = 0,
+    LightApc,
+    Artillery,
+    AirDefense,
+    Ifv,
+    AirThreat,
+    Atgm,
+    Mbt,
+};
+
+inline const char* classLabel(TargetClass c) {
+    switch (c) {
+        case TargetClass::Mbt:        return "TANK";
+        case TargetClass::Atgm:       return "ATGM";
+        case TargetClass::AirThreat:  return "AIR";
+        case TargetClass::Ifv:        return "IFV";
+        case TargetClass::AirDefense: return "AD";
+        case TargetClass::Artillery:  return "ARTY";
+        case TargetClass::LightApc:   return "APC";
+        default:                      return "VEHICLE";
+    }
+}
+
+inline TargetClass classifyUnit(int32_t unitType, int32_t objType) {
+    if (objType == 9) {
+        // Attack helos (AH-64A/D, RAH-66, AH-1W, Mi-24F, Mi-28, Ka-36) vs scouts/transports.
+        switch (unitType) {
+            case 55: case 56: case 57: case 58:
+            case 66: case 67: case 68:
+                return TargetClass::AirThreat;
+            default:
+                return TargetClass::Soft;
+        }
+    }
+    if (objType == 14) {
+        // Attack jets (A-10, AV-8B, SU-25) vs UAV (65).
+        return (unitType == 62 || unitType == 63 || unitType == 70)
+            ? TargetClass::AirThreat : TargetClass::Soft;
+    }
+    switch (unitType) {
+        // Main battle tanks (both sides)
+        case 0: case 27: case 28: case 29: case 30: case 51: case 53:
+            return TargetClass::Mbt;
+        // Dedicated ATGM carriers / tank destroyers
+        case 7: case 10: case 16: case 38:
+            return TargetClass::Atgm;
+        // IFVs (autocannon / ATGM-armed infantry fighting vehicles)
+        case 1: case 2: case 9: case 31: case 32: case 33: case 34:
+        case 52: case 54:
+        case 80: case 81: case 82: case 83: case 86: case 87: case 89: case 91:
+            return TargetClass::Ifv;
+        // Air defense (SPAAG / SAM launchers)
+        case 3: case 8: case 11: case 24: case 26: case 40: case 41: case 49: case 50:
+            return TargetClass::AirDefense;
+        // Artillery / MLRS / SRBM
+        case 12: case 18: case 19: case 20: case 44: case 45: case 46: case 47: case 48:
+            return TargetClass::Artillery;
+        // Light APCs & gun-armed recon
+        case 5: case 6: case 14: case 15: case 35: case 36: case 39:
+        case 84: case 85: case 90: case 92: case 93:
+            return TargetClass::LightApc;
+        // Unarmed trucks, fuelers, TOCs, radars, practice hull (88)
+        default:
+            return TargetClass::Soft;
+    }
+}
+
+inline float baseThreatScore(int32_t unitType, int32_t objType) {
+    TargetClass cls = classifyUnit(unitType, objType);
+    switch (cls) {
+        case TargetClass::Mbt:
+            // Modern/heavy MBTs slightly outrank older hulls.
+            if (unitType == 27 || unitType == 0 || unitType == 51 || unitType == 53) return 118.f; // T-90E / M1A2 / Ch.II / Leo 2A5
+            if (unitType == 28) return 112.f; // T-80U
+            if (unitType == 29) return 106.f; // T-72B1
+            return 100.f;                     // T-72M1
+        case TargetClass::Atgm:       return 96.f;
+        case TargetClass::AirThreat:  return (objType == 9) ? 94.f : 86.f;
+        case TargetClass::Ifv:
+            if (unitType == 31 || unitType == 80 || unitType == 1 || unitType == 2 ||
+                unitType == 52 || unitType == 54 || unitType == 89) return 82.f; // BMP-3 / Bradley / Warrior / Marder
+            if (unitType == 32 || unitType == 81 || unitType == 86 ||
+                unitType == 34 || unitType == 83 || unitType == 9 || unitType == 91) return 76.f; // BMP-2 / BTR-90 / LAV-25
+            return 68.f; // BMP-1
+        case TargetClass::AirDefense: return (unitType == 40 || unitType == 41) ? 54.f : 44.f;
+        case TargetClass::Artillery:  return 44.f;
+        case TargetClass::LightApc:   return (unitType == 39) ? 36.f : 32.f;
+        default:                      return 14.f;
+    }
+}
+
+struct Candidate {
+    uint32_t id                = 0;
+    int32_t  unitType          = -1;
+    int32_t  objType           = 0;
+    float    distM             = 0.f;
+    float    yawErrDeg         = 0.f;
+    float    pitchErrDeg       = 0.f;
+    uint32_t dmgFlags          = 0;     // TankData+0xB4
+    bool     targetingPlayer   = false;
+    bool     targetingFriendly = false;
+};
+
+// Higher score = higher priority target for the TC to call out.
+inline float threatScore(const Candidate& c, uint32_t currentTargetId) {
+    float s = baseThreatScore(c.unitType, c.objType);
+    // Most hostile first: actively targeting you > targeting a wingman.
+    if (c.targetingPlayer)        s += 45.f;
+    else if (c.targetingFriendly) s += 15.f;
+    // Closer targets are more urgent; very far targets gently taper down.
+    float rangeFactor = std::clamp((2600.f - c.distM) / 2600.f, -0.35f, 1.0f);
+    s += rangeFactor * 35.f;
+    // Slightly favor targets nearer the turret's current line of sight.
+    float absYaw = std::fabs(c.yawErrDeg);
+    if (absYaw < 90.f) s += (1.f - absYaw / 90.f) * 8.f;
+    // Crippled optics/FCS reduce immediate lethality more than mobility damage.
+    if (c.dmgFlags & 0x7Cu)      s -= 15.f;
+    else if (c.dmgFlags & 0x03u) s -= 6.f;
+    // Sticky hysteresis prevents rapid flip-flopping between similar threats.
+    if (currentTargetId != 0 && c.id == currentTargetId) s += 16.f;
+    return s;
+}
+
 // Pure GHPC-style commander/spotter state machine (ticks at 100 Hz).
 // Positive yawErrDeg = target is clockwise (RIGHT) of gun; negative = LEFT.
 // Positive pitchErrDeg = target is ABOVE gun elevation; negative = BELOW.
