@@ -66,11 +66,11 @@ inline void SpatialCategoryRange(SpatialCategory cat, float& refDistM, float& ma
     switch (cat) {
         case SpatialCategory::HeavyBlast: refDistM = 62.f; maxDistM = 5800.f; break;
         case SpatialCategory::Missile:    refDistM = 40.f; maxDistM = 3600.f; break;
-        case SpatialCategory::Autocannon: refDistM = 30.f; maxDistM = 2800.f; break;
-        case SpatialCategory::SmallArms:  refDistM = 18.f; maxDistM = 1400.f; break;
+        case SpatialCategory::Autocannon: refDistM = 70.f; maxDistM = 3800.f; break;
+        case SpatialCategory::SmallArms:  refDistM = 24.f; maxDistM = 1800.f; break;
         case SpatialCategory::HullImpact: refDistM = 22.f; maxDistM = 900.f;  break;
         case SpatialCategory::AirLoop:    refDistM = 55.f; maxDistM = 2600.f; break;
-        case SpatialCategory::EngineLoop: refDistM = 18.f; maxDistM = 650.f;  break;
+        case SpatialCategory::EngineLoop: refDistM = 28.f; maxDistM = 950.f;  break;
     }
 }
 
@@ -174,17 +174,18 @@ inline SpatialParams SpatialComputeParams(const SpatialListener& L,
         p.farIsLeft = false;
     }
 
-    // Far-ear head-shadow low-pass: drops from 18 kHz (center) down to ~2.3 kHz at 90 deg.
-    p.farEarCutoffHz = 18000.f * std::pow(2300.f / 18000.f, absR);
+    // Far-ear head-shadow low-pass: drops from 18 kHz (center) down to ~3.6 kHz at 90 deg
+    // so lateral autocannon/vehicle sounds stay crisp instead of muddy.
+    p.farEarCutoffHz = 18000.f * std::pow(3600.f / 18000.f, absR);
 
-    // Rear-hemisphere pinna cue: sounds behind the listener lose upper treble (>2.5 kHz) and ~1.6 dB presence.
+    // Rear-hemisphere pinna cue: sounds behind the listener lose upper treble (>4.2 kHz) and ~1.6 dB presence.
     float backAmt = std::clamp(-fDot, 0.f, 1.f) * spatialMix;
     float rearGain = 1.f - 0.16f * backAmt;
 
     // Distance air absorption: high frequencies attenuate exponentially with range.
-    float airHz = std::clamp(16000.f * std::exp(-dist / 1250.f), 650.f, 16000.f);
+    float airHz = std::clamp(16000.f * std::exp(-dist / 1800.f), 900.f, 16000.f);
     // Apply rear pinna darkening into air/tonal cutoff.
-    float pinnaHz = 16000.f * std::pow(2500.f / 16000.f, backAmt);
+    float pinnaHz = 16000.f * std::pow(4200.f / 16000.f, backAmt);
     float cutoffHz = std::min(airHz, pinnaHz);
 
     // Interior (buttoned-up armor, views 0..5) vs exterior (open hatch/chase/ext, views 6..8).
@@ -211,19 +212,24 @@ inline SpatialParams SpatialComputeParams(const SpatialListener& L,
             if (L.mapView) baseGain *= 0.55f;
             p.interiorSend = 0.04f;
         } else {
-            // Outside battlefield sounds heard through thick composite armor: muffled high-end + slight attenuation.
-            float hullCutoff = (cat == SpatialCategory::HeavyBlast) ? 2100.f : 2500.f;
+            // Outside battlefield sounds heard through armor: damped high-end without crushing 25mm autocannon snap.
+            float hullCutoff = (cat == SpatialCategory::HeavyBlast) ? 2400.f
+                             : (cat == SpatialCategory::Autocannon) ? 4200.f
+                             : (cat == SpatialCategory::SmallArms)  ? 3800.f
+                                                                    : 3000.f;
             cutoffHz = std::min(cutoffHz, hullCutoff);
-            baseGain *= (dist < 15.f) ? 0.90f : 0.78f;
+            baseGain *= (dist < 15.f) ? 0.94f : 0.85f;
             p.interiorSend = (cat == SpatialCategory::HeavyBlast && dist < 120.f) ? 0.16f : 0.06f;
         }
     } else {
         // Open hatch / Chase / External: full crisp air + terrain slap-back echo for loud shots/explosions!
         if (isOwnGunfire && (soundIdx == 27 || soundIdx == 5)) {
             baseGain *= 1.15f;
+        } else if (!isLoop && cat == SpatialCategory::Autocannon) {
+            baseGain *= 1.08f;
         }
         if (!isLoop && (cat == SpatialCategory::HeavyBlast || cat == SpatialCategory::Autocannon)) {
-            p.exteriorEchoSend = (cat == SpatialCategory::HeavyBlast) ? 0.24f : 0.12f;
+            p.exteriorEchoSend = (cat == SpatialCategory::HeavyBlast) ? 0.24f : 0.16f;
         }
     }
 

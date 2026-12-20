@@ -228,7 +228,8 @@ static bool EnsureClipLoadedLocked(int32_t soundIdx) {
         return false;
     }
     // Gently normalize under-mastered weapon/blast WAVs (e.g. Tankfire.wav has only 0.469 peak vs boom1's 1.00)
-    // so main-gun cannon fire has full authoritative punch without clipping.
+    // and quiet allied diesel/tread loops (dieselidle=0.336, Tredlop2=0.523, truckLoop=0.500 vs M1 turbine=0.867)
+    // so main guns and allied Bradleys have balanced presence without clipping.
     const SpatialCategory cat = SpatialClassifySound(soundIdx);
     if (cat == SpatialCategory::HeavyBlast || cat == SpatialCategory::Autocannon ||
         cat == SpatialCategory::SmallArms || cat == SpatialCategory::Missile) {
@@ -236,6 +237,13 @@ static bool EnsureClipLoadedLocked(int32_t soundIdx) {
         for (float s : clip.pcm) peak = std::max(peak, std::fabs(s));
         if (peak > 0.05f && peak < 0.78f) {
             float boost = std::min(0.88f / peak, 1.90f);
+            for (float& s : clip.pcm) s *= boost;
+        }
+    } else if (soundIdx == 19 || soundIdx == 20 || soundIdx == 26) {
+        float peak = 0.f;
+        for (float s : clip.pcm) peak = std::max(peak, std::fabs(s));
+        if (peak > 0.05f && peak < 0.72f) {
+            float boost = std::min(0.78f / peak, 2.20f);
             for (float& s : clip.pcm) s *= boost;
         }
     }

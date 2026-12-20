@@ -2508,7 +2508,7 @@ int main(int argc, char** argv) {
         SpatialParams spR = SpatialComputeParams(L, 100.f, 0.f, 0.f, 27, 1.f, false);
         assert(spR.gainR > spR.gainL * 1.5f);
         assert(spR.itdSamplesL > 25.f && spR.itdSamplesR == 0.f && spR.farIsLeft);
-        assert(spR.farEarCutoffHz < 3000.f);
+        assert(spR.farEarCutoffHz < 4000.f);
         assert(spR.exteriorEchoSend > 0.1f && spR.interiorSend == 0.f);
 
         // Source 100m directly to the LEFT (-X): exact mirror.
@@ -2525,7 +2525,7 @@ int main(int argc, char** argv) {
         // Distance air absorption & speed-of-sound propagation delay (1000m cannon vs 50m cannon vs hull hit).
         SpatialParams spFar = SpatialComputeParams(L, 0.f, 0.f, 1000.f, 27, 1.f, false);
         assert(spFar.gainL < spFront.gainL * 0.35f);
-        assert(spFar.airCutoffHz < spFront.airCutoffHz * 0.6f);
+        assert(spFar.airCutoffHz < spFront.airCutoffHz * 0.65f);
         float dFar  = SpatialPropagationDelaySec(27, 1000.f, false);
         float dHit  = SpatialPropagationDelaySec(13, 1000.f, false);
         float dInc  = SpatialPropagationDelaySec(28, 1000.f, false);
@@ -2545,10 +2545,13 @@ int main(int argc, char** argv) {
         SpatialParams spOwnGun = SpatialComputeParams(L, 0.f, 0.f, 4.f,   27, 1.f, false);
         SpatialParams spEng    = SpatialComputeParams(L, 0.f, 0.f, 1.f,   16, SpatialVolPctToGain(38), true);
         SpatialParams spHit    = SpatialComputeParams(L, 4.f, 0.f, 0.f,   13, 1.f, false);
-        assert(spIn.airCutoffHz <= 2150.f && spIn.gainL < spFront.gainL);
+        assert(spIn.airCutoffHz <= 2450.f && spIn.gainL < spFront.gainL);
         assert(spIn.exteriorEchoSend == 0.f && spIn.interiorSend > 0.f);
         assert(spOwnGun.airCutoffHz >= 6000.f && spOwnGun.gainL > spEng.gainL * 10.f && spOwnGun.interiorSend >= 0.2f);
         assert(spHit.gainR > spHit.gainL * 1.5f && spHit.interiorSend > 0.15f && spHit.airCutoffHz > spIn.airCutoffHz);
+        // Allied Bradley 25mm autocannon at 150m stays crisp instead of dull chain rattle.
+        SpatialParams spBrad = SpatialComputeParams(L, 0.f, 0.f, 150.f, 4, 1.f, false);
+        assert(spBrad.airCutoffHz >= 4000.f && spBrad.gainL > 0.20f);
 
         L.mapView = true;
         SpatialParams spEngMap = SpatialComputeParams(L, 0.f, 0.f, 1.f, 16, SpatialVolPctToGain(38), true);
