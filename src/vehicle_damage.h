@@ -20,6 +20,8 @@ inline unsigned flameCount;
 void install();
 void start();
 void frame();
+void requestBailOut();
+void requestTrackRepair();
 void testFire(unsigned vehicle,Fire kind);
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);

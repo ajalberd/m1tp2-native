@@ -11,6 +11,7 @@
 #include "net_lan.h"
 #include "audio_mixer.h"
 #include "spatial_audio.h"
+#include "vehicle_damage.h"
 #include "ricochet_sfx.h"
 #include "radio_chatter.h"
 #include <windows.h>
@@ -626,6 +627,11 @@ int __cdecl Hook_MsgPump() {
                     VideoApplyDisplaySettings();
                     SaveConfig();
                     break;
+                }
+                if (!ev.key.repeat && mem<uint32_t>(addr::g_RenderMode) != 0 &&
+                    (ev.key.mod & SDL_KMOD_CTRL) && !(ev.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
+                    if (ev.key.scancode == SDL_SCANCODE_B) { damage::requestBailOut(); break; }
+                    if (ev.key.scancode == SDL_SCANCODE_R) { damage::requestTrackRepair(); break; }
                 }
                 // In 3D battle, stock Pause is Shift+P (plain P & Pause/Break have no other 3D bindings).
                 // Allow pressing plain P or Pause/Break to pause cleanly; pressing any key unpauses natively.

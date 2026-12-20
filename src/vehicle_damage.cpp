@@ -37,6 +37,29 @@ Fire outcome;
 float cabin;
 uint32_t flashAt;
 bool flashed;
+// Manual bail-out confirmation & minor field track repair state (player vehicle only).
+uint32_t bailConfirmUntil = 0;
+bool     trackRepairActive = false;
+uint32_t trackRepairStart = 0;
+uint32_t trackRepairDur = 0;
+uint32_t trackRepairId = 0;
+uint32_t trackRepairDmgBefore = 0;
+int      trackRepairCrewBefore = 0;
+int      trackRepairsDone = 0;
+bool     trackPromptMinor = false;
+static int aliveCrewCount(unsigned td) {
+    int survivors = 0;
+    for (int j = 0; j < 4; j++) survivors += mem<int>(td + 0x20 + 4 * j) != -1;
+    return survivors;
+}
+static bool minorTrackEligible(const Vehicle* s, unsigned td) {
+    if (!td || !mem<uint8_t>(td + 0x30)) return false;
+    unsigned dmg = mem<unsigned>(td + 0xB4);
+    if ((dmg & 1u) == 0 || (dmg & 2u) != 0) return false; // track bit set, engine healthy
+    if (s && (s->lost || s->burn.active() || s->wear.heat[0] >= 3)) return false;
+    if (trackRepairsDone >= 1) return false;
+    return aliveCrewCount(td) >= 2;
+}
 bool valid(uint32_t p) { return p>=0x10000 && p<0x80000000; }
 uint32_t object(uint32_t id) {
     if (!id || id==UINT32_MAX) return 0;
@@ -411,6 +434,11 @@ void start() {
     used=flameCount=ending=0;
     linked=flashed=havePrior=false;
     cabin=0;
+    bailConfirmUntil=0;
+    trackRepairActive=false;
+    trackRepairStart=trackRepairDur=trackRepairId=trackRepairDmgBefore=0;
+    trackRepairCrewBefore=trackRepairsDone=0;
+    trackPromptMinor=false;
     before={};
     if (selected && CampaignIsActive()) CampaignGetSnapshot(before);
     LogPrintf("[DAMAGE] Enhanced damage %s\n",selected?"on":"off");
@@ -445,10 +473,92 @@ void testKill(unsigned p) {
     reinterpret_cast<Apply>(0x408fc0)(mem<unsigned>(p),0,22,0,256,0,0,0);
     ending=0;
 }
+void requestBailOut() {
+    if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
+    unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
+    unsigned p = object(self), td = data(p);
+    if (!td || !mem<uint8_t>(td + 0x30)) return;
+    if (range::protectedVehicle(self)) { OverlayShowToast("Vehicle protected in proving grounds", 2200); return; }
+    int survivors = aliveCrewCount(td);
+    if (survivors <= 0) return;
+    uint32_t t = now();
+    if (bailConfirmUntil == 0 || t > bailConfirmUntil) {
+        bailConfirmUntil = t + 400; // 4 second confirm window
+        OverlayShowToast("Press Ctrl+B again to order crew to bail out", 4000);
+        return;
+    }
+    bailConfirmUntil = 0;
+    trackRepairActive = false;
+    auto s = state(p, true);
+    if (s) s->burn = {};
+    unsigned priorDamage = mem<unsigned>(td + 0xB4);
+    ending = p;
+    outcome = Fire::Evacuate;
+    using Apply = void(__cdecl*)(unsigned, unsigned, int, int, int, int, int, int);
+    reinterpret_cast<Apply>(0x408fc0)(self, 0, 22, 0, 256, 0, 0, 0);
+    ending = 0;
+    if (mem<uint8_t>(td + 0x30)) { event(p, "bail failed"); return; }
+    if (s) { s->lost = true; s->abandoned = true; }
+    RadioOnDelayedLoss(self, priorDamage, s ? s->projectile : 0);
+    event(p, "manual bailout");
+    LogPrintf("[DAMAGE] id=%u manual bailout survivors before=%d after=%d\n", self, survivors, aliveCrewCount(td));
+    OverlayShowToast("Crew bailed out - vehicle abandoned", 3600);
+}
+
+void requestTrackRepair() {
+    if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
+    unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
+    unsigned p = object(self), td = data(p);
+    if (!td || !mem<uint8_t>(td + 0x30)) return;
+    if (trackRepairActive) {
+        trackRepairActive = false;
+        OverlayShowToast("Track repair cancelled - crew back inside", 2600);
+        event(p, "track repair cancelled");
+        return;
+    }
+    auto s = state(p, false);
+    unsigned dmg = mem<unsigned>(td + 0xB4);
+    if ((dmg & 1u) == 0) {
+        OverlayShowToast("Track is intact", 2000);
+        return;
+    }
+    if ((dmg & 2u) != 0) {
+        OverlayShowToast("Engine/drivetrain hit - requires recovery vehicle", 3000);
+        return;
+    }
+    if (s && s->burn.active()) {
+        OverlayShowToast("Cannot repair track while on fire! (Ctrl+B to bail)", 3000);
+        return;
+    }
+    if (trackRepairsDone >= 1 || (s && s->wear.heat[0] >= 3)) {
+        OverlayShowToast("Track damage too severe for field repair", 3000);
+        return;
+    }
+    int survivors = aliveCrewCount(td);
+    if (survivors < 2) {
+        OverlayShowToast("Need at least 2 crew to repair track", 2600);
+        return;
+    }
+    auto team = crew::skills(self);
+    int exp = team ? std::max(0, team->driver) : 1;
+    trackRepairDur = trackRepairTicks(survivors, exp);
+    trackRepairStart = now();
+    trackRepairId = self;
+    trackRepairDmgBefore = dmg;
+    trackRepairCrewBefore = survivors;
+    trackRepairActive = true;
+    char msg[96];
+    std::snprintf(msg, sizeof msg, "Crew dismounting to repair track (%us) - Ctrl+R cancels",
+                  trackRepairDur / 100u);
+    OverlayShowToast(msg, 3600);
+    event(p, "track repair start");
+}
+
 void frame() {
-    if (!enabled()) { flameCount=0; cabin=0; return; }
+    if (!enabled()) { flameCount=0; cabin=0; trackPromptMinor=false; return; }
     if (!mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     if (!linked && before.valid) linkPlatoon();
+    if (bailConfirmUntil && now() > bailConfirmUntil) bailConfirmUntil = 0;
     cabin=0;
     flameCount=0;
     for (unsigned i=0;i<used;i++) {
@@ -459,6 +569,31 @@ void frame() {
             s.lost=true;
             s.burn={};
         } else if (s.burn.active()) advance(s,p,td);
+    }
+    // Player field track repair progress & eligibility prompt.
+    unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
+    unsigned sp = object(self), std_ = data(sp);
+    auto ss = std_ ? state(sp, false) : nullptr;
+    trackPromptMinor = minorTrackEligible(ss, std_);
+    if (trackRepairActive) {
+        if (!std_ || self != trackRepairId || !mem<uint8_t>(std_ + 0x30) ||
+            (ss && ss->burn.active()) || aliveCrewCount(std_) < trackRepairCrewBefore ||
+            (mem<unsigned>(std_ + 0xB4) & ~trackRepairDmgBefore) != 0) {
+            trackRepairActive = false;
+            OverlayShowToast("Track repair aborted!", 2800);
+            if (sp) event(sp, "track repair aborted");
+        } else if (now() - trackRepairStart >= trackRepairDur) {
+            mem<unsigned>(std_ + 0xB4) &= ~1u;
+            trackRepairActive = false;
+            ++trackRepairsDone;
+            trackPromptMinor = false;
+            OverlayShowToast("Track repaired - mobile again!", 3400);
+            event(sp, "track repaired");
+        } else {
+            // Keep main gun from loading while crew works outside on the track.
+            auto& reload = mem<unsigned>(sp + 0x144);
+            if (int(reload - now()) < 120) reload = now() + 120;
+        }
     }
 }
 void finish(bool won,bool kia) {
@@ -506,7 +641,9 @@ void finish(bool won,bool kia) {
 bool warning() {
     if (!enabled()) return false;
     int view=mem<int>(addr::g_CurrentView);
-    return view>=0 && view<=6 && view!=2 && (cabin>0 || (flashed && now()-flashAt<42));
+    return view>=0 && view<=6 && view!=2 &&
+           (cabin>0 || trackRepairActive || trackPromptMinor || bailConfirmUntil>0 ||
+            (flashed && now()-flashAt<42));
 }
 void draw() {
     if (!warning()) return;
@@ -519,29 +656,59 @@ void draw() {
         int a=int(185*(1.f-(now()-flashAt)/42.f));
         dl->AddRectFilled(top,bottom,IM_COL32(255,189,91,a));
     }
-    if (!cabin) return;
-    float t=(now()%100000)*.01f;
-    int a=int((95+12*std::sin(18*t)+8*std::sin(33*t))*cabin);
-    auto glow=IM_COL32(255,76,10,a);
-    auto dark=IM_COL32(38,33,30,int(165*cabin));
-    dl->AddRectFilled(top,bottom,IM_COL32(63,57,48,int(78*cabin*cabin)));
-    dl->PushClipRect(top,bottom,true);
-    dl->AddRectFilledMultiColor({x0,y0+.67f*h},bottom,0,0,glow,glow);
-    dl->AddRectFilledMultiColor(top,{x0+w,y0+.33f*h},dark,dark,0,0);
-    for (int i=0;i<16;i++) {
-        float f=std::fmod(.29f*t+i*.38197f,1.f);
-        float x=(i%2 ? .92f : .08f)+.07f*std::sin(t+i);
-        int opacity=int(14*cabin*std::sin(f*3.14159f));
-        ImVec2 centre{x0+x*w,y0+(1.f-f)*h};
-        for (int j=1;j<=6;j++)
-            dl->AddCircleFilled(centre,(.08f+.13f*f)*h*(j/6.f),IM_COL32(48,40,35,opacity));
+    if (cabin>0) {
+        float t=(now()%100000)*.01f;
+        int a=int((95+12*std::sin(18*t)+8*std::sin(33*t))*cabin);
+        auto glow=IM_COL32(255,76,10,a);
+        auto dark=IM_COL32(38,33,30,int(165*cabin));
+        dl->AddRectFilled(top,bottom,IM_COL32(63,57,48,int(78*cabin*cabin)));
+        dl->PushClipRect(top,bottom,true);
+        dl->AddRectFilledMultiColor({x0,y0+.67f*h},bottom,0,0,glow,glow);
+        dl->AddRectFilledMultiColor(top,{x0+w,y0+.33f*h},dark,dark,0,0);
+        for (int i=0;i<16;i++) {
+            float f=std::fmod(.29f*t+i*.38197f,1.f);
+            float x=(i%2 ? .92f : .08f)+.07f*std::sin(t+i);
+            int opacity=int(14*cabin*std::sin(f*3.14159f));
+            ImVec2 centre{x0+x*w,y0+(1.f-f)*h};
+            for (int j=1;j<=6;j++)
+                dl->AddCircleFilled(centre,(.08f+.13f*f)*h*(j/6.f),IM_COL32(48,40,35,opacity));
+        }
+        const char* alert=bailConfirmUntil>0 ? "PRESS Ctrl+B AGAIN TO BAIL OUT"
+                         : cabin>.82f ? "FIRE SPREADING   [Ctrl+B Bail Out]"
+                                      : "CREW FIGHTING FIRE   [Ctrl+B Bail Out]";
+        auto size=ImGui::CalcTextSize(alert);
+        ImVec2 at{x0+(w-size.x)*.5f,y0+.15f*h};
+        dl->AddRectFilled({at.x-10,at.y-5},{at.x+size.x+10,at.y+size.y+5},IM_COL32(41,15,4,212),4);
+        dl->AddText(at,IM_COL32(255,186,76,255),alert);
+        dl->PopClipRect();
+        return;
     }
-    const char* alert=cabin>.82f ? "FIRE SPREADING" : "CREW FIGHTING FIRE";
-    auto size=ImGui::CalcTextSize(alert);
-    ImVec2 at{x0+(w-size.x)*.5f,y0+.15f*h};
-    dl->AddRectFilled({at.x-10,at.y-5},{at.x+size.x+10,at.y+size.y+5},IM_COL32(41,15,4,212),4);
-    dl->AddText(at,IM_COL32(255,186,76,255),alert);
-    dl->PopClipRect();
+    if (trackRepairActive && trackRepairDur > 0) {
+        float frac = std::clamp(float(now() - trackRepairStart) / float(trackRepairDur), 0.f, 1.f);
+        unsigned remSec = (trackRepairDur - std::min(trackRepairDur, now() - trackRepairStart) + 99u) / 100u;
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "REPAIRING TRACK  %us   [Ctrl+R Cancel | Ctrl+B Bail Out]", remSec);
+        auto size = ImGui::CalcTextSize(buf);
+        float barW = std::max(size.x + 20.f, 260.f);
+        ImVec2 at{x0 + (w - size.x) * .5f, y0 + .15f * h};
+        float bx0 = x0 + (w - barW) * .5f;
+        dl->AddRectFilled({bx0, at.y - 6}, {bx0 + barW, at.y + size.y + 12}, IM_COL32(18, 22, 16, 218), 4);
+        dl->AddRectFilled({bx0 + 8, at.y + size.y + 4}, {bx0 + 8 + (barW - 16) * frac, at.y + size.y + 9},
+                          IM_COL32(255, 212, 74, 240), 2);
+        dl->AddText(at, IM_COL32(255, 226, 118, 255), buf);
+    } else if (bailConfirmUntil > 0) {
+        const char* alert = "PRESS Ctrl+B AGAIN TO BAIL OUT";
+        auto size = ImGui::CalcTextSize(alert);
+        ImVec2 at{x0 + (w - size.x) * .5f, y0 + .15f * h};
+        dl->AddRectFilled({at.x - 10, at.y - 5}, {at.x + size.x + 10, at.y + size.y + 5}, IM_COL32(41, 15, 4, 220), 4);
+        dl->AddText(at, IM_COL32(255, 166, 76, 255), alert);
+    } else if (trackPromptMinor) {
+        const char* alert = "TRACK DAMAGED   [Ctrl+R Field Repair | Ctrl+B Bail Out]";
+        auto size = ImGui::CalcTextSize(alert);
+        ImVec2 at{x0 + (w - size.x) * .5f, y0 + .15f * h};
+        dl->AddRectFilled({at.x - 10, at.y - 5}, {at.x + size.x + 10, at.y + size.y + 5}, IM_COL32(22, 24, 18, 206), 4);
+        dl->AddText(at, IM_COL32(255, 214, 92, 255), alert);
+    }
 }
 bool campaignRepairs(Repairs& r) {
     CampaignSnapshot now;

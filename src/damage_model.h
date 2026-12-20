@@ -158,6 +158,11 @@ inline Wear recover(Wear wear,bool lost,bool abandoned,bool won,int hours) {
     wear.repair(int(won)+hours/12);
     return wear;
 }
+// Field track repair duration (100 Hz ticks) when a crew dismounts to re-pin a thrown/minor track.
+inline unsigned trackRepairTicks(int crewSurvivors, int experience) {
+    int sec = 26 - 4 * std::max(0, experience - 1) + (crewSurvivors <= 2 ? 8 : 0);
+    return unsigned(std::clamp(sec, 14, 36)) * 100u;
+}
 struct Repairs {
     uint32_t magic=0x314d4445, campaign{};
     int wins{},losses{},hours{};

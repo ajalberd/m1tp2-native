@@ -844,6 +844,11 @@ static void checkDamage() {
     assert(recover(r.tank[2],true,true,true,12).heat[2]==1);
     assert(!recover(r.tank[2],true,true,false,0).pending());
     assert(!recover(r.tank[2],true,false,true,0).pending());
+    assert(trackRepairTicks(4, 1) == 2600u);
+    assert(trackRepairTicks(4, 3) == 1800u);
+    assert(trackRepairTicks(2, 1) == 3400u);
+    assert(trackRepairTicks(4, 10) == 1400u);
+    assert(trackRepairTicks(1, 0) == 3400u);
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));
     assert(!r.matches(23,3,2,92) && !r.matches(23,4,2,89) && !r.matches(24,4,2,92));
@@ -1854,7 +1859,7 @@ static void checkThermalTisPost() {
     testMem<int>(addr::g_GameTicks) = 5040; // 0.40s after main gun discharge
     DrawWorldPass(&st, drawTisTestScene);
     auto blinded = readRGB(320, 240);
-    assert(blinded[1] > coldBefore[1] + 100);
+    assert(blinded[1] > coldBefore[1] + 45 && blinded[1] < coldBefore[1] + 165);
 
     testMem<int>(addr::g_GameTicks) = 5400; // 4.00s after shot -> fully cleared
     DrawWorldPass(&st, drawTisTestScene);
@@ -1887,7 +1892,7 @@ static void checkThermalTisPost() {
     testMem<int>(addr::g_GameTicks) = 5040;
     DrawWorldPass(&st, drawTisTestScene);
     auto bhBlind = readRGB(320, 240);
-    assert(bhBlind[1] + 80 < bhCold[1]);
+    assert(bhBlind[1] + 40 < bhCold[1]);
     testMem<int>(addr::g_ThermalPolarity) = 0;
     g_lastPlayerShotTick = -1000000;
 

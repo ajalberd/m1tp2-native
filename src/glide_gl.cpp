@@ -309,11 +309,12 @@ void main() {
     }
 
     if (uThermalSmokeBoost != 0 && uBlendEn != 0 && uMode < 6) {
-        // In TIS thermal view, hot muzzle/impact/wreck smoke plumes glow warm and obscure sightlines
+        // In TIS thermal view, smoke/dust gently warms and partially veils sightlines
+        // without turning faint haze or smoke clouds into an opaque white-out wall.
         float sl = dot(rgb, vec3(0.299, 0.587, 0.114));
-        float hotMask = smoothstep(0.06, 0.30, sl);
-        alpha = clamp(alpha * mix(1.0, 1.55, hotMask) + 0.16 * hotMask, 0.0, 0.96);
-        rgb = mix(rgb, vec3(0.96), 0.38 * hotMask);
+        float hotMask = smoothstep(0.16, 0.50, sl);
+        alpha = clamp(alpha * mix(1.0, 1.12, hotMask), 0.0, 0.78);
+        rgb = mix(rgb, vec3(0.76), 0.14 * hotMask);
     }
 
     gl_FragDepth = log2(1.0 + clamp(vW, 0.25, 524287.0)) / 19.0;

@@ -131,41 +131,39 @@ void main() {
         bloom += max(0.0, sh - 0.48) * kWeights[i];
     }
 
-    // Post-shot muzzle-blast thermal blinding: intense propellant flash + lingering billowing hot gas
+    // Post-shot muzzle-blast thermal veiling: brief propellant flash + dissipating warm gas
+    // (tempered so smoke dims the sightline without completely white-outing the eyepiece).
     float shotFlash = 0.0;
-    if (uShotAgeSec >= 0.0 && uShotAgeSec < 3.4) {
+    if (uShotAgeSec >= 0.0 && uShotAgeSec < 2.2) {
         float age = uShotAgeSec;
-        // Phase 1 (0.00..0.24s): brief propellant flash & AGC surge from lower-center barrel line
-        float flashEnv = exp(-age * 14.0) * smoothstep(-0.01, 0.02, age);
-        float flashRadial = smoothstep(0.95, 0.05, length((cellUV - vec2(0.50, 0.36)) * vec2(0.85, 1.05)));
-        shotFlash = flashEnv * (0.22 + 0.48 * flashRadial);
+        // Phase 1 (0.00..0.20s): brief propellant flash from lower-center barrel line
+        float flashEnv = exp(-age * 16.0) * smoothstep(-0.01, 0.02, age);
+        float flashRadial = smoothstep(0.90, 0.05, length((cellUV - vec2(0.50, 0.36)) * vec2(0.85, 1.05)));
+        shotFlash = flashEnv * (0.14 + 0.34 * flashRadial);
 
-        // Phase 2 (0.04..3.10s): dense hot billowing emerald-mint smoke plume obscuring center sightline
-        float smokeIn  = smoothstep(0.01, 0.16, age);
-        float smokeOut = 1.0 - smoothstep(1.25, 3.10, age);
+        // Phase 2 (0.02..2.00s): warm billowing plume that fades faster so targets re-acquire cleanly
+        float smokeIn  = smoothstep(0.01, 0.14, age);
+        float smokeOut = 1.0 - smoothstep(0.80, 2.00, age);
         float smokeEnv = smokeIn * smokeOut;
 
-        // Quantized to cellUV so the blinding smoke itself renders through the pixelated TIS array
-        vec2 windDrift = vec2(age * 0.20, -age * 0.26);
+        // Quantized to cellUV so the smoke renders through the pixelated TIS array
+        vec2 windDrift = vec2(age * 0.22, -age * 0.28);
         vec2 p1 = cellUV * vec2(4.4 * aspect, 4.4) + windDrift * 2.2;
         vec2 p2 = cellUV * vec2(8.2 * aspect, 8.2) + windDrift * 3.8 + vec2(3.1, 5.4);
         float n1 = fbmSmoke(p1);
         float n2 = fbmSmoke(p2);
         float cloudTex = clamp(0.60 * n1 + 0.40 * n2, 0.0, 1.0);
 
-        // Plume rises slightly and breaks into billowing hot lobes (keeps dark corners, never flat white)
         vec2 plumeCenter = vec2(0.50 + age * 0.03, 0.42 + age * 0.05);
         float plumeDist = length((cellUV - plumeCenter) * vec2(0.82, 1.02));
-        float plumeShape = smoothstep(0.82 + age * 0.10, 0.12, plumeDist);
+        float plumeShape = smoothstep(0.76 + age * 0.10, 0.12, plumeDist);
 
-        float smokeDens = clamp(plumeShape * (0.45 + 0.90 * cloudTex) * smokeEnv * 1.18, 0.0, 0.94);
-        // Hot emerald-lime billowing cloud with luminous bright cores (avoids harsh full-screen white flashbang)
-        float smokeTemp = mix(0.80, 0.50, smoothstep(0.15, 2.40, age)) + (cloudTex - 0.42) * 0.34;
-        smokeTemp = clamp(smokeTemp, 0.28, 0.96);
+        float smokeDens = clamp(plumeShape * (0.35 + 0.70 * cloudTex) * smokeEnv * 0.80, 0.0, 0.62);
+        float smokeTemp = mix(0.66, 0.40, smoothstep(0.12, 1.60, age)) + (cloudTex - 0.42) * 0.24;
+        smokeTemp = clamp(smokeTemp, 0.24, 0.78);
 
-        // Obscure targets behind dense cloud (mix toward smokeTemp instead of letting hot targets punch cleanly through)
         heat  = mix(heat, smokeTemp, smokeDens);
-        bloom += smokeDens * mix(0.16, 0.06, smoothstep(0.15, 2.20, age));
+        bloom += smokeDens * mix(0.08, 0.03, smoothstep(0.12, 1.50, age));
     }
 
     // Subtle M1IP detector electronics noise: slight fixed-pattern row variation + gentle live thermal grain
