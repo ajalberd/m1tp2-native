@@ -1,6 +1,7 @@
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "crew.h"
+#include "vehicle_damage.h"
 #include "campaign_tactics.h"
 #include "common.h"
 #include "patch.h"
@@ -1182,6 +1183,10 @@ void RadioNoteProjectile(void* obj) {
     if (range::active()) range::shot(g_currentShooter, Rd<uint32_t>(static_cast<const uint8_t*>(obj),0), g_currentAmmo);
     g_projOwners[g_projHead] = ProjOwner{ Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter };
     g_projHead = (g_projHead + 1) & 255;
+    if (g_currentAmmo == 24) {
+        damage::noteMpatShell(Rd<uint32_t>(static_cast<const uint8_t*>(obj), 0x00),
+                              static_cast<uint32_t>(g_currentShooter));
+    }
 }
 
 bool RadioRangeMissileHook(bool enable) {

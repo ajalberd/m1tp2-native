@@ -47,6 +47,18 @@ uint32_t trackRepairDmgBefore = 0;
 int      trackRepairCrewBefore = 0;
 int      trackRepairsDone = 0;
 bool     trackPromptMinor = false;
+// MPAT (weapon 24) proximity-fuze tracker armed when player fires in Air mode ([td + 0xF8] != 0).
+struct MpatShell {
+    bool     active = false;
+    bool     seeded = false;
+    uint32_t id = 0;
+    uint32_t playerSide = 0;
+    Vec3f    origin{};
+    Vec3f    prev{};
+};
+MpatShell g_mpatShells[16]{};
+constexpr float kMpatArmDistM = 30.f;
+constexpr float kMpatProxRadM = 22.f; // inside MPAT's 30m (7680 unit) splash radius
 static int aliveCrewCount(unsigned td) {
     int survivors = 0;
     for (int j = 0; j < 4; j++) survivors += mem<int>(td + 0x20 + 4 * j) != -1;
@@ -439,6 +451,7 @@ void start() {
     trackRepairStart=trackRepairDur=trackRepairId=trackRepairDmgBefore=0;
     trackRepairCrewBefore=trackRepairsDone=0;
     trackPromptMinor=false;
+    std::memset(g_mpatShells, 0, sizeof g_mpatShells);
     before={};
     if (selected && CampaignIsActive()) CampaignGetSnapshot(before);
     LogPrintf("[DAMAGE] Enhanced damage %s\n",selected?"on":"off");
@@ -554,7 +567,78 @@ void requestTrackRepair() {
     event(p, "track repair start");
 }
 
+static void tickMpatProximity() {
+    bool any = false;
+    for (const auto& ms : g_mpatShells) any |= ms.active;
+    if (!any) return;
+    int objCount = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    using DetonateFn = void(__cdecl*)(unsigned shellObj, int32_t targetId);
+    for (auto& ms : g_mpatShells) {
+        if (!ms.active) continue;
+        unsigned sh = object(ms.id);
+        if (!sh || mem<int>(sh + 0x38) != 2 || mem<int>(sh + 0x74) != 24) {
+            ms.active = false;
+            continue;
+        }
+        Vec3f cur{mem<int>(sh + 0x40) / 256.f, mem<int>(sh + 0x44) / 256.f, mem<int>(sh + 0x48) / 256.f};
+        if (!ms.seeded) {
+            ms.origin = ms.prev = cur;
+            ms.seeded = true;
+            continue;
+        }
+        bool detonated = false;
+        for (int i = 0; i < objCount; ++i) {
+            unsigned tgt = mem<unsigned>(addr::g_ObjectSlots + 4 * i);
+            if (!valid(tgt)) continue;
+            int ttype = mem<int>(tgt + 0x38);
+            if (ttype != 9 && ttype != 14) continue; // helicopters & fixed-wing aircraft only
+            unsigned ttd = data(tgt);
+            if (!ttd || !mem<uint8_t>(ttd + 0x30)) continue;
+            if ((mem<unsigned>(ttd + 0x30) & 0xC000u) == ms.playerSide) continue;
+            Vec3f tp{mem<int>(tgt + 0x40) / 256.f, mem<int>(tgt + 0x44) / 256.f, mem<int>(tgt + 0x48) / 256.f};
+            Vec3f cpa{};
+            if (!proximityCpa(ms.origin, ms.prev, cur, tp, kMpatArmDistM, kMpatProxRadM, cpa)) continue;
+            float dist = std::sqrt((cpa.x - tp.x) * (cpa.x - tp.x) + (cpa.y - tp.y) * (cpa.y - tp.y) +
+                                   (cpa.z - tp.z) * (cpa.z - tp.z));
+            mem<int>(sh + 0x40) = int(std::lround(cpa.x * 256.f));
+            mem<int>(sh + 0x44) = int(std::lround(cpa.y * 256.f));
+            mem<int>(sh + 0x48) = int(std::lround(cpa.z * 256.f));
+            unsigned tid = mem<unsigned>(tgt);
+            ms.active = false;
+            LogPrintf("[MPAT] Proximity airburst shell=%u target=%u (type=%d) dist=%.1fm\n",
+                      ms.id, tid, ttype, dist);
+            reinterpret_cast<DetonateFn>(0x409760u)(sh, 0);
+            mem<uint32_t>(sh + 0x38) = 0; // same cleanup as native 0x407065
+            OverlayShowToast("MPAT airburst!", 1800);
+            detonated = true;
+            break;
+        }
+        if (!detonated) ms.prev = cur;
+    }
+}
+
+void noteMpatShell(unsigned shellId, unsigned shooterId) {
+    if (!shellId || !shooterId || !g_stats.inGlide3D || NetLanSessionActive()) return;
+    unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
+    if (shooterId != self) return;
+    unsigned p = object(self), td = data(p);
+    if (!td || mem<int>(td + 0xF8) == 0) return; // Ground mode: keep stock impact fuze
+    uint32_t side = mem<unsigned>(td + 0x30) & 0xC000u;
+    for (auto& ms : g_mpatShells) {
+        if (!ms.active) {
+            ms = {true, false, shellId, side, {}, {}};
+            LogPrintf("[MPAT] Armed proximity fuze (Air mode) shell=%u\n", shellId);
+            return;
+        }
+    }
+    g_mpatShells[0] = {true, false, shellId, side, {}, {}};
+}
+
 void frame() {
+    if (g_stats.inGlide3D && !NetLanSessionActive() &&
+        mem<int>(0x4810c0) && !mem<int>(0x4810f8) && !mem<int>(addr::g_GamePaused)) {
+        tickMpatProximity();
+    }
     if (!enabled()) { flameCount=0; cabin=0; trackPromptMinor=false; return; }
     if (!mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     if (!linked && before.valid) linkPlatoon();

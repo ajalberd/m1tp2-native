@@ -22,6 +22,7 @@ void start();
 void frame();
 void requestBailOut();
 void requestTrackRepair();
+void noteMpatShell(unsigned shellId, unsigned shooterId);
 void testFire(unsigned vehicle,Fire kind);
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);

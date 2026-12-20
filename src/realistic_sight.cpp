@@ -193,7 +193,10 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                             ? reinterpret_cast<const char*>(static_cast<uintptr_t>(namePtr)) : "";
         if (std::strstr(n, "APFSDS") || std::strstr(n, "APDS")) std::snprintf(ammo, sizeof ammo, "SABOT");
         else if (std::strstr(n, "HEAT")) std::snprintf(ammo, sizeof ammo, "HEAT");
-        else if (std::strstr(n, "MPAT")) std::snprintf(ammo, sizeof ammo, "MPAT");
+        else if (std::strstr(n, "MPAT")) {
+            bool airMode = *reinterpret_cast<const int32_t*>(td + 0xF8) != 0;
+            std::snprintf(ammo, sizeof ammo, airMode ? "MPAT-A" : "MPAT");
+        }
         else if (std::strstr(n, "STAFF")) std::snprintf(ammo, sizeof ammo, "STAFF");
         else if (std::strstr(n, "COAX")) std::snprintf(ammo, sizeof ammo, "COAX");
         else if (std::strstr(n, "50cal") || std::strstr(n, "SLAP")) std::snprintf(ammo, sizeof ammo, "50CAL");

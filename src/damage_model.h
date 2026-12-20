@@ -163,6 +163,24 @@ inline unsigned trackRepairTicks(int crewSurvivors, int experience) {
     int sec = 26 - 4 * std::max(0, experience - 1) + (crewSurvivors <= 2 ? 8 : 0);
     return unsigned(std::clamp(sec, 14, 36)) * 100u;
 }
+struct Vec3f { float x, y, z; };
+// Swept segment A->B closest-point proximity check against airborne target T (all in meters).
+// Returns true iff CPA is at least `armDist` from launch origin O and within `radius` of T.
+inline bool proximityCpa(Vec3f o, Vec3f a, Vec3f b, Vec3f t,
+                         float armDist, float radius, Vec3f& outCpa) {
+    float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    float len2 = dx * dx + dy * dy + dz * dz;
+    float u = (len2 > 1e-4f)
+        ? std::clamp(((t.x - a.x) * dx + (t.y - a.y) * dy + (t.z - a.z) * dz) / len2, 0.f, 1.f)
+        : 0.f;
+    Vec3f c{a.x + u * dx, a.y + u * dy, a.z + u * dz};
+    float fx = c.x - o.x, fy = c.y - o.y, fz = c.z - o.z;
+    if (fx * fx + fy * fy + fz * fz < armDist * armDist) return false;
+    float rx = c.x - t.x, ry = c.y - t.y, rz = c.z - t.z;
+    if (rx * rx + ry * ry + rz * rz > radius * radius) return false;
+    outCpa = c;
+    return true;
+}
 struct Repairs {
     uint32_t magic=0x314d4445, campaign{};
     int wins{},losses{},hours{};

@@ -849,6 +849,16 @@ static void checkDamage() {
     assert(trackRepairTicks(2, 1) == 3400u);
     assert(trackRepairTicks(4, 10) == 1400u);
     assert(trackRepairTicks(1, 0) == 3400u);
+    {
+        Vec3f cpa{};
+        // Swept pass right by a hovering helicopter at 1000m (15m vertical offset -> triggers at CPA).
+        assert(proximityCpa({0, 0, 0}, {0, 0, 990}, {0, 0, 1020}, {0, 15, 1005}, 30.f, 22.f, cpa));
+        assert(std::fabs(cpa.z - 1005.f) < 0.01f);
+        // Miss by 30m -> does NOT detonate.
+        assert(!proximityCpa({0, 0, 0}, {0, 0, 990}, {0, 0, 1020}, {0, 30, 1005}, 30.f, 22.f, cpa));
+        // Too close to muzzle (< 30m arming distance) -> does NOT detonate.
+        assert(!proximityCpa({0, 0, 0}, {0, 0, 10}, {0, 0, 25}, {0, 5, 20}, 30.f, 22.f, cpa));
+    }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));
     assert(!r.matches(23,3,2,92) && !r.matches(23,4,2,89) && !r.matches(24,4,2,92));
