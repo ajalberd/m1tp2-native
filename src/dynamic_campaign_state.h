@@ -178,6 +178,35 @@ struct DynamicCampaignSlot {
         worldInitialized = 1;
     }
 
+    // A saved empty board has no expiry to trigger a rebuild. Check again on
+    // entry and after rest, even when no strategic tick or deadline just passed.
+    bool repairMissionBoard() {
+        int first = -1;
+        bool stale = false;
+        for (int i = 0; i < kMaxMissions; ++i) {
+            const auto& m = missions[i];
+            if (!m.valid) continue;
+            if (first < 0) first = i;
+            if (m.redFormation >= kMaxFormations || m.blueFormation >= kMaxFormations ||
+                !canSupplyMission(formations[m.redFormation], Side::Red) ||
+                !canSupplyMission(formations[m.blueFormation], Side::Blue)) {
+                stale = true;
+                break;
+            }
+        }
+        if (first < 0 && (pickMissionFormation(formations, Side::Red, playerFront) < 0 ||
+                          pickMissionFormation(formations, Side::Blue, playerFront) < 0)) return false;
+        if (first < 0 || stale) {
+            generateMissionBoard(missions, sectors, formations, economy,
+                                 playerFront, clock.lastTick, difficulty);
+            selectedMission = 0;
+            return true;
+        }
+        if (selectedMission < kMaxMissions && missions[selectedMission].valid) return false;
+        selectedMission = uint8_t(first);
+        return true;
+    }
+
     bool validSlot() const {
         if (!valid) return true;
         if (!(valid == 1 &&
@@ -411,6 +440,8 @@ struct DynamicCampaignStore {
         }
         if (!s->worldInitialized) {
             s->ensureWorld();
+            theaterChanged = true;
+        } else if (s->repairMissionBoard()) {
             theaterChanged = true;
         }
 

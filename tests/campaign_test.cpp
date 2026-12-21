@@ -322,6 +322,101 @@ static void checkFormations() {
     std::printf("Persistent formations, OOB, downgrade, merge and platoon planning OK\n");
 }
 
+static void checkMissionRecovery() {
+    using namespace m1::dynamic;
+    // Poland, after Raid Lodz Ridge: every surviving RED unit is withdrawn.
+    m1::CampaignSnapshot snap{};
+    snap.valid = true; snap.repairKey = 123; snap.theaterId = snap.difficulty = 1;
+    snap.serviceBranch = 2; snap.playerFront = 2; snap.elapsedHours = 78;
+    snap.wins = 6; snap.losses = 1;
+    DynamicCampaignStore store{};
+    auto* s = store.sync(snap);
+    assert(s);
+    BattleLoss wipe{};
+    wipe.add(29, 100);
+    for (int i : {6, 8, 9, 11}) applyLosses(s->formations[i], wipe, false, 7);
+    auto& rifle = s->formations[7];
+    auto& shock = s->formations[10];
+    for (Formation* unit : {&rifle, &shock}) {
+        unit->readiness = 50;
+        unit->posture = uint8_t(Posture::Withdrawn);
+    }
+    rifle.pools[0].count = 3; rifle.pools[1].count = 3; rifle.pools[2].count = 1;
+    shock.pools[0].count = 0; shock.pools[1].count = 6; shock.pools[2].count = 1;
+    assert(rifle.totalAlive() == 9 && shock.totalAlive() == 9);
+    assert(pickEngagedFormation(s->formations, Side::Red, 2) == -1);
+    for (auto& m : s->missions) m = {};
+    s->selectedMission = 2;
+    assert(store.save("empty-board.bin"));
+    DynamicCampaignStore loaded{};
+    assert(loaded.load("empty-board.bin"));
+    DynamicCampaignTick tick{};
+    auto* recovered = loaded.sync(snap, nullptr, &tick);
+    assert(recovered && tick.changed && !tick.reset && !tick.ticksElapsed);
+    assert(recovered->selectedMission == 0 && recovered->missions[0].front == 2);
+    assert(!std::memcmp(s->formations, recovered->formations, sizeof s->formations));
+    assert(!std::memcmp(s->sectors, recovered->sectors, sizeof s->sectors));
+    auto* oob = recovered->formations;
+    for (auto& m : recovered->missions) {
+        assert(m.valid && m.opKind != 2 && m.expiresAtTick > 13);
+        assert(m.redFormation == (m.front == 1 ? 7 : 10));
+        int pids[8]{}, counts[8]{};
+        assert(planPlatoons(oob[m.redFormation], 8, pids, counts) == (m.front == 1 ? 1 : 3));
+    }
+    const auto before = loaded;
+    loaded.sync(snap, nullptr, &tick);
+    assert(!tick.changed && !std::memcmp(&before, &loaded, sizeof loaded));
+
+    // Respect the committed unit through AAR, even if a regular unit returns.
+    oob[7].posture = uint8_t(Posture::Defend);
+    assert(pickMissionFormation(oob, Side::Red, 2) == 7);
+    assert(pickMissionFormation(oob, Side::Red, 2, 10) == 10);
+    assert(pickMissionFormation(oob, Side::Red, 2, 0) == 7);
+    applyLosses(oob[10], wipe, false, 8);
+    assert(recovered->repairMissionBoard());
+    for (auto& m : recovered->missions) assert(m.valid && m.redFormation == 7);
+
+    // A single surviving vehicle cannot deploy a stock army. Rest must
+    // actually replenish its unit before any missions become available.
+    oob[7].pools[0].count = oob[7].pools[1].count = oob[7].pools[3].count = 0;
+    oob[7].posture = uint8_t(Posture::Withdrawn);
+    assert(recovered->repairMissionBoard() && !recovered->missions[0].valid);
+    assert(!recovered->repairMissionBoard());
+    for (int t = 0; t < 8 && !recovered->missions[0].valid; ++t) {
+        recovered->clock.addRest(6);
+        tickFormations(oob);
+        recovered->repairMissionBoard();
+    }
+    assert(recovered->missions[0].valid && recovered->missions[0].redFormation == 7);
+    assert(hasNativePlatoon(oob[7]) && oob[10].totalAlive() == 0);
+    applyLosses(oob[7], wipe, false, 9);
+    assert(recovered->repairMissionBoard());
+    tickFormations(oob);
+    assert(!recovered->repairMissionBoard() && pickMissionFormation(oob, Side::Red, 0) < 0);
+    int b, r;
+    assert(evaluateTheaterOutcome(recovered->sectors, oob, b, r) == TheaterOutcome::NatoVictory);
+
+    // A downgraded pool added to a generic regiment starts full at 1/1.
+    // Subsequent ticks still need to deliver vehicles for a complete platoon.
+    Formation fragments[kMaxFormations]{};
+    auto& fragment = fragments[6];
+    fragment = makeFormation("Fragment", Side::Red, 0, Posture::Withdrawn, 1, FormationRole::Armor);
+    fragment.setPool(0, 29, 12);
+    fragment.pools[0].count = 1;
+    for (int t = 1; t <= 4; ++t) {
+        tickFormations(fragments);
+        assert(fragment.totalAlive() == t + 1);
+    }
+    assert(fragment.findPool(30) >= 0 && hasNativePlatoon(fragment));
+
+    // A withdrawn NATO unit can host the player's platoon, a wiped one cannot.
+    for (int i = 0; i < 6; ++i) oob[i].posture = uint8_t(Posture::Withdrawn);
+    assert(pickMissionFormation(oob, Side::Blue, 2) == 2);
+    for (int i = 0; i < 6; ++i) applyLosses(oob[i], wipe, false, 10);
+    assert(pickMissionFormation(oob, Side::Blue, 2) == -1);
+    std::printf("Empty board, rearguard assignment, refit and annihilation OK\n");
+}
+
 static void checkSectorsAiAndSimulator() {
     using namespace m1::dynamic;
 
@@ -363,7 +458,7 @@ static void checkSectorsAiAndSimulator() {
     assert(eco.lastEventKind == uint8_t(EventKind::MissionExpire));
 
     // 3. Headless balance simulation: 500 Poland campaigns across Easy/Medium/Hard (10 days each).
-    int totalBattles = 0, totalOffscreen = 0, totalExpired = 0, totalReserves = 0;
+    int totalOffscreen = 0, totalReserves = 0;
     for (int diff = 0; diff <= 2; ++diff) {
         int bSum = 0, rSum = 0, bVeh = 0, rVeh = 0;
         const int runs = 167;
@@ -374,9 +469,10 @@ static void checkSectorsAiAndSimulator() {
             rSum += sr.redSectors;
             bVeh += sr.blueVehicles;
             rVeh += sr.redVehicles;
-            totalBattles += sr.battles;
+            // These seeds can field a platoon every 2 ticks, before the
+            // 3+ tick deadlines. A missed battle used to cause expiry here.
+            assert(sr.battles == 20 && sr.expired == 0);
             totalOffscreen += sr.offscreen;
-            totalExpired += sr.expired;
             totalReserves += sr.reserves;
         }
         std::printf("Headless sim diff=%d (%d runs, 10d): avg sectors NATO=%.1f OPFOR=%.1f | avg veh NATO=%.1f OPFOR=%.1f\n",
@@ -416,7 +512,7 @@ static void checkSectorsAiAndSimulator() {
         for (int p = 0; p < linkOob[i].poolCount; ++p) linkOob[i].pools[p].count = 0;
     assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::NatoVictory);
 
-    assert(totalBattles > 0 && totalOffscreen > 0 && totalExpired > 0 && totalReserves > 0);
+    assert(totalOffscreen > 0 && totalReserves > 0);
     std::printf("Sector map, front sync, theater outcome, mission expiry, strategic AI and 501-campaign headless sim OK\n");
 }
 
@@ -495,6 +591,42 @@ int main(int argc,char** argv) {
     EnterCriticalSection(&g_dirLock);
     assert(PrepareBoardLocked("Game/battle.txt","."));
     assert(g_board.isDefense && g_board.offerCount==3 && g_board.selectedIdx==2);
+    // Moving an airfield template to a depot must not award airbase control.
+    DirectorOpOffer assault{};
+    assault.difficulty = OP_DIFF_HARD;
+    assault.opKind = 3;
+    dynamic::ActiveMission mission{};
+    mission.opKind = 3;
+    mission.gx = mission.gz = 550;
+    mission.sectorKind = uint8_t(dynamic::SectorKind::Depot);
+    BattleLayoutPreview preview{};
+    assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
+    assert(preview.effectiveOpKind == 4 && preview.siteType == 7);
+    mission.sectorKind = uint8_t(dynamic::SectorKind::Airfield);
+    assault.opKind = 4;
+    assault.needsLiveSite = true;
+    assault.liveSiteType = 7;
+    assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
+    assert(preview.effectiveOpKind == 3 && preview.siteType == 0);
+    mission.opKind = 2;
+    assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
+    assert(preview.effectiveOpKind == 6 && preview.defending);
+    assault.airPolicy = AIR_POLICY_DENIED;
+    assert(PlannedRedAir(assault, 0) == 96 && PlannedRedAir(assault, 61) == 96);
+    assault.airPolicy = AIR_POLICY_HELI_ONLY;
+    assert(PlannedRedAir(assault, 61) == 61 && !PlannedRedAir(assault, 0));
+    assault.airPolicy = AIR_POLICY_FULL;
+    assert(!PlannedRedAir(assault, 96));
+    assault.airPolicy = AIR_POLICY_STOCK;
+    assault.difficulty = OP_DIFF_MEDIUM;
+    assert(PlannedRedAir(assault, 65) == 65);
+    for (int kind : {1, 2, 7}) {
+        assault.opKind = kind;
+        assert(!PlannedRedAir(assault, 65));
+    }
+    assault.difficulty = OP_DIFF_EASY;
+    assault.opKind = 9;
+    assert(!PlannedRedAir(assault, 96));
     for (int i=0;i<3;++i) {
         CampaignDirectorSelectOffer(i);
         assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
@@ -510,6 +642,29 @@ int main(int argc,char** argv) {
             assert(has("MISSION_RED_BREAKTHRU") && has("OBJECTIVE: RED OBJECTIVE_ONEKRADIUS "+grid));
             assert(!has("LOGIC_MAIN_DEFENSE") && !has("ADDWAYPT: 550 550"));
             assert(has("LOGIC_MECH_ASSAULT") || has("LOGIC_TANK_ASSAULT"));
+        }
+    }
+    // Exercise the actual SUPPORT writer with two stock flights. The briefing
+    // must predict the one flight kept, replaced or removed on a Hard op.
+    if (game.empty()) {
+        const auto pos = source.find("START:");
+        source.insert(pos, "SUPPORT: 61 580 580 180 0 560 560 3 0\r\nSUPPORT: 62 580 580 180 0 560 560 3 1\r\n");
+        assert(WriteTextFile("Game/battle.txt", source));
+        for (int status : {IADS_ACTIVE, IADS_DEGRADED, IADS_SUPPRESSED}) {
+            auto& ts = g_theaterStore.SyncForCampaign(fixture);
+            ts.iadsStatus = status;
+            ts.iadsTurns = status == IADS_ACTIVE ? 0 : 1;
+            assert(PrepareBoardLocked("Game/battle.txt", "."));
+            CampaignDirectorSelectOffer(2);
+            const auto& offer = g_board.offers[2];
+            assert(offer.enemyAirPid == (status == IADS_ACTIVE ? 96 : status == IADS_DEGRADED ? 61 : 0));
+            assert(GenerateEnhancedBattleLocked("Game/battle.txt", "."));
+            const auto battle = ReadTextFile(g_cachedRedirect);
+            for (int pid : {61, 62, 96}) {
+                std::string tag = "SUPPORT: " + std::to_string(pid) + " ";
+                assert((battle.find(tag) != std::string::npos) == (offer.enemyAirPid == pid));
+                assert(battle.find(tag) == battle.rfind(tag));
+            }
         }
     }
     LeaveCriticalSection(&g_dirLock);
@@ -570,5 +725,6 @@ int main(int argc,char** argv) {
     checkDeployment();
     checkDynamicCampaign(work);
     checkFormations();
+    checkMissionRecovery();
     checkSectorsAiAndSimulator();
 }

@@ -22,6 +22,7 @@ struct DirectorOpOffer {
     int  opKind = 0;      // 0=Maneuver, 1=SEAD, 2=DeepStrike, 3=Airfield, 4=Strongpoint, 5=Coalition, 6=FortDefense, 7=FuelRaid, 8=ReconAmbush, 9=DelayScreen
     int  difficulty = OP_DIFF_MEDIUM;
     int  airPolicy = AIR_POLICY_STOCK;
+    int  enemyAirPid = 0; // first retained stock flight or the director's Su-25
     bool bonusFrontAdvance = false;
 
     char posture[24] = {};

@@ -303,7 +303,8 @@ int main(int argc, char** argv) {
     rep.ownerAfter = 0;
     rep.flipped = true;
     rep.rewardCp = 4;
-    rep.salvage = 5;
+    rep.salvage = 8;
+    rep.redBattleLosses = 8;
     rep.blueLosses = 0;
     rep.redLosses = 5;
     rep.blueAlive = 24;
@@ -350,6 +351,36 @@ int main(int argc, char** argv) {
     render(1920, 1080, "hd");
     render(3440, 1440, "wide");
     render(3840, 2160, "uhd");
+    const auto original = state;
+    for (auto& m : state.missions) m = {};
+    for (auto& f : state.formations) {
+        if (f.side != uint8_t(dynamic::Side::Red)) continue;
+        for (auto& pool : f.pools) pool.count = 0;
+        f.posture = uint8_t(dynamic::Posture::Depleted);
+    }
+    style = campaign_ui::Classic1998;
+    render(1280, 720, "empty_victory");
+    assert(!key(ImGuiKey_Enter).accept && !click(1120, 688).accept);
+    assert(click(78, 688).cancel);
+    auto& last = state.formations[6];
+    last.pools[0].count = 1;
+    last.posture = uint8_t(dynamic::Posture::Withdrawn);
+    assert(!state.repairMissionBoard());
+    render(1280, 720, "empty_regroup");
+    assert(!key(ImGuiKey_KeypadEnter).accept);
+    style = campaign_ui::NightOps;
+    render(1280, 720, "empty_night");
+    assert(click(600, 580).rest == 12);
+    last.pools[0].count = 3;
+    assert(state.repairMissionBoard() && campaign_ui::selectedMission(state) >= 0);
+    assert(key(ImGuiKey_Enter).accept);
+    style = campaign_ui::Classic1998;
+    campaign_ui::reset();
+    assert(!key(ImGuiKey_Enter).accept);
+    assert(!key(ImGuiKey_Enter).accept);
+    assert(key(ImGuiKey_KeypadEnter).accept);
+    state = original;
+    style = 0;
     input.strategic = nullptr;
     render(1280, 720, "enhanced");
     key(ImGuiKey_D);

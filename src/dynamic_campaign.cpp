@@ -185,8 +185,8 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
     ImGui::Dummy({w, height});
     if (hovered >= 0) {
         const auto& sec = s.sectors[hovered];
-        int bi = pickEngagedFormation(s.formations, Side::Blue, sec.front);
-        int ri = pickEngagedFormation(s.formations, Side::Red, sec.front);
+        int bi = pickMissionFormation(s.formations, Side::Blue, sec.front);
+        int ri = pickMissionFormation(s.formations, Side::Red, sec.front);
         ImGui::BeginTooltip();
         ImGui::Text("%s (%s)", sec.name, sectorKindName(sec.kind));
         ImGui::Text("Control: %s (%d%%)  |  Fort: %d  |  Dmg: %d%%",
@@ -319,21 +319,16 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
     if (s) {
         s->ensureWorld();
         bool changed = tick.changed;
+        const std::string previousIntel = s->economy.lastEventText;
         if (hadLosses) {
             const ActiveMission committed = g_committedMission;
             g_committedMission = {};
             const int targetFront = committed.valid ? int(committed.front) : int(s->playerFront);
             const int targetSector = committed.valid ? int(committed.sectorIdx) : activeSectorForFront(s->sectors, targetFront);
-            int bi = (committed.valid && committed.blueFormation < kMaxFormations &&
-                      s->formations[committed.blueFormation].valid &&
-                      s->formations[committed.blueFormation].combatCapable())
-                   ? int(committed.blueFormation)
-                   : pickEngagedFormation(s->formations, Side::Blue, targetFront);
-            int ri = (committed.valid && committed.redFormation < kMaxFormations &&
-                      s->formations[committed.redFormation].valid &&
-                      s->formations[committed.redFormation].combatCapable())
-                   ? int(committed.redFormation)
-                   : pickEngagedFormation(s->formations, Side::Red, targetFront);
+            int bi = pickMissionFormation(s->formations, Side::Blue, targetFront,
+                                          committed.valid ? committed.blueFormation : -1);
+            int ri = pickMissionFormation(s->formations, Side::Red, targetFront,
+                                          committed.valid ? committed.redFormation : -1);
             int totalLosses = blueLoss.total() + redLoss.total();
             LastBattleReport rep{};
             rep.hasBattle   = true;
@@ -342,7 +337,7 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             rep.front       = uint8_t(targetFront);
             rep.opKind      = committed.valid ? committed.opKind : 0;
             rep.blueLosses  = int16_t(blueLoss.total());
-            rep.redLosses   = int16_t(redLoss.total());
+            rep.redBattleLosses = int16_t(redLoss.total());
             std::snprintf(rep.title, sizeof rep.title, "%s",
                           committed.valid && committed.title[0] ? committed.title : "Sector Engagement");
             if (targetSector >= 0 && targetSector < kMaxSectors && s->sectors[targetSector].valid) {
@@ -409,10 +404,10 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             }
             if (won && !kia) {
                 int cpGain = committed.valid ? std::max(1, int(committed.rewardCp)) : 2;
-                s->economy.commandPoints = int16_t(std::min(500, int(s->economy.commandPoints) + cpGain));
-                s->economy.salvage = int16_t(std::min(500, int(s->economy.salvage) + redLoss.total()));
-                rep.rewardCp = int16_t(cpGain);
-                rep.salvage  = int16_t(redLoss.total());
+                rep.rewardCp = int16_t(std::min(500 - s->economy.commandPoints, cpGain));
+                rep.salvage = int16_t(std::min(500 - s->economy.salvage, redLoss.total()));
+                s->economy.commandPoints += rep.rewardCp;
+                s->economy.salvage += rep.salvage;
             }
             rep.ticksFired = int16_t(tick.ticksElapsed);
             s->playerFront = targetFront;
@@ -435,13 +430,15 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             runOneTickLocked(*s, t);
             changed = true;
         }
-        if (g_lastReport.hasBattle && s->economy.lastEventText[0]) {
+        if (hadLosses && previousIntel != s->economy.lastEventText) {
             std::snprintf(g_lastReport.eventText, sizeof g_lastReport.eventText, "%s", s->economy.lastEventText);
             g_lastReport.ticksFired = int16_t(elapsed);
         }
         if (hadLosses) {
             generateMissionBoard(s->missions, s->sectors, s->formations, s->economy,
                                  s->playerFront, s->clock.lastTick, s->difficulty);
+        } else if (elapsed > 0) {
+            s->repairMissionBoard();
         }
         if (changed) {
             if (!tick.changed) s->lastUsedSeq = g_store.nextSeq++;
@@ -514,6 +511,7 @@ int restAndRefit(int hours) {
         for (int32_t t = from + 1; t <= s->clock.lastTick; ++t) {
             runOneTickLocked(*s, t);
         }
+        s->repairMissionBoard();
         char msg[96];
         std::snprintf(msg, sizeof msg, "Rested +%dh (%d tick(s)): repairs & supply progressed.", hours, ticks);
         s->economy.setEvent(EventKind::RestRefit, msg);
@@ -646,12 +644,7 @@ int planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
     ensureLoadedLocked();
     if (auto* s = g_store.find(snap.repairKey)) {
         s->ensureWorld();
-        int ri = (explicitRedIdx >= 0 && explicitRedIdx < kMaxFormations &&
-                  s->formations[explicitRedIdx].valid &&
-                  s->formations[explicitRedIdx].side == uint8_t(Side::Red) &&
-                  s->formations[explicitRedIdx].combatCapable())
-               ? explicitRedIdx
-               : pickEngagedFormation(s->formations, Side::Red, front);
+        int ri = pickMissionFormation(s->formations, Side::Red, front, explicitRedIdx);
         if (ri >= 0) {
             count = planPlatoons(s->formations[ri], maxPlatoons, outPids, outCounts);
             if (outFormationName && nameCap > 0)

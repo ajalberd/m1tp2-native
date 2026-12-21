@@ -43,7 +43,8 @@ struct LastBattleReport {
     int16_t rewardCp    = 0;
     int16_t salvage     = 0;
     int16_t blueLosses  = 0;
-    int16_t redLosses   = 0;
+    int16_t redLosses   = 0; // deducted from the assigned formation
+    int16_t redBattleLosses = 0; // all tactical losses, including additional units
     int16_t blueAlive   = 0;
     int16_t blueMax     = 0;
     int16_t redAlive    = 0;

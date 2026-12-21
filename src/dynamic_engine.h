@@ -121,8 +121,8 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         int f = frontOrder[oi];
         int sIdx = activeSectorForFront(sectors, f);
         if (sIdx < 0 || !sectors[sIdx].valid) continue;
-        int ri = pickEngagedFormation(oob, Side::Red, f);
-        int bi = pickEngagedFormation(oob, Side::Blue, f);
+        int ri = pickMissionFormation(oob, Side::Red, f);
+        int bi = pickMissionFormation(oob, Side::Blue, f);
         if (ri < 0 || bi < 0) continue;
 
         const Sector& sec = sectors[sIdx];
@@ -341,7 +341,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
             }
         } else if (ev == 2) {
             for (int i = 0; i < kMaxFormations; ++i) {
-                if (oob[i].valid && oob[i].side == uint8_t(Side::Blue) && oob[i].front == kFrontReserve) {
+                if (oob[i].front == kFrontReserve && canSupplyMission(oob[i], Side::Blue)) {
                     oob[i].addVehicle(oob[i].pools[0].unitType, 1);
                     char msg[96];
                     std::snprintf(msg, sizeof msg, "Theater logistics reinforced %s (+1 veh).", oob[i].name);
@@ -393,8 +393,8 @@ inline SimResult simulateHeadlessCampaign(int theaterId, int difficulty, int tic
     for (int t = 1; t <= ticks; ++t) {
         // Player fights roughly every 2 ticks (12h).
         if (t % 2 == 0) {
-            int bi = pickEngagedFormation(oob, Side::Blue, playerFront);
-            int ri = pickEngagedFormation(oob, Side::Red, playerFront);
+            int bi = pickMissionFormation(oob, Side::Blue, playerFront);
+            int ri = pickMissionFormation(oob, Side::Red, playerFront);
             if (bi >= 0 && ri >= 0) {
                 int sIdx = activeSectorForFront(sectors, playerFront);
                 const Sector& sec = sectors[sIdx];

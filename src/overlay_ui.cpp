@@ -191,6 +191,8 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
     ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.28f, 0.72f, 0.42f, 0.92f));
     if (ImGui::Begin("##CampaignIntelHUD", nullptr, flags)) {
         ImGui::TextColored(ImVec4(0.55f, 1.0f, 0.68f, 1.0f), "CAMPAIGN INTEL");
+        if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC)
+            ImGui::TextWrapped("Original division map. See Operations for current sectors.");
         ImGui::Separator();
 
         // Verdict banner
@@ -240,11 +242,13 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         }
         ImGui::Text("Battles: %d / %d", cs.totalBattles, cs.nextCpBattles);
         ImGui::Text("Win line %d%%  |  Loss line %d%%", cs.winThreshold, cs.loseThreshold);
-        ImGui::Text("Clock:   %d / %d hr (Day %d)", cs.elapsedHours, cs.nextCpHours, cs.elapsedDays + 1);
+        ImGui::Text("Checkpoint clock   %d / %d hr", cs.elapsedHours, cs.nextCpHours);
 
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Front Lines (US -> Enemy)");
-        static const char* kFrontNames[4] = { "RED", "GRN", "YEL", "BLU" };
+        ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "NATO corridor progress");
+        static const char* corridors[4] = { "North", "N-Central", "S-Central", "South" };
+        static const char* stock[4] = { "RED", "GRN", "YEL", "BLU" };
+        const auto* kFrontNames = g_cfg.campaignMode == CAMPAIGN_DYNAMIC ? corridors : stock;
         for (int i = 0; i < 4; ++i) {
             const auto& fr = cs.fronts[i];
             bool isYou = (i == cs.playerFront);
@@ -288,9 +292,9 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         if (th.valid && g_cfg.enhancedCampaignMissions) {
             ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater Operations Status");
             if (th.iadsStatus == 2 && th.iadsTurns > 0) {
-                ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "IADS: SUPPRESSED (%dt) - Full Air", th.iadsTurns);
+                ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "Full air for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
-                ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "IADS: DEGRADED (%dt) - Heli Only", th.iadsTurns);
+                ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "Helos only for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else {
                 ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE (Hard Air Locked)");
             }
@@ -484,11 +488,10 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     if (action.accept) {
         if (dynamicMode) {
             dynamic::ActiveMission am{};
-            if (dynamic::commitSelectedMission(&am)) {
-                CampaignSetPlayerFront(am.front);
-                CampaignSyncNativeFronts();
-                CampaignDirectorRebuildForSelectedMission();
-            }
+            if (!dynamic::commitSelectedMission(&am)) return;
+            CampaignSetPlayerFront(am.front);
+            CampaignSyncNativeFronts();
+            CampaignDirectorRebuildForSelectedMission();
         }
         g_missionModalState = 2;
     }
@@ -1681,10 +1684,7 @@ bool OverlayRunMissionSelectModal() {
                     g_missionModalState = 3;
                     break;
                 }
-                if (ev.key.scancode == SDL_SCANCODE_RETURN || ev.key.scancode == SDL_SCANCODE_KP_ENTER) {
-                    g_missionModalState = 2;
-                    break;
-                }
+                // Forward Enter to the same selection and commit path as the launch button.
             }
             ImGui_ImplSDL3_ProcessEvent(&ev);
         }

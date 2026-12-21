@@ -363,6 +363,8 @@ inline FormationLossSummary applyLosses(Formation& f, const BattleLoss& losses, 
     return res;
 }
 
+inline bool hasNativePlatoon(const Formation& f);
+
 // Advances all formations by one 6-hour strategic tick: resupply, recovery,
 // replacements (with older hulls for damaged RED formations), returning survivors,
 // and merging shattered same-side units.
@@ -374,7 +376,7 @@ inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
         Formation& f = oob[i];
         if (!f.valid) continue;
         Posture post = static_cast<Posture>(f.posture);
-        if (post == Posture::Depleted && f.totalAlive() == 0) continue;
+        if (post == Posture::Depleted || f.totalAlive() == 0) continue;
 
         int sGain = (f.side == static_cast<uint8_t>(Side::Red) && fuelDegradedTurns > 0) ? 5 : 10;
         if (f.side == static_cast<uint8_t>(Side::Red) && artyDisruptedTurns > 0) sGain = std::max(3, sGain - 2);
@@ -383,8 +385,11 @@ inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
         f.supply    = uint8_t(std::min(100, int(f.supply) + sGain));
         f.readiness = uint8_t(std::min(100, int(f.readiness) + rGain));
 
-        // Replacements arrive for resting/withdrawn formations with adequate supply.
-        if ((post == Posture::Withdrawn || post == Posture::Reserve) && f.supply >= 55 && f.strengthPct() < 90) {
+        // Fragments can still exceed the withdrawal threshold with no complete
+        // native platoon. Let them refit at the regular rate and supply cost.
+        bool needsPlatoon = f.side == uint8_t(Side::Red) && !hasNativePlatoon(f);
+        if ((post == Posture::Withdrawn || post == Posture::Reserve || needsPlatoon) &&
+            f.supply >= 55 && f.strengthPct() < 90) {
             int worst = -1, worstDeficit = 0;
             for (int p = 0; p < f.poolCount; ++p) {
                 int def = int(f.pools[p].maxCount) - int(f.pools[p].count);
@@ -394,7 +399,10 @@ inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
                 uint8_t u = f.pools[worst].unitType;
                 if (f.side == static_cast<uint8_t>(Side::Red) && f.strengthPct() < 55) {
                     uint8_t older = downgradeUnit(u);
-                    if (older != u && (f.findPool(older) >= 0 || f.poolCount < kMaxFormationTypes)) {
+                    int idx = f.findPool(older);
+                    // A full downgrade pool cannot absorb another replacement.
+                    if (older != u && (idx >= 0 ? f.pools[idx].count < f.pools[idx].maxCount
+                                                : f.poolCount < kMaxFormationTypes)) {
                         f.addVehicle(older, 1);
                     } else {
                         f.pools[worst].count = uint8_t(f.pools[worst].count + 1);
@@ -522,6 +530,35 @@ inline int planPlatoons(const Formation& f, int maxPlatoons, int* outPids, int* 
         }
     }
     return emitted;
+}
+
+inline bool hasNativePlatoon(const Formation& f) {
+    int pid, count;
+    return planPlatoons(f, 1, &pid, &count) != 0;
+}
+
+// The player brings their own platoon. RED needs a real platoon or the
+// director would silently fall back to stock forces.
+inline bool canSupplyMission(const Formation& f, Side side) {
+    return f.valid && f.side == uint8_t(side) && f.posture != uint8_t(Posture::Depleted) &&
+           f.totalAlive() > 0 && (side == Side::Blue || hasNativePlatoon(f));
+}
+
+// Player operations alone may engage a rearguard when every regular unit is
+// unavailable. Keep the same unit through deployment and loss accounting.
+inline int pickMissionFormation(const Formation oob[kMaxFormations], Side side, int front,
+                                int assigned = -1) {
+    if (assigned >= 0 && assigned < kMaxFormations && canSupplyMission(oob[assigned], side))
+        return assigned;
+    int best = -1, bestRank = 6;
+    for (int i = 0; i < kMaxFormations; ++i) {
+        const auto& f = oob[i];
+        if (!canSupplyMission(f, side)) continue;
+        int rank = (f.combatCapable() ? 0 : 3) +
+                   (f.front == front ? 0 : f.front == kFrontReserve ? 1 : 2);
+        if (rank < bestRank) { best = i; bestRank = rank; }
+    }
+    return best;
 }
 
 } // namespace m1::dynamic

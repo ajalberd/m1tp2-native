@@ -121,6 +121,7 @@ struct ParsedBattle {
     bool hasBlueFixedWing = false;
     bool hasBlueUav = false;
     bool hasRedArty = false;
+    int firstRedAirPid = 0;
     int blueObjX = 0, blueObjZ = 0;
     int blueX = 0, blueZ = 0, blueHdg = 0;
     bool hasBlue = false;
@@ -714,6 +715,18 @@ static bool IsBlueFixedWingSupport(int pid) { return pid == 19 || pid == 24 || p
 static bool IsBlueUavSupport(int pid)       { return pid == 20 || pid == 91; }
 static bool IsBlueArtySupport(int pid)      { return (pid >= 84 && pid <= 88) || pid == 106; }
 static bool IsRedAirSupport(int pid)        { return (pid >= 61 && pid <= 65) || pid == 96; }
+
+// Use the same decision for the briefing and the generated SUPPORT records.
+static int PlannedRedAir(const DirectorOpOffer& op, int stockPid) {
+    if (op.difficulty == OP_DIFF_EASY) return 0;
+    if (op.difficulty == OP_DIFF_MEDIUM && (op.opKind == 1 || op.opKind == 2 || op.opKind == 7)) return 0;
+    if (op.difficulty == OP_DIFF_HARD) {
+        if (op.airPolicy == AIR_POLICY_FULL) return 0;
+        if (op.airPolicy == AIR_POLICY_DENIED) return 96;
+    }
+    return stockPid;
+}
+
 static bool IsRedArtySupport(int pid)       { return (pid >= 92 && pid <= 95) || pid == 107; }
 static bool IsBluePlatoonId(int pid) {
     return (pid <= 34) || (pid >= 79 && pid <= 91) || (pid >= 99 && pid <= 102) || pid == 104 || pid == 106;
@@ -922,8 +935,10 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
         }
         if (l.rfind("SUPPORT:", 0) == 0) {
             int spid = 0, sx = 0, sz = 0, sh = 0, sf = 0, stx = 0, stz = 0, sc7 = 0, sc8 = 0;
-            if (std::sscanf(l.c_str(), "SUPPORT: %d %d %d %d %d %d %d %d %d",
-                            &spid, &sx, &sz, &sh, &sf, &stx, &stz, &sc7, &sc8) == 9) {
+            int fields = std::sscanf(l.c_str(), "SUPPORT: %d %d %d %d %d %d %d %d %d",
+                                     &spid, &sx, &sz, &sh, &sf, &stx, &stz, &sc7, &sc8);
+            if (fields >= 1 && !out.firstRedAirPid && IsRedAirSupport(spid)) out.firstRedAirPid = spid;
+            if (fields == 9) {
                 if (IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
                     out.usedBlueSupSlots |= (1u << sc8);
                 } else if (!IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
@@ -1179,6 +1194,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
                           o.posture, origGx, origGz, o.objGridX, o.objGridZ);
             }
         }
+        o.enemyAirPid = PlannedRedAir(o, g_parsed.firstRedAirPid);
         if (g_board.offerCount < 4) g_board.offers[g_board.offerCount++] = o;
     };
 
@@ -1551,7 +1567,15 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     const int finalRedX  = ClampGrid(pb.redX + shiftX);
     const int finalRedZ  = ClampGrid(pb.redZ + shiftZ);
     const bool defending = (sel.opKind == 6 || sel.opKind == 9 || (hasDyn && dynM->opKind == 2));
-    const int effectiveOpKind = (defending && sel.opKind != 6 && sel.opKind != 9) ? 6 : sel.opKind;
+    int effectiveOpKind = (defending && sel.opKind != 6 && sel.opKind != 9) ? 6 : sel.opKind;
+    // The stock objective may be hundreds of grid squares from the actual sector.
+    // Only a seizure at an airfield can earn airbase control.
+    if (hasDyn && !defending && (sel.opKind == 3 || sel.opKind == 4 || sel.opKind == 5)) {
+        if (dynM->sectorKind == uint8_t(dynamic::SectorKind::Airfield) && dynM->opKind == 3)
+            effectiveOpKind = 3;
+        else if (sel.opKind == 3)
+            effectiveOpKind = 4;
+    }
     const bool spoiling = isDefenseBoard && !defending;
 
     float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
@@ -1583,6 +1607,7 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     out.attackHdgDeg = attackHeading;
     auto resolveLiveSite = [&]() -> int {
         if (defending) return (effectiveOpKind == 6) ? 10 : 0;
+        if (effectiveOpKind == 3) return 0; // existing runway
         if (sel.needsLiveSite && sel.liveSiteType > 0) return sel.liveSiteType;
         if (hasDyn) {
             auto sk = static_cast<dynamic::SectorKind>(dynM->sectorKind);
@@ -1653,6 +1678,16 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int finalRedZ  = layout.redGridZ;
     const bool defending = layout.defending;
     const int effectiveOpKind = layout.effectiveOpKind;
+    // Resolve the after-action from the operation actually fought.
+    g_activeOffer.opKind = effectiveOpKind;
+    if (effectiveOpKind != sel.opKind) {
+        g_activeOffer.landmarkType = effectiveOpKind == 3 ? 4 : layout.siteType;
+        std::snprintf(g_activeOffer.rewardNote, sizeof g_activeOffer.rewardNote, "%s",
+                      effectiveOpKind == 3 ? "Win to gain airbase control for 3 turns" : "Win to gain front momentum");
+        std::snprintf(g_activeOffer.hvts, sizeof g_activeOffer.hvts, "%s",
+                      effectiveOpKind == 3 ? "Dug-in tanks, SAMs and infantry" : "Armor and mechanized forces");
+        std::snprintf(g_activeOffer.summary, sizeof g_activeOffer.summary, "%s", dynMission.title);
+    }
     const bool spoiling = layout.spoiling;
     float dirX = float((defending ? finalRedX : finalObjX) - finalBlueX);
     float dirZ = float((defending ? finalRedZ : finalObjZ) - finalBlueZ);
@@ -1921,7 +1956,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         } else if (sel.airPolicy == AIR_POLICY_DENIED) {
             // IADS Active: enemy Su-25 CAS threatens un-suppressed Hard assaults!
             hasInjectedRedCas = true;
-            addRedAirSupport(96);
+            addRedAirSupport(sel.enemyAirPid);
         }
     }
     if (hasReconIntel && !g_parsed.hasBlueUav) {
@@ -2031,15 +2066,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     if (sel.airPolicy == AIR_POLICY_HELI_ONLY && IsBlueFixedWingSupport(spid)) {
                         continue; // Strip Fixed-Wing CAS on Hard when IADS is only DEGRADED (Heli-Only)
                     }
-                    if (sel.airPolicy == AIR_POLICY_FULL && IsRedAirSupport(spid)) {
-                        continue; // Friendly air superiority suppresses OPFOR CAS
-                    }
                 }
                 if (IsRedAirSupport(spid)) {
-                    // Keep Easy and offensive Medium shaping raids focused on ground/HVT combat (no surprise Mi-28 wipe)
-                    bool stripMedShapingAir = (sel.difficulty == OP_DIFF_MEDIUM &&
-                                               (sel.opKind == 1 || sel.opKind == 2 || sel.opKind == 7));
-                    if (sel.difficulty == OP_DIFF_EASY || stripMedShapingAir || sawRedCas) continue;
+                    if (spid != sel.enemyAirPid || sawRedCas) continue;
                     sawRedCas = true;
                 }
                 if (IsRedArtySupport(spid)) {
@@ -2184,14 +2213,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                   hasDynMission && dynMission.title[0] ? dynMission.title : sel.title);
     std::snprintf(g_activeOp.landmark, sizeof g_activeOp.landmark, "%s",
                   hasDynMission && dynMission.sectorName[0] ? dynMission.sectorName : sel.landmark);
-    std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s",
-                  (defending && effectiveOpKind != sel.opKind) ? "Incoming OPFOR armor and mechanized forces" : sel.hvts);
+    std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", g_activeOffer.hvts);
     std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
     SyncRequisitionSummaryLocked();
     std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s",
                   (defending && effectiveOpKind != sel.opKind) ? "Organic Fire Support + M109A6 HE" : sel.supportNote);
-    std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", sel.rewardNote);
-    std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", sel.summary);
+    std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", g_activeOffer.rewardNote);
+    std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", g_activeOffer.summary);
     std::snprintf(g_activeOp.world, sizeof g_activeOp.world, "%s", g_parsed.world.c_str());
     g_activeOp.objGridX = finalObjX;
     g_activeOp.objGridZ = finalObjZ;

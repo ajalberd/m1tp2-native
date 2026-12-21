@@ -531,7 +531,7 @@ int Map::overlay(bool hovered, bool click) {
         }
     }
     auto target = project({objX * .1f, objZ * .1f});
-    bool showTarget = !onSector && objX > 0 && objZ > 0 && visible(target, .7f * e);
+    bool showTarget = selected >= 0 && !onSector && objX > 0 && objZ > 0 && visible(target, .7f * e);
     Color gold = paper ? rgb(0x8c3812) : rgb(0xffcb69);
     if (showTarget) {
         float r = .62f * e;
