@@ -915,6 +915,7 @@
         });
         ctx.stroke();
       }
+      ctx.save();
       for (const s of state.data.sectors) {
         const [px, py] = w2s(s.gx * 100, s.gz * 100);
         const col = s.owner === 'blue' ? '#46a0ff' : s.owner === 'red' ? '#e8544c' : '#ffd24c';
@@ -934,6 +935,7 @@
         ctx.textBaseline = 'middle';
         ctx.fillText(s.name, px, ly + 7);
       }
+      ctx.restore();
     }
 
     // All 20 Dynamic Campaign 10 km x 10 km battle boxes (shows exactly where battles occur!)
