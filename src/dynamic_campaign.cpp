@@ -304,6 +304,8 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
         s->ensureWorld();
         bool changed = tick.changed;
         const std::string previousIntel = s->economy.lastEventText;
+        uint8_t prevCtrl[kMaxSectors]{};
+        for (int i = 0; i < kMaxSectors; ++i) prevCtrl[i] = s->sectors[i].control;
         Commitments busy = 0;
         if (hadLosses) {
             const ActiveMission committed = g_committedMission;
@@ -318,6 +320,8 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             g_lastReport.spentCp = int16_t(cpSpent);
             g_lastReport.spentSalvage = int16_t(salvageSpent);
             g_lastReport.ticksFired = int16_t(tick.ticksElapsed);
+            g_lastReport.hasPrevControl = true;
+            std::memcpy(g_lastReport.prevControl, prevCtrl, sizeof prevCtrl);
             const auto& rep = g_lastReport;
             LogPrintf("[DYNAMIC] BLUE %s: -%d (%d/%d left), battlefield=%d\n", rep.blueName,
                       rep.blueLosses, rep.blueAlive, rep.blueMax, battle.blueTotal);
@@ -406,6 +410,8 @@ int restAndRefit(int hours) {
     int ticks = 0;
     if (s) {
         s->ensureWorld();
+        uint8_t prevCtrl[kMaxSectors]{};
+        for (int i = 0; i < kMaxSectors; ++i) prevCtrl[i] = s->sectors[i].control;
         int32_t from = tick.fromTick;
         ticks = s->clock.addRest(hours);
         s->economy.restCount = uint16_t(std::min(65535, int(s->economy.restCount) + 1));
@@ -413,6 +419,8 @@ int restAndRefit(int hours) {
         for (int32_t t = from + 1; t <= s->clock.lastTick; ++t) {
             expired += runOneTickLocked(*s, t);
         }
+        g_lastReport.hasPrevControl = true;
+        std::memcpy(g_lastReport.prevControl, prevCtrl, sizeof prevCtrl);
         s->repairMissionBoard();
         char msg[96];
         std::snprintf(msg, sizeof msg, "Rested %dh. Repairs and supply progressed. Operations expired: %d.", hours, expired);

@@ -54,6 +54,7 @@ struct Input {
     int repairHours[4]{};
     bool damaged = false, rushRepairs = false;
     const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for Tactical Map window
+    const dynamic::LastBattleReport* lastReport = nullptr; // optional round-over-round delta for map shading
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
 

@@ -54,6 +54,8 @@ struct LastBattleReport {
     int16_t redAlive    = 0;
     int16_t redMax      = 0;
     int16_t ticksFired  = 0;
+    bool    hasPrevControl = false;
+    uint8_t prevControl[kMaxSectors]{};
     char    title[36]{};
     char    sectorName[16]{};
     char    blueName[24]{};

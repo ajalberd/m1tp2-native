@@ -348,6 +348,12 @@ int main(int argc, char** argv) {
     rep.redAlive = 20;
     rep.redMax = 25;
     rep.ticksFired = 1;
+    rep.hasPrevControl = true;
+    for (int i = 0; i < dynamic::kMaxSectors; ++i) rep.prevControl[i] = state.sectors[i].control;
+    // Simulate a clear round-over-round delta: North gained ground, South lost ground.
+    state.sectors[2].control = 92; state.sectors[2].owner = uint8_t(dynamic::SectorOwner::Blue);
+    state.sectors[3].control = 42; state.sectors[3].owner = uint8_t(dynamic::SectorOwner::Contested);
+    state.sectors[17].control = 18; state.sectors[17].owner = uint8_t(dynamic::SectorOwner::Red);
     std::strcpy(rep.title, "Hold Bydgoszcz Hub");
     std::strcpy(rep.sectorName, "Bydgoszcz Hub");
     std::strcpy(rep.blueName, "1st Cav Armor Bn");

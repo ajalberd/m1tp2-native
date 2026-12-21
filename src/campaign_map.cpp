@@ -148,6 +148,23 @@ void Sheet::load(const Input& in, int theme) {
         rgb(0x8a7e57), // 4 transg
         rgb(0x7c6a4b), // 5 rockg
     };
+    static constexpr Color kDesertTiles[6] = {
+        rgb(0xc8b282), // 0 sandlt
+        rgb(0xb59c6c), // 1 sanddk
+        rgb(0xd4bf8f), // 2 dunelt
+        rgb(0xa88f62), // 3 wadidk
+        rgb(0xbeaa7e), // 4 scrub
+        rgb(0x9a825c), // 5 rock
+    };
+    auto isDesertName = [](const char* str) {
+        if (!str || !str[0]) return false;
+        std::string lo;
+        for (const char* q = str; *q; ++q) lo += char(*q >= 'A' && *q <= 'Z' ? *q + 32 : *q);
+        return lo.find("iraq") != std::string::npos || lo.find("egypt") != std::string::npos ||
+               lo.find("lybia") != std::string::npos || lo.find("ntc") != std::string::npos;
+    };
+    const bool desertWorld = isDesertName(in.board.world) || isDesertName(in.worldDir);
+    const Color* classicTiles = desertWorld ? kDesertTiles : kClassicTiles;
     for (int y = 0; y < n; ++y)
         for (int x = 0; x < n; ++x) {
             int ix = std::min(x / factor, 254), iy = std::min(y / factor, 254);
@@ -178,36 +195,39 @@ void Sheet::load(const Input& in, int theme) {
                 auto tileColor = [&](int idx) {
                     int tLo = std::min(int(terrain[idx] & 15), 5);
                     int tHi = std::min(int((terrain[idx] >> 8) & 15), 5);
-                    return blendColor(kClassicTiles[tLo], kClassicTiles[tHi], .5f);
+                    return blendColor(classicTiles[tLo], classicTiles[tHi], .5f);
                 };
                 // Bilinearly blend neighboring terrain tiles to avoid visible square grid seams
                 // while keeping the crisp 1998 ordered-dither forest canopy below.
                 Color base = blendColor(blendColor(tileColor(i), tileColor(i + 1), u),
                                         blendColor(tileColor(i + 256), tileColor(i + 257), u), v);
-                // Hypsometric elevation ramp matching the sunlit Polish ridges in the 1998 map.
+                // Hypsometric elevation ramp (warm desert escarpments vs sunlit Polish ridges).
                 float hn = std::clamp((h - hMin) / hRange, 0.f, 1.f);
                 if (hn > .44f) {
                     float tHigh = std::clamp((hn - .44f) / .44f, 0.f, 1.f);
-                    base = blendColor(base, hn > .74f ? rgb(0xc7b58a) : rgb(0xa8976b), tHigh * .76f);
+                    Color hi1 = desertWorld ? rgb(0xdcc796) : rgb(0xc7b58a);
+                    Color hi0 = desertWorld ? rgb(0xc3ab7a) : rgb(0xa8976b);
+                    base = blendColor(base, hn > .74f ? hi1 : hi0, tHigh * (desertWorld ? .58f : .76f));
                 } else if (hn < .22f) {
-                    base = blendColor(base, rgb(0x3a4329), (.22f - hn) * 1.1f);
+                    base = blendColor(base, desertWorld ? rgb(0x8f7b54) : rgb(0x3a4329), (.22f - hn) * (desertWorld ? .65f : 1.1f));
                 }
                 // Directional NW hillshade + crisp topographic contour lines.
-                float shade = std::clamp(slope, -20.f, 20.f) * 2.15f + grain * 4.5f;
+                float shade = std::clamp(slope, -20.f, 20.f) * (desertWorld ? 1.85f : 2.15f) + grain * 4.5f;
                 float interval = hRange / 9.f;
                 float ct = (h - hMin) / interval;
                 float cDist = std::abs(ct - std::round(ct)) * interval;
                 if (cDist < interval * .055f) shade -= 15.f * (1.f - cDist / (interval * .055f));
-                // Stippled 1998 pine forest canopy using ordered 2x2 dither (pixel-level, organic edge).
+                // Stippled canopy / desert scrub using ordered 2x2 dither.
                 static constexpr float kBayer[4] = {.12f, .62f, .87f, .37f};
                 float bayer = kBayer[(y & 1) * 2 + (x & 1)];
                 float woods = std::clamp((woodFrac - .24f) * 2.3f + grain * .12f, 0.f, 1.f);
                 if (woods > .15f) {
                     bool darkDot = woods > bayer;
-                    Color fCol = darkDot ? rgb(0x1b2e16) : rgb(0x364d2a);
-                    base = blendColor(base, fCol, std::clamp(woods * 1.25f, 0.f, .92f));
-                    shade *= (1.f - woods * .45f);
-                } else if (sample(&Sample::tree) > .42f && ((x + y) & 1) == 0 && grain > -.2f) {
+                    Color fCol = desertWorld ? (darkDot ? rgb(0x7c7249) : rgb(0x98895c))
+                                             : (darkDot ? rgb(0x1b2e16) : rgb(0x364d2a));
+                    base = blendColor(base, fCol, std::clamp(woods * (desertWorld ? .72f : 1.25f), 0.f, .92f));
+                    shade *= (1.f - woods * (desertWorld ? .25f : .45f));
+                } else if (!desertWorld && sample(&Sample::tree) > .42f && ((x + y) & 1) == 0 && grain > -.2f) {
                     // Subtle hedgerow/treeline stipple along real battle treelines.
                     base = blendColor(base, rgb(0x283a20), .44f);
                 }
@@ -256,6 +276,7 @@ struct Map {
     const DirectorOpOffer& order;
     const Ink& p;
     const char* worldName;
+    const LastBattleReport* lastReport;
     View& view;
     ImVec2 pos, size;
     float e, scale;
@@ -452,36 +473,117 @@ void Map::base() {
     }
 }
 
-// Interpolate the line of contact between active sectors. The lateral bands
-// and unit counters indicate corridor assignments, not observed coordinates.
+// Interpolate the line of contact smoothly from each corridor's sector control (0..100%),
+// shade NATO (west) blue and OPFOR (east) red, and highlight round-over-round territory
+// gains in a lighter/brighter team tint so progress across all 4 fronts reads at a glance.
 void Map::front() {
-    std::array<ImVec2, 4> points;
-    for (int i = 0; i < 4; ++i) {
-        int idx = activeSectorForFront(s.sectors, i);
-        if (idx < 0 || !s.sectors[idx].valid) return;
-        points[i] = point(idx);
-    }
-    std::sort(points.begin(), points.end(), [](auto a, auto b) { return a.y < b.y; });
-    auto xAt = [&](float y) {
-        if (y <= points[0].y) return points[0].x;
+    auto buildCurve = [&](const uint8_t ctrl[kMaxSectors], std::array<ImVec2, 4>& outPts) -> bool {
+        for (int f = 0; f < 4; ++f) {
+            float sum = 0.f;
+            int validCnt = 0;
+            for (int d = 0; d < kSectorsPerFront; ++d) {
+                int idx = f * kSectorsPerFront + d;
+                if (idx >= kMaxSectors || !s.sectors[idx].valid) continue;
+                sum += float(ctrl[idx]) * 0.01f;
+                ++validCnt;
+            }
+            if (validCnt < kSectorsPerFront) {
+                int idx = activeSectorForFront(s.sectors, f);
+                if (idx < 0 || !s.sectors[idx].valid) return false;
+                outPts[f] = point(idx);
+                continue;
+            }
+            auto secKm = [&](int d) {
+                const auto& sc = s.sectors[f * kSectorsPerFront + d];
+                return ImVec2{sc.gx * .1f, sc.gz * .1f};
+            };
+            ImVec2 km{};
+            if (sum < 0.5f) {
+                ImVec2 s0 = secKm(0);
+                float t = std::clamp(sum / 0.5f, 0.f, 1.f);
+                km = {std::lerp(0.f, s0.x, t), s0.y};
+            } else if (sum > 4.5f) {
+                ImVec2 s4 = secKm(4);
+                float t = std::clamp((sum - 4.5f) / 0.5f, 0.f, 1.f);
+                km = {std::lerp(s4.x, extent, t), s4.y};
+            } else {
+                float u = std::clamp(sum - 0.5f, 0.f, 4.f);
+                int i0 = std::min(int(u), 3);
+                float t = u - float(i0);
+                ImVec2 a = secKm(i0), b = secKm(i0 + 1);
+                km = {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+            }
+            outPts[f] = project(km);
+        }
+        std::sort(outPts.begin(), outPts.end(), [](auto a, auto b) { return a.y < b.y; });
+        return true;
+    };
+
+    uint8_t curCtrl[kMaxSectors]{};
+    for (int i = 0; i < kMaxSectors; ++i) curCtrl[i] = s.sectors[i].control;
+    std::array<ImVec2, 4> curPts{};
+    if (!buildCurve(curCtrl, curPts)) return;
+
+    std::array<ImVec2, 4> prevPts{};
+    const bool hasDelta = lastReport && lastReport->hasPrevControl && buildCurve(lastReport->prevControl, prevPts);
+
+    auto evalX = [](const std::array<ImVec2, 4>& pts, float y) {
+        if (y <= pts[0].y) return pts[0].x;
         for (int i = 1; i < 4; ++i)
-            if (y <= points[i].y) {
-                auto a = points[i - 1], b = points[i];
+            if (y <= pts[i].y) {
+                auto a = pts[i - 1], b = pts[i];
                 float t = (y - a.y) / std::max(1.f, b.y - a.y);
                 t = t * t * (3 - 2 * t);
                 return std::lerp(a.x, b.x, t);
             }
-        return points[3].x;
+        return pts[3].x;
     };
+
+    // Translucent team control washes + brighter/lighter round-over-round delta strip.
+    const Color blueWash  = alpha(paper ? rgb(0x2870c8) : rgb(0x2674d8), paper ? 38 : classic ? 46 : 42);
+    const Color redWash   = alpha(paper ? rgb(0xc43a32) : rgb(0xd4362e), paper ? 36 : classic ? 44 : 40);
+    const Color blueDelta = alpha(paper ? rgb(0x52c4ff) : rgb(0x7ee2ff), paper ? 105 : 118);
+    const Color redDelta  = alpha(paper ? rgb(0xff8478) : rgb(0xff9e92), paper ? 105 : 118);
+    const Color blueHatch = alpha(rgb(0xc8f4ff), paper ? 95 : 130);
+    const Color redHatch  = alpha(rgb(0xffd2cc), paper ? 95 : 130);
+    const Color prevLineC = alpha(paper ? rgb(0x3a3228) : rgb(0xf0ead2), 135);
+
     float step = .22f * e;
     for (int i = 0; pos.y + i * step < end().y; ++i) {
         float y = pos.y + i * step;
-        ImVec2 a{xAt(y), y}, b{xAt(y + step), y + step};
+        float y2 = std::min(end().y, y + step);
+        ImVec2 a{evalX(curPts, y), y}, b{evalX(curPts, y2), y2};
         float mid = std::clamp((a.x + b.x) * .5f, pos.x, end().x);
-        dl->AddRectFilled({pos.x, y}, {mid, b.y}, alpha(p.blue, 10));
-        dl->AddRectFilled({mid, y}, {end().x, b.y}, alpha(p.red, 14));
-        dl->AddLine(a, b, alpha(p.front, 50), e * .52f);
-        if (i % 5 < 3) dl->AddLine(a, b, p.front, .135f * e);
+
+        if (hasDelta) {
+            ImVec2 pa{evalX(prevPts, y), y}, pb{evalX(prevPts, y2), y2};
+            float pmid = std::clamp((pa.x + pb.x) * .5f, pos.x, end().x);
+            float diff = mid - pmid;
+            if (diff > 1.5f) {
+                // NATO gained territory: steady blue west of old FEBA, lighter sky-blue in [old..new], red east.
+                if (pmid > pos.x) dl->AddRectFilled({pos.x, y}, {pmid, y2}, blueWash);
+                dl->AddRectFilled({pmid, y}, {mid, y2}, blueDelta);
+                if (i % 3 == 0) dl->AddLine({pmid, y}, {mid, y}, blueHatch, 1.f);
+                if (mid < end().x) dl->AddRectFilled({mid, y}, {end().x, y2}, redWash);
+                if (i % 4 < 2) dl->AddLine(pa, pb, prevLineC, std::max(1.f, .09f * e));
+            } else if (diff < -1.5f) {
+                // OPFOR gained territory: blue west of new FEBA, lighter coral-red in [new..old], steady red east.
+                if (mid > pos.x) dl->AddRectFilled({pos.x, y}, {mid, y2}, blueWash);
+                dl->AddRectFilled({mid, y}, {pmid, y2}, redDelta);
+                if (i % 3 == 0) dl->AddLine({mid, y}, {pmid, y}, redHatch, 1.f);
+                if (pmid < end().x) dl->AddRectFilled({pmid, y}, {end().x, y2}, redWash);
+                if (i % 4 < 2) dl->AddLine(pa, pb, prevLineC, std::max(1.f, .09f * e));
+            } else {
+                if (mid > pos.x) dl->AddRectFilled({pos.x, y}, {mid, y2}, blueWash);
+                if (mid < end().x) dl->AddRectFilled({mid, y}, {end().x, y2}, redWash);
+            }
+        } else {
+            if (mid > pos.x) dl->AddRectFilled({pos.x, y}, {mid, y2}, blueWash);
+            if (mid < end().x) dl->AddRectFilled({mid, y}, {end().x, y2}, redWash);
+        }
+        // Crisp live FEBA frontline
+        dl->AddLine(a, b, alpha(p.front, 58), e * .50f);
+        if (i % 5 < 3) dl->AddLine(a, b, p.front, .14f * e);
     }
 }
 
@@ -1362,8 +1464,8 @@ int draw(const Input& in, int theme, View& view, ImVec2 pos, ImVec2 size, float 
     bound(view.center.x, size.x);
     bound(view.center.y, size.y);
     Map m{*in.strategic, in.board.offers[in.board.selectedIdx], inks[theme - FieldMap], in.board.world,
-          view,          pos,                                     size,                   em,
-          scale,         theme == FieldMap,                       theme == Classic1998};
+          in.lastReport, view,                                   pos,                    size,
+          em,            scale,                                  theme == FieldMap,      theme == Classic1998};
     m.dl->PushClipRect(pos, m.end(), true);
     m.base();
     m.front();

@@ -1355,6 +1355,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
     dummyBoard.selectedIdx = 0;
     std::snprintf(dummyBoard.world, sizeof dummyBoard.world, "%s", in.world && in.world[0] ? in.world : "poland");
     Input fakeIn{dummyBoard, &in.strategic, in.worldDir ? in.worldDir : "", nullptr, 0, 15};
+    fakeIn.lastReport = in.report;
     fakeIn.resolveWorldFile = in.resolveWorldFile;
     Screen ui{fakeIn, dummyBoard, &in.strategic, p, faces[theme], theme, e};
     ui.selected = selectedMission(in.strategic);

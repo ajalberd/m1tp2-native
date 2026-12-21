@@ -446,6 +446,8 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         }
     }
     campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count, deploy::requested()};
+    dynamic::LastBattleReport lastRep{};
+    if (dynamicMode && dynamic::lastReport(lastRep)) input.lastReport = &lastRep;
     if (hasPreview) input.preview = &battlePreview;
     input.resolveWorldFile = [](const char* dir, const char* world, const char* name) {
         std::string path;
