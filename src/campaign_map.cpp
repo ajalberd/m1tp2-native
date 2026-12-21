@@ -653,30 +653,160 @@ int Map::overlay(bool hovered, bool click) {
     if (hit >= 0 && (!view.measuring || click)) {
         if (click) view.measuring = false;
         auto& sec = s.sectors[hit];
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {.68f * e, .5f * e});
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(29 * e, ImGui::GetIO().DisplaySize.x * .85f));
-        ImGui::Text("%s   /   %s    %04d %04d", sec.name, sectorKindName(sec.kind), sec.gx, sec.gz);
-        ImGui::Text("%s   /   NATO control %d%%   /   Damage %d%%", sectorOwnerName(sec.owner), sec.control,
-                    sec.damage);
-        if (formation >= 0) ImGui::Text("Assigned to corridor    %s", s.formations[formation].name);
+        const int activeMission = numbers[hit];
+        int missionIdx = -1;
         for (int i = 0; i < kMaxMissions; ++i) {
-            auto& m = s.missions[i];
-            if (!m.valid || m.front != sec.front) continue;
-            if (m.blueFormation < kMaxFormations) {
-                auto& f = s.formations[m.blueFormation];
-                ImGui::Text("NATO    %s   %d/%d", f.name, f.totalAlive(), f.totalMax());
+            if (s.missions[i].valid && s.missions[i].front == sec.front) {
+                missionIdx = i;
+                break;
             }
-            if (m.redFormation < kMaxFormations)
-                ImGui::Text("OPFOR   %s   ~%d vehicles", s.formations[m.redFormation].name, m.estimatedEnemy);
-            ImGui::Text("Select %d    %s", i + 1, m.title);
-            if (click) answer = i;
-            break;
         }
-        ImGui::PopTextWrapPos();
+        if (click && missionIdx >= 0) answer = missionIdx;
+
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const float tipW = std::min(19.5f * e, ImGui::GetIO().DisplaySize.x * .82f);
+        const float pad = .42f * e;
+        const float subPad = .48f * e;
+        const Color cardBg = alpha(backing(), 248);
+        const Color subBg = classic ? rgb(0x21281c) : alpha(p.ink, 18);
+        const Color border = alpha(p.ink, 95);
+        const Color subBorder = alpha(p.ink, 52);
+        const Color muted = alpha(p.ink, 165);
+        const Color titleCol = classic ? rgb(0xffcb47) : p.ink;
+        const Color ownerCol = sec.owner == 0 ? p.blue : sec.owner == 1 ? p.red : p.front;
+        const char* ownerText = sec.owner == 0 ? "NATO" : sec.owner == 1 ? "OPFOR" : "CONTESTED";
+        const int natoPct = std::clamp(int(sec.control), 0, 100);
+        const int opforPct = 100 - natoPct;
+
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, cardBg);
+        ImGui::PushStyleColor(ImGuiCol_Border, border);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, classic ? 0.f : .18f * e);
+        ImGui::BeginTooltip();
+        auto* tdl = ImGui::GetWindowDrawList();
+        auto drawBox = [&](ImVec2 p0, ImVec2 p1, Color fill, Color line, float rad = 0) {
+            tdl->AddRectFilled(p0, p1, fill, rad);
+            tdl->AddRect(p0, p1, line, rad, 0, 1.f);
+        };
+        auto drawPill = [&](ImVec2 rightTop, const char* txt, Color fg, Color bgFill) {
+            float fs = .66f * e;
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0, txt);
+            float pw = ts.x + .62f * e, ph = ts.y + .22f * e;
+            ImVec2 p0{rightTop.x - pw, rightTop.y};
+            ImVec2 p1{rightTop.x, rightTop.y + ph};
+            tdl->AddRectFilled(p0, p1, bgFill, classic ? 0.f : .1f * e);
+            tdl->AddRect(p0, p1, alpha(fg, 165), classic ? 0.f : .1f * e, 0, 1.f);
+            tdl->AddText(ImGui::GetFont(), fs, {p0.x + .31f * e, p0.y + .11f * e}, fg, txt);
+        };
+        auto drawTextAt = [&](ImVec2 posT, float fs, Color col, const char* txt) {
+            tdl->AddText(ImGui::GetFont(), fs, posT, col, txt);
+        };
+        auto textW = [&](float fs, const char* txt) {
+            return ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0, txt).x;
+        };
+        auto fitTextAt = [&](ImVec2 posT, float maxW, float fs, Color col, const char* txt) {
+            float tw = textW(fs, txt);
+            float useFs = (tw > maxW && maxW > 8.f) ? fs * std::max(.72f, maxW / tw) : fs;
+            tdl->AddText(ImGui::GetFont(), useFs, posT, col, txt);
+        };
+
+        // Header sub-card: name + owner pill, kind/grid/damage, dual control bar.
+        const ImVec2 base = ImGui::GetCursorScreenPos();
+        float curY = base.y;
+        const float hCardH = 4.0f * e;
+        drawBox({base.x, curY}, {base.x + tipW, curY + hCardH}, subBg, subBorder, classic ? 0.f : .12f * e);
+        drawTextAt({base.x + subPad, curY + .36f * e}, 1.02f * e, titleCol, sec.name);
+        drawPill({base.x + tipW - subPad, curY + .36f * e}, ownerText, ownerCol,
+                 alpha(ownerCol, classic ? 42 : 34));
+
+        char metaL[64], metaR[64];
+        std::snprintf(metaL, sizeof metaL, "%s",
+                      (sec.kind == int(SectorKind::City) && sec.value >= 3) ? "Major City" : sectorKindName(sec.kind));
+        if (sec.damage > 0)
+            std::snprintf(metaR, sizeof metaR, "Grid %04d %04d  ·  Dmg %d%%", sec.gx, sec.gz, sec.damage);
+        else
+            std::snprintf(metaR, sizeof metaR, "Grid %04d %04d", sec.gx, sec.gz);
+        float mfs = .72f * e;
+        drawTextAt({base.x + subPad, curY + 1.56f * e}, mfs, muted, metaL);
+        drawTextAt({base.x + tipW - subPad - textW(mfs, metaR), curY + 1.56f * e}, mfs, muted, metaR);
+
+        char nLbl[32], rLbl[32];
+        std::snprintf(nLbl, sizeof nLbl, "NATO %d%%", natoPct);
+        std::snprintf(rLbl, sizeof rLbl, "OPFOR %d%%", opforPct);
+        float blfs = .66f * e;
+        drawTextAt({base.x + subPad, curY + 2.52f * e}, blfs, p.blue, nLbl);
+        drawTextAt({base.x + tipW - subPad - textW(blfs, rLbl), curY + 2.52f * e}, blfs, p.red, rLbl);
+        float bx0 = base.x + subPad, bx1 = base.x + tipW - subPad, by0 = curY + 3.28f * e, by1 = curY + 3.62f * e;
+        float splitX = bx0 + (bx1 - bx0) * (natoPct / 100.f);
+        tdl->AddRectFilled({bx0, by0}, {bx1, by1}, alpha(p.red, 210));
+        if (natoPct > 0) tdl->AddRectFilled({bx0, by0}, {splitX, by1}, alpha(p.blue, 235));
+        tdl->AddRect({bx0, by0}, {bx1, by1}, subBorder, 0.f, 0, 1.f);
+        curY += hCardH + .34f * e;
+
+        // Force VS boxes (deduplicated: omit redundant "Assigned to corridor" when mission card shows both).
+        if (missionIdx >= 0) {
+            const auto& m = s.missions[missionIdx];
+            const float vsGap = 1.65f * e;
+            const float boxW = (tipW - vsGap) * .5f;
+            const float boxH = 2.65f * e;
+            ImVec2 l0{base.x, curY}, l1{base.x + boxW, curY + boxH};
+            ImVec2 r0{base.x + boxW + vsGap, curY}, r1{base.x + tipW, curY + boxH};
+            drawBox(l0, l1, cardBg, subBorder, classic ? 0.f : .1f * e);
+            tdl->AddRectFilled(l0, {l0.x + 2.5f, l1.y}, p.blue);
+            drawBox(r0, r1, cardBg, subBorder, classic ? 0.f : .1f * e);
+            tdl->AddRectFilled(r0, {r0.x + 2.5f, r1.y}, p.red);
+            float vsW = textW(.68f * e, "VS");
+            drawTextAt({base.x + boxW + (vsGap - vsW) * .5f, curY + (boxH - .68f * e) * .5f}, .68f * e, muted, "VS");
+
+            if (m.blueFormation < kMaxFormations) {
+                const auto& bf = s.formations[m.blueFormation];
+                char bsub[48];
+                std::snprintf(bsub, sizeof bsub, "%d/%d veh", bf.totalAlive(), bf.totalMax());
+                fitTextAt({l0.x + subPad, l0.y + .42f * e}, boxW - subPad * 1.6f, .78f * e, p.blue, bf.name);
+                drawTextAt({l0.x + subPad, l0.y + 1.48f * e}, .70f * e, muted, bsub);
+            } else {
+                drawTextAt({l0.x + subPad, l0.y + .42f * e}, .78f * e, p.blue, "NATO Force");
+                drawTextAt({l0.x + subPad, l0.y + 1.48f * e}, .70f * e, muted, "Standby");
+            }
+            if (m.redFormation < kMaxFormations) {
+                const auto& rf = s.formations[m.redFormation];
+                char rsub[48];
+                std::snprintf(rsub, sizeof rsub, "~%d veh", m.estimatedEnemy);
+                fitTextAt({r0.x + subPad, r0.y + .42f * e}, boxW - subPad * 1.6f, .78f * e, p.red, rf.name);
+                drawTextAt({r0.x + subPad, r0.y + 1.48f * e}, .70f * e, muted, rsub);
+            } else {
+                drawTextAt({r0.x + subPad, r0.y + .42f * e}, .78f * e, p.red, "OPFOR");
+                drawTextAt({r0.x + subPad, r0.y + 1.48f * e}, .70f * e, muted, "Unknown");
+            }
+            curY += boxH + .34f * e;
+
+            // Active operation action footer
+            const float footH = 1.65f * e;
+            drawBox({base.x, curY}, {base.x + tipW, curY + footH},
+                    classic ? rgb(0x28301f) : alpha(p.front, 28), alpha(titleCol, 110), classic ? 0.f : .1f * e);
+            char opTxt[96];
+            std::snprintf(opTxt, sizeof opTxt, "Op #%d: %s", missionIdx + 1, m.title);
+            const char* hint = activeMission >= 0 ? "Click" : "Click to select";
+            float hintW = textW(.70f * e, hint);
+            fitTextAt({base.x + subPad, curY + .42f * e}, tipW - subPad * 2.4f - hintW, .78f * e, titleCol, opTxt);
+            drawTextAt({base.x + tipW - subPad - hintW, curY + .46f * e}, .70f * e, muted, hint);
+            curY += footH;
+        } else if (formation >= 0 && s.formations[formation].valid) {
+            const float footH = 1.65f * e;
+            drawBox({base.x, curY}, {base.x + tipW, curY + footH}, subBg, subBorder, classic ? 0.f : .1f * e);
+            char fTxt[96];
+            const auto& f = s.formations[formation];
+            std::snprintf(fTxt, sizeof fTxt, "%s  (%d/%d veh)", f.name, f.totalAlive(), f.totalMax());
+            drawTextAt({base.x + subPad, curY + .42f * e}, .76f * e, f.side == 0 ? p.blue : p.red, fTxt);
+            curY += footH;
+        } else {
+            curY -= .34f * e;
+        }
+        ImGui::Dummy({tipW, curY - base.y});
         ImGui::EndTooltip();
-        ImGui::PopStyleVar();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
     }
     return answer;
 }

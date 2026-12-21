@@ -146,7 +146,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.rewardCp      = int16_t(2 + sec.value + (isMajorCity ? 1 : 0));
             m.expiryPenalty = int16_t(oi == 0 ? (10 + 2 * sec.value) : 6);
             std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
-            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d ctrl (%s probes)", m.expiryPenalty, redF.name);
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl (%s probes)", m.expiryPenalty, redF.name);
         } else if (sec.kind == uint8_t(SectorKind::Depot) || sec.kind == uint8_t(SectorKind::Airfield)) {
             m.opKind        = 3; // High-value objective
             m.priority      = 2;
@@ -163,7 +163,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.expiryPenalty = int16_t(oi == 0 ? 6 : 0);
             std::snprintf(m.title, sizeof m.title, "%s %s", m.opKind == 1 ? "Raid" : "Push", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
-                          m.expiryPenalty > 0 ? "Ignore: -%d ctrl, OPFOR digs in" : "Quiet sector: allied units hold",
+                          m.expiryPenalty > 0 ? "Ignore: -%d%% ctrl, OPFOR digs in" : "Quiet sector: allied units hold",
                           m.expiryPenalty);
         }
     }
@@ -185,7 +185,7 @@ inline int expireMissions(DynamicMission board[kMaxMissions],
             if (sec.control <= 30) sec.owner = uint8_t(SectorOwner::Red);
             else if (sec.control < 70) sec.owner = uint8_t(SectorOwner::Contested);
             char msg[96];
-            std::snprintf(msg, sizeof msg, "Expired: %s (-%d ctrl -> %d%%)", m.title, m.expiryPenalty, sec.control);
+            std::snprintf(msg, sizeof msg, "Expired: %s (-%d%% ctrl -> %d%%)", m.title, m.expiryPenalty, sec.control);
             eco.setEvent(EventKind::MissionExpire, msg);
         }
         m.valid = 0;

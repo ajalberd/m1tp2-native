@@ -577,8 +577,9 @@ void Screen::details(Box b) {
     };
     if (page == TaskForce) {
         text(p.accent, board.useStockAllies ? "Random attachments"
-                                            : fmt("Task force     %d / %d points     %d / 3 platoons", board.reqSpent,
-                                                  board.reqBudget, board.reqCount));
+                                            : fmt("Task force     %d / %d %s     %d / 3 platoons", board.reqSpent,
+                                                  board.reqBudget, board.reqBudget == 1 ? "point" : "points",
+                                                  board.reqCount));
         const char* presets[] = {"Balanced", "Armor", "AA / AT", "Random"};
         for (int i = 0; i < 4; ++i) {
             if (i && ImGui::GetContentRegionAvail().x > 0 &&
@@ -611,7 +612,8 @@ void Screen::details(Box b) {
                         act.pid = unit.pid;
                         act.delta = -1;
                     }
-                    tooltip(fmt("%s   /   %s\n%d points, %d attached", unit.label, unit.role, unit.cost, n));
+                    tooltip(fmt("%s   /   %s\n%d %s, %d attached", unit.label, unit.role, unit.cost,
+                                unit.cost == 1 ? "point" : "points", n));
                     ImGui::PopStyleColor(2);
                     ImGui::PopID();
                 }
@@ -619,75 +621,277 @@ void Screen::details(Box b) {
             }
         }
         if (s) {
+            auto plural = [](int n, const char* one, const char* many) { return n == 1 ? one : many; };
             auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
-            text(p.gold, fmt("Held assets: %d Cities (+%d req pt, +%d CP/d)  |  %d Airbase (+%d%% intel)  |  %d Depots",
-                             tb.cities, tb.reqBudgetBonus(), tb.dailyCpBonus(),
-                             tb.airfields, tb.intelBonus(), tb.depots));
+            text(p.gold, fmt("Held assets: %d %s (+%d req %s, +%d CP/d)  |  %d %s (+%d%% intel)  |  %d %s",
+                             tb.cities, plural(tb.cities, "City", "Cities"),
+                             tb.reqBudgetBonus(), plural(tb.reqBudgetBonus(), "pt", "pts"), tb.dailyCpBonus(),
+                             tb.airfields, plural(tb.airfields, "Airbase", "Airbases"), tb.intelBonus(),
+                             tb.depots, plural(tb.depots, "Depot", "Depots")));
         }
     } else {
+        auto plural = [](int n, const char* one, const char* many) { return n == 1 ? one : many; };
+        auto* cdl = ImGui::GetWindowDrawList();
+        const float cw = std::max(12.f * em, ImGui::GetContentRegionAvail().x);
+        const bool sharp = (theme == Terminal || theme == Classic1998);
+        const float rad = sharp ? 0.f : .14f * em;
+        const float sp = .48f * em;
+        const Color cardBg = (theme == Classic1998) ? rgb(0x20271b) : p.raised;
+        const Color innerBg = p.bg;
+        const Color greenCol = (theme == Atlas) ? rgb(0x2d7a42) : rgb(0x78d980);
+        const Color subLine = fade(p.line, 190);
+        const Color softLine = fade(p.line, 130);
+        auto drawCard = [&](float h) -> ImVec2 {
+            ImVec2 pos = ImGui::GetCursorScreenPos();
+            cdl->AddRectFilled(pos, {pos.x + cw, pos.y + h}, cardBg, rad);
+            cdl->AddRect(pos, {pos.x + cw, pos.y + h}, subLine, rad, 0, 1.f);
+            ImGui::Dummy({cw, h});
+            return pos;
+        };
+        auto drawPill = [&](ImVec2 rightTop, const char* txt, Color fg, float fsScale = .68f, float maxW = 0.f) -> float {
+            float fs = fsScale * em;
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0, txt);
+            if (maxW > 1.f * em && ts.x + .62f * em > maxW) {
+                fs *= std::max(.72f, (maxW - .62f * em) / ts.x);
+                ts = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0, txt);
+            }
+            float pw = ts.x + .62f * em, ph = ts.y + .24f * em;
+            ImVec2 p0{rightTop.x - pw, rightTop.y}, p1{rightTop.x, rightTop.y + ph};
+            cdl->AddRectFilled(p0, p1, fade(fg, theme == Atlas ? 34 : 42), sharp ? 0.f : .1f * em);
+            cdl->AddRect(p0, p1, fade(fg, 165), sharp ? 0.f : .1f * em, 0, 1.f);
+            cdl->AddText(ImGui::GetFont(), fs, {p0.x + .31f * em, p0.y + .12f * em}, fg, txt);
+            return pw;
+        };
+        auto drawTxt = [&](ImVec2 at, float fs, Color col, const char* txt, ImFont* f = nullptr) {
+            cdl->AddText(f ? f : ImGui::GetFont(), fs, at, col, txt);
+        };
+        auto fitTxt = [&](ImVec2 at, float maxW, float fs, Color col, const char* txt, ImFont* f = nullptr) {
+            ImFont* useF = f ? f : ImGui::GetFont();
+            float tw = useF->CalcTextSizeA(fs, FLT_MAX, 0, txt).x;
+            float useS = (tw > maxW && maxW > 8.f) ? fs * std::max(.74f, maxW / tw) : fs;
+            cdl->AddText(useF, useS, at, col, txt);
+        };
+        auto txtW = [&](float fs, const char* txt, ImFont* f = nullptr) {
+            return (f ? f : ImGui::GetFont())->CalcTextSizeA(fs, FLT_MAX, 0, txt).x;
+        };
+        auto addGap = [&](float g) { ImGui::Dummy({1, g}); };
+
         if (s && selected >= 0) {
             const auto& m = s->missions[selected];
             const auto& sec = s->sectors[m.sectorIdx];
             const char* posture = missionPostureLabel(m.opKind);
             static const char* const kCorridorNames[4] = {"RED", "GRN", "YEL", "BLU"};
-            text(p.accent,
-                 fmt("%s    /    %s    /    %d%% NATO control", m.title, posture, sec.control));
-            if (m.front != s->playerFront) {
-                text(p.gold, fmt("Relocates platoon: %s -> %s (%s)",
-                                 kCorridorNames[std::clamp(s->playerFront, 0, 3)],
-                                 kCorridorNames[std::clamp(int(m.front), 0, 3)], sec.name));
-            }
+            const int natoPct = std::clamp(int(sec.control), 0, 100);
+            const int opforPct = 100 - natoPct;
+
+            // --- Card 1: Objective, Landmark & Control Bar ---
+            const bool reloc = (m.front != s->playerFront);
             int bSec = 0, rSec = 0;
             auto outcome = evaluateTheaterOutcome(s->sectors, s->formations, bSec, rSec);
-            if (outcome == TheaterOutcome::NatoVictory)
-                text(p.blue, fmt("THEATER VICTORY    NATO %d / OPFOR %d sectors", bSec, rSec));
-            else if (outcome == TheaterOutcome::OpforVictory)
-                text(p.red, fmt("THEATER DEFEAT    NATO %d / OPFOR %d sectors", bSec, rSec));
-            text(p.ink, fmt("Target    %s (%s)    /    Grid %04d %04d", sec.name, sectorKindName(sec.kind), sec.gx, sec.gz));
-            if (in.preview && in.preview->landmarkTier > 0 && in.preview->landmarkName[0]) {
-                Color lmc = in.preview->landmarkTier >= 3 ? p.gold : p.blue;
-                const char* badge = in.preview->landmarkTier >= 3 ? "MAJOR CITY"
-                                  : in.preview->landmarkTier == 2 ? "KEY LANDMARK" : "LANDMARK";
-                text(lmc, fmt("%s: %s (%.1f km)  -  %s", badge, in.preview->landmarkName,
-                              in.preview->landmarkDistKm,
-                              in.preview->landmarkBonus[0] ? in.preview->landmarkBonus : "Hold this objective"));
+            const bool hasOutcome = (outcome == TheaterOutcome::NatoVictory || outcome == TheaterOutcome::OpforVictory);
+            const bool hasLm = (in.preview && in.preview->landmarkTier > 0 && in.preview->landmarkName[0]);
+            float c1H = (4.15f + (reloc ? 1.04f : 0.f) + (hasOutcome ? 1.08f : 0.f)) * em;
+            ImVec2 c1 = drawCard(c1H);
+            float cy = c1.y + .36f * em;
+
+            Color postCol = (m.opKind == 2) ? p.blue : (m.opKind == 1) ? p.red : p.gold;
+            float pillW = drawPill({c1.x + cw - sp, cy}, posture, postCol, .72f);
+            fitTxt({c1.x + sp, cy - .04f * em}, cw - sp * 2.4f - pillW, 1.04f * em, p.accent, m.title, face.title);
+            cy += 1.32f * em;
+
+            std::string gridStr = fmt("Grid %04d %04d", sec.gx, sec.gz);
+            float gw = txtW(.76f * em, gridStr.c_str());
+            std::string subStr = hasLm
+                ? fmt("%s  ·  %s", sectorKindName(sec.kind),
+                      in.preview->landmarkBonus[0] ? in.preview->landmarkBonus : in.preview->landmarkName)
+                : fmt("%s  ·  %s sector", sectorKindName(sec.kind), sec.name);
+            fitTxt({c1.x + sp, cy}, cw - sp * 2.4f - gw, .78f * em, hasLm && in.preview->landmarkTier >= 3 ? p.gold : p.muted, subStr.c_str());
+            drawTxt({c1.x + cw - sp - gw, cy}, .76f * em, p.muted, gridStr.c_str());
+            cy += 1.00f * em;
+
+            if (reloc) {
+                std::string relTxt = fmt("Relocates platoon: %s -> %s (%s)",
+                                         kCorridorNames[std::clamp(s->playerFront, 0, 3)],
+                                         kCorridorNames[std::clamp(int(m.front), 0, 3)], sec.name);
+                fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .76f * em, p.gold, relTxt.c_str());
+                cy += 1.04f * em;
             }
-            if (m.blueFormation < kMaxFormations)
-                text(p.blue, fmt("NATO    %s", s->formations[m.blueFormation].name));
-            if (m.redFormation < kMaxFormations)
-                text(p.red, fmt("OPFOR    %s    /    Est. %d vehicles (%d%% intel)",
-                                s->formations[m.redFormation].name, m.estimatedEnemy, m.intelConfidence));
-            text(p.ink, fmt("Win +%d CP and push the front.   %s", m.rewardCp, m.consequence));
-            {
-                auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
-                text(p.muted, fmt("Held assets: %d Cities (+%d req pt, +%d CP/d)  /  %d Airbases  /  %d Depots",
-                                  tb.cities, tb.reqBudgetBonus(), tb.dailyCpBonus(), tb.airfields, tb.depots));
+            if (hasOutcome) {
+                std::string outTxt = (outcome == TheaterOutcome::NatoVictory)
+                    ? fmt("THEATER VICTORY: NATO %d / OPFOR %d %s", bSec, rSec, plural(bSec + rSec, "sector", "sectors"))
+                    : fmt("THEATER DEFEAT: NATO %d / OPFOR %d %s", bSec, rSec, plural(bSec + rSec, "sector", "sectors"));
+                fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .78f * em, outcome == TheaterOutcome::NatoVictory ? p.blue : p.red, outTxt.c_str());
+                cy += 1.08f * em;
             }
-            if (o.supportNote[0]) {
-                bool holdFallback = (m.opKind == 2 && o.opKind != 6 && o.opKind != 9);
-                text(p.muted, fmt("Support    %s", holdFallback ? "Organic Fire Support + M109A6 HE" : o.supportNote));
+
+            std::string nLbl = fmt("NATO %d%%", natoPct), rLbl = fmt("OPFOR %d%%", opforPct);
+            drawTxt({c1.x + sp, cy}, .72f * em, p.blue, nLbl.c_str());
+            drawTxt({c1.x + cw - sp - txtW(.72f * em, rLbl.c_str()), cy}, .72f * em, p.red, rLbl.c_str());
+            cy += .84f * em;
+            float bx0 = c1.x + sp, bx1 = c1.x + cw - sp, by0 = cy, by1 = cy + .38f * em;
+            cdl->AddRectFilled({bx0, by0}, {bx1, by1}, fade(p.red, 215));
+            if (natoPct > 0) cdl->AddRectFilled({bx0, by0}, {bx0 + (bx1 - bx0) * (natoPct / 100.f), by1}, fade(p.blue, 240));
+            cdl->AddRect({bx0, by0}, {bx1, by1}, softLine, 0.f, 0, 1.f);
+            addGap(.28f * em);
+
+            // --- Card 2: Forces VS Grid ---
+            const float c2H = 3.65f * em;
+            ImVec2 c2 = drawCard(c2H);
+            const float vsGap = 1.65f * em;
+            const float boxW = (cw - sp * 2.f - vsGap) * .5f;
+            const float boxH = c2H - .62f * em;
+            ImVec2 l0{c2.x + sp, c2.y + .31f * em}, l1{l0.x + boxW, l0.y + boxH};
+            ImVec2 r0{l1.x + vsGap, l0.y}, r1{r0.x + boxW, l1.y};
+            cdl->AddRectFilled(l0, l1, innerBg, rad);
+            cdl->AddRect(l0, l1, softLine, rad, 0, 1.f);
+            cdl->AddRectFilled(l0, {l0.x + 2.8f, l1.y}, p.blue);
+            cdl->AddRectFilled(r0, r1, innerBg, rad);
+            cdl->AddRect(r0, r1, softLine, rad, 0, 1.f);
+            cdl->AddRectFilled(r0, {r0.x + 2.8f, r1.y}, p.red);
+            float vsW = txtW(.70f * em, "VS");
+            drawTxt({l1.x + (vsGap - vsW) * .5f, l0.y + (boxH - .70f * em) * .5f}, .70f * em, p.muted, "VS");
+
+            drawTxt({l0.x + .45f * em, l0.y + .22f * em}, .66f * em, p.muted, "NATO");
+            if (m.blueFormation < kMaxFormations) {
+                const auto& bf = s->formations[m.blueFormation];
+                fitTxt({l0.x + .45f * em, l0.y + .98f * em}, boxW - .75f * em, .86f * em, p.blue, bf.name, face.title);
+                std::string bStat = fmt("%d / %d %s", bf.totalAlive(), bf.totalMax(), plural(bf.totalMax(), "vehicle", "vehicles"));
+                fitTxt({l0.x + .45f * em, l0.y + 2.02f * em}, boxW - .75f * em, .74f * em, p.muted, bStat.c_str());
+            } else {
+                drawTxt({l0.x + .45f * em, l0.y + .98f * em}, .86f * em, p.blue, "NATO Force", face.title);
+                drawTxt({l0.x + .45f * em, l0.y + 2.02f * em}, .74f * em, p.muted, "Standby");
             }
+            std::string rHdr = fmt("OPFOR · %d%% INTEL", m.intelConfidence);
+            fitTxt({r0.x + .45f * em, r0.y + .22f * em}, boxW - .75f * em, .66f * em, p.muted, rHdr.c_str());
+            if (m.redFormation < kMaxFormations) {
+                const auto& rf = s->formations[m.redFormation];
+                fitTxt({r0.x + .45f * em, r0.y + .98f * em}, boxW - .75f * em, .86f * em, p.red, rf.name, face.title);
+                std::string rStat = fmt("Est. %d %s", m.estimatedEnemy, plural(m.estimatedEnemy, "vehicle", "vehicles"));
+                fitTxt({r0.x + .45f * em, r0.y + 2.02f * em}, boxW - .75f * em, .74f * em, p.muted, rStat.c_str());
+            } else {
+                drawTxt({r0.x + .45f * em, r0.y + .98f * em}, .86f * em, p.red, "OPFOR", face.title);
+                drawTxt({r0.x + .45f * em, r0.y + 2.02f * em}, .74f * em, p.muted, "Unknown");
+            }
+            addGap(.28f * em);
+
+            // --- Card 3: Stakes (Win / Ignore) & Held Asset Tiles ---
+            auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
+            const float c3H = 5.88f * em;
+            ImVec2 c3 = drawCard(c3H);
+            const float stGap = .42f * em;
+            const float stW = (cw - sp * 2.f - stGap) * .5f;
+            const float stH = 2.38f * em;
+            ImVec2 w0{c3.x + sp, c3.y + .32f * em}, w1{w0.x + stW, w0.y + stH};
+            ImVec2 m0{w1.x + stGap, w0.y}, m1{m0.x + stW, w1.y};
+            cdl->AddRectFilled(w0, w1, fade(greenCol, theme == Atlas ? 22 : 24), rad);
+            cdl->AddRect(w0, w1, softLine, rad, 0, 1.f);
+            cdl->AddRectFilled(w0, {w0.x + 2.8f, w1.y}, greenCol);
+            drawTxt({w0.x + .45f * em, w0.y + .26f * em}, .68f * em, greenCol, "WIN");
+            std::string winStr = (m.opKind == 2) ? fmt("+%d CP · Hold sector", m.rewardCp)
+                               : (m.opKind == 1) ? fmt("+%d CP · Disrupt supply", m.rewardCp)
+                                                 : fmt("+%d CP · Push front", m.rewardCp);
+            fitTxt({w0.x + .45f * em, w0.y + 1.16f * em}, stW - .75f * em, .78f * em, p.ink, winStr.c_str());
+
+            cdl->AddRectFilled(m0, m1, fade(p.red, theme == Atlas ? 18 : 22), rad);
+            cdl->AddRect(m0, m1, softLine, rad, 0, 1.f);
+            cdl->AddRectFilled(m0, {m0.x + 2.8f, m1.y}, p.red);
+            drawTxt({m0.x + .45f * em, m0.y + .26f * em}, .68f * em, p.red, "IGNORE");
+            std::string igStr = m.consequence;
+            if (igStr.rfind("Ignore: ", 0) == 0) igStr.erase(0, 8);
+            fitTxt({m0.x + .45f * em, m0.y + 1.16f * em}, stW - .75f * em, .78f * em, p.ink, igStr.c_str());
+
+            // 3 Held-Asset stat tiles
+            const float tileGap = .36f * em;
+            const float tileW = (cw - sp * 2.f - tileGap * 2.f) / 3.f;
+            const float tileY = w1.y + .36f * em;
+            const float tileH = 2.48f * em;
+            struct Tile { std::string v, k; };
+            Tile tiles[3] = {
+                {fmt("%d %s", tb.cities, plural(tb.cities, "City", "Cities")),
+                 fmt("+%d req %s · +%d CP/d", tb.reqBudgetBonus(), plural(tb.reqBudgetBonus(), "pt", "pts"), tb.dailyCpBonus())},
+                {fmt("%d %s", tb.airfields, plural(tb.airfields, "Airbase", "Airbases")),
+                 tb.airfields > 0 ? fmt("+%d%% intel", tb.intelBonus()) : "No bonus"},
+                {fmt("%d %s", tb.depots, plural(tb.depots, "Depot", "Depots")),
+                 tb.depots > 0 ? "Supply OK" : "Low supply"},
+            };
+            for (int ti = 0; ti < 3; ++ti) {
+                ImVec2 t0{c3.x + sp + ti * (tileW + tileGap), tileY}, t1{t0.x + tileW, t0.y + tileH};
+                cdl->AddRectFilled(t0, t1, innerBg, rad);
+                cdl->AddRect(t0, t1, softLine, rad, 0, 1.f);
+                float vw = txtW(.86f * em, tiles[ti].v.c_str(), face.title);
+                drawTxt({t0.x + std::max(.2f * em, (tileW - vw) * .5f), t0.y + .32f * em}, .86f * em, p.ink,
+                        tiles[ti].v.c_str(), face.title);
+                float kw = txtW(.68f * em, tiles[ti].k.c_str());
+                fitTxt({t0.x + std::max(.2f * em, (tileW - kw) * .5f), t0.y + 1.42f * em}, tileW - .4f * em, .68f * em,
+                       p.muted, tiles[ti].k.c_str());
+            }
+            addGap(.28f * em);
         } else {
-            text(p.accent, fmt("%s    /    %s", o.title, board.isDefense ? "DEFENSE" : "OFFENSE"));
-            if (board.postureReason[0]) text(p.muted, board.postureReason);
-            text(p.ink, fmt("Target    %s    /    Grid %d %d", o.landmark, o.objGridX, o.objGridZ));
-            if (o.hvts[0]) text(p.ink, fmt("High-value targets    %s", o.hvts));
-            if (o.supportNote[0]) text(p.ink, fmt("Support    %s", o.supportNote));
-            if (o.rewardNote[0]) text(p.ink, fmt("Payoff    %s", o.rewardNote));
+            // Non-dynamic stock director offer card
+            float c1H = 6.2f * em;
+            ImVec2 c1 = drawCard(c1H);
+            float cy = c1.y + .42f * em;
+            Color postCol = board.isDefense ? p.blue : p.gold;
+            float pillW = drawPill({c1.x + cw - sp, cy}, board.isDefense ? "DEFENSE" : "OFFENSE", postCol, .70f);
+            fitTxt({c1.x + sp, cy - .04f * em}, cw - sp * 2.4f - pillW, 1.04f * em, p.accent, o.title, face.title);
+            cy += 1.38f * em;
+            if (board.postureReason[0]) {
+                fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .76f * em, p.muted, board.postureReason);
+                cy += 1.05f * em;
+            }
+            std::string tStr = fmt("Target: %s", o.landmark);
+            std::string gStr = fmt("Grid %d %d", o.objGridX, o.objGridZ);
+            float gw = txtW(.74f * em, gStr.c_str());
+            fitTxt({c1.x + sp, cy}, cw - sp * 2.4f - gw, .76f * em, p.ink, tStr.c_str());
+            drawTxt({c1.x + cw - sp - gw, cy}, .74f * em, p.muted, gStr.c_str());
+            cy += 1.05f * em;
+            if (o.hvts[0]) { fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .74f * em, p.red, fmt("HVTs: %s", o.hvts).c_str()); cy += 1.0f * em; }
+            if (o.rewardNote[0]) fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .74f * em, greenCol, fmt("Payoff: %s", o.rewardNote).c_str());
+            addGap(.38f * em);
         }
-        ImGui::Separator();
+
+        // --- Card 4: Air Support & Theater Status Events ---
+        struct Ev { Color col; std::string msg; };
+        std::vector<Ev> events;
         if (t.iadsStatus == 2 && t.iadsTurns > 0)
-            text(p.blue, fmt("Air defenses suppressed for %d turns. Full air support.", t.iadsTurns));
+            events.push_back({p.blue, fmt("Air defenses suppressed (%d %s left)", t.iadsTurns, plural(t.iadsTurns, "turn", "turns"))});
         else if (t.iadsStatus == 1 && t.iadsTurns > 0)
-            text(p.gold, fmt("Air defenses degraded for %d turns. Helicopters only.", t.iadsTurns));
+            events.push_back({p.gold, fmt("Air defenses degraded (%d %s left)", t.iadsTurns, plural(t.iadsTurns, "turn", "turns"))});
         else
-            text(p.red, "Air defenses active. Run SEAD to unlock air support on hard missions.");
-        if (t.artyDisruptedTurns) text(p.blue, fmt("Enemy artillery disrupted for %d turns", t.artyDisruptedTurns));
-        if (t.fuelDegradedTurns) text(p.blue, fmt("Enemy fuel disrupted for %d turns", t.fuelDegradedTurns));
-        if (t.airbaseControlTurns) text(p.blue, fmt("Airbase held for %d turns", t.airbaseControlTurns));
-        if (t.reconIntelTurns) text(p.blue, fmt("Recon UAV ready for %d turns", t.reconIntelTurns));
-        if (t.lastAfterAction[0]) text(p.ink, t.lastAfterAction);
-        if (s && s->economy.lastEventText[0]) text(p.gold, s->economy.lastEventText);
+            events.push_back({p.red, "Air defenses active - run SEAD to unlock air support on hard missions"});
+        if (t.artyDisruptedTurns)
+            events.push_back({p.blue, fmt("Enemy artillery disrupted (%d %s left)", t.artyDisruptedTurns, plural(t.artyDisruptedTurns, "turn", "turns"))});
+        if (t.fuelDegradedTurns)
+            events.push_back({p.blue, fmt("Enemy fuel disrupted (%d %s left)", t.fuelDegradedTurns, plural(t.fuelDegradedTurns, "turn", "turns"))});
+        if (t.airbaseControlTurns)
+            events.push_back({p.blue, fmt("Airbase held (%d %s left)", t.airbaseControlTurns, plural(t.airbaseControlTurns, "turn", "turns"))});
+        if (t.reconIntelTurns)
+            events.push_back({p.blue, fmt("Recon UAV ready (%d %s left)", t.reconIntelTurns, plural(t.reconIntelTurns, "turn", "turns"))});
+        if (t.lastAfterAction[0])
+            events.push_back({greenCol, t.lastAfterAction});
+        if (s && s->economy.lastEventText[0])
+            events.push_back({p.gold, s->economy.lastEventText});
+
+        const bool holdFallback = (s && selected >= 0 && s->missions[selected].opKind == 2 && o.opKind != 6 && o.opKind != 9);
+        const char* supTxt = holdFallback ? "M109A6 HE" : (o.supportNote[0] ? o.supportNote : "Standard Support");
+        Color supCol = (t.iadsStatus == 2 && t.iadsTurns > 0) ? greenCol
+                     : (t.iadsStatus == 1 && t.iadsTurns > 0) ? p.gold
+                                                              : p.ink;
+        const float evRowH = 1.22f * em;
+        const float evGap = .20f * em;
+        const float c4H = 1.98f * em + events.size() * (evRowH + evGap);
+        ImVec2 c4 = drawCard(c4H);
+        float ey = c4.y + .36f * em;
+        drawTxt({c4.x + sp, ey + .12f * em}, .70f * em, p.muted, "SUPPORT");
+        drawPill({c4.x + cw - sp, ey}, supTxt, supCol, .68f, cw - sp * 2.f - 4.4f * em);
+        ey += 1.40f * em;
+        for (const auto& ev : events) {
+            ImVec2 r0{c4.x + sp, ey}, r1{c4.x + cw - sp, ey + evRowH};
+            cdl->AddRectFilled(r0, r1, innerBg, rad);
+            cdl->AddCircleFilled({r0.x + .42f * em, r0.y + evRowH * .5f}, .16f * em, ev.col, 12);
+            fitTxt({r0.x + .82f * em, r0.y + .20f * em}, (r1.x - r0.x) - 1.1f * em, .76f * em, ev.col, ev.msg.c_str());
+            ey += evRowH + evGap;
+        }
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
@@ -776,7 +980,7 @@ void Screen::planning(Box b) {
     if (selected >= 0) {
         auto& m = s->missions[selected];
         label({x, y, right, 1.55f * e},
-              m.expiryPenalty ? fmt("If ignored, NATO loses %d control points", m.expiryPenalty)
+              m.expiryPenalty ? fmt("If ignored, NATO loses %d%% control", m.expiryPenalty)
                               : "Allied units can hold this sector",
               p.gold, .99f);
     }
@@ -842,7 +1046,7 @@ void Screen::body(Box b) {
         if (selected >= 0) {
             const auto& m = s->missions[selected];
             label({mx, y + 2.04f * e, right, 1.58f * e},
-                  m.expiryPenalty ? fmt("If ignored, NATO loses %d control points", m.expiryPenalty)
+                  m.expiryPenalty ? fmt("If ignored, NATO loses %d%% control", m.expiryPenalty)
                                   : "Allied units can hold this sector",
                   p.gold, .99f);
         }
@@ -1142,8 +1346,8 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
             tline(p.red, fmt("OPFOR  %s: -%d (%d/%d left)", rep->redName, rep->redLosses, rep->redAlive, rep->redMax));
         }
         if (rep->ticksFired > 0) {
-            tline(p.gold, fmt("Clock advanced %d tick(s) (%dh) - AI fronts & resupply updated.", rep->ticksFired,
-                              rep->ticksFired * StrategicClock::kTickHours));
+            tline(p.gold, fmt("Clock advanced %d %s (%dh) - AI fronts & resupply updated.", rep->ticksFired,
+                              rep->ticksFired == 1 ? "tick" : "ticks", rep->ticksFired * StrategicClock::kTickHours));
         }
     } else {
         tline(p.accent, "CAMPAIGN UPDATE   /   MORNING INTELLIGENCE BRIEF");
