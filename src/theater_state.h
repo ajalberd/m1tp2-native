@@ -1,6 +1,7 @@
 #pragma once
 
 #include "campaign_hud.h"
+#include "campaign_air.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -11,9 +12,9 @@
 namespace m1 {
 
 enum IadsStatus : int32_t {
-    IADS_ACTIVE     = 0, // Hard ops: ALL friendly air support denied; OPFOR Su-25 active
+    IADS_ACTIVE     = 0, // Hard ops: NATO air support denied
     IADS_DEGRADED   = 1, // Partial SEAD (>=60% HVT kills): Attack Helos ONLY on Hard ops (no A-10/AV-8B)
-    IADS_SUPPRESSED = 2, // Full SEAD win: FULL AIR (A-10 CAS + Attack Helos) on Hard ops, OPFOR Su-25 stripped
+    IADS_SUPPRESSED = 2, // Full SEAD win: FULL AIR (A-10 CAS + Attack Helos) on Hard ops
 };
 
 struct ClearedLandmark {
@@ -43,6 +44,8 @@ struct TheaterSlot {
     ClearedLandmark cleared[24]{};
     char lastAfterAction[160]{};
     int32_t lastDefenseBattle = 0;
+    uint32_t campaignKey = 0;
+    AirWing wing{};
 
     // Evaluated at briefing, consumed only by a completed operation. A failed
     // spoiling raid leaves the counterattack pending.
@@ -60,7 +63,7 @@ struct TheaterSlot {
     }
 
     void ResetForCampaign(int32_t tid, int32_t diff, int32_t wins, int32_t losses, int32_t hours) {
-        std::memset(this, 0, sizeof(*this));
+        *this = TheaterSlot{};
         valid = 1;
         theaterId = tid;
         difficulty = diff;
@@ -137,7 +140,7 @@ struct TheaterSlot {
 
 struct TheaterStateStore {
     static constexpr uint32_t kMagic   = 0x32544D31u; // "1MT2"
-    static constexpr uint32_t kVersion = 2u;
+    static constexpr uint32_t kVersion = 3u;
     static constexpr int      kMaxSlots = 8;
 
     uint32_t magic   = kMagic;
@@ -150,12 +153,17 @@ struct TheaterStateStore {
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
         TheaterStateStore tmp{};
-        // Version 1 has the same header and no defense history. Read its
-        // original 404-byte slot stride so all existing effects survive.
+        // Older saves have no aviation inventory or profile key. Read their
+        // original stride and initialize the appended fields from defaults.
         static_assert(offsetof(TheaterSlot,lastDefenseBattle)==404 && offsetof(TheaterStateStore,slots)==8);
-        bool ok = std::fread(&tmp,8,1,f)==1 && tmp.magic==kMagic && (tmp.version==1 || tmp.version==kVersion);
-        const size_t bytes = tmp.version==1 ? offsetof(TheaterSlot,lastDefenseBattle) : sizeof(TheaterSlot);
-        for (auto& slot : tmp.slots) ok = ok && std::fread(&slot,bytes,1,f)==1;
+        static_assert(offsetof(TheaterSlot,campaignKey)==408);
+        bool ok = std::fread(&tmp,8,1,f)==1 && tmp.magic==kMagic && tmp.version>=1 && tmp.version<=kVersion;
+        const size_t bytes = tmp.version==1 ? offsetof(TheaterSlot,lastDefenseBattle)
+                           : tmp.version==2 ? offsetof(TheaterSlot,campaignKey) : sizeof(TheaterSlot);
+        for (auto& slot : tmp.slots) {
+            ok = ok && std::fread(&slot,bytes,1,f)==1 && slot.wing.helicopters <= AirWing::maxHelos &&
+                 slot.wing.jets <= AirWing::maxJets && slot.wing.refit < 3;
+        }
         ok = ok && std::fgetc(f)==EOF;
         std::fclose(f);
         if (!ok) return false;
@@ -185,17 +193,23 @@ struct TheaterStateStore {
         int hrs  = snap.valid ? snap.elapsedHours : 0;
 
         int matchIdx = -1;
-        int freeIdx  = -1;
+        int freeIdx = -1, legacyIdx = -1;
         for (int i = 0; i < kMaxSlots; ++i) {
-            if (slots[i].valid && slots[i].theaterId == tid && slots[i].difficulty == diff) {
-                matchIdx = i;
-                break;
+            const auto& slot = slots[i];
+            if (!slot.valid) {
+                if (freeIdx < 0) freeIdx = i;
+                continue;
             }
-            if (!slots[i].valid && freeIdx < 0) freeIdx = i;
+            if (slot.theaterId != tid || slot.difficulty != diff) continue;
+            if (slot.campaignKey == snap.repairKey) { matchIdx = i; break; }
+            if (!slot.campaignKey && slot.lastWins == wins && slot.lastLosses == loss && slot.lastHours == hrs)
+                legacyIdx = i;
         }
+        if (matchIdx < 0) matchIdx = legacyIdx;
         if (matchIdx < 0) {
             matchIdx = (freeIdx >= 0) ? freeIdx : 0;
             slots[matchIdx].ResetForCampaign(tid, diff, wins, loss, hrs);
+            slots[matchIdx].campaignKey = snap.repairKey;
             return slots[matchIdx];
         }
 
@@ -210,6 +224,7 @@ struct TheaterStateStore {
             s.lastLosses = loss;
             s.lastHours  = hrs;
         }
+        s.campaignKey = snap.repairKey;
         return s;
     }
 };

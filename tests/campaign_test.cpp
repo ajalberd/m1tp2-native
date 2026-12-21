@@ -516,6 +516,84 @@ static void checkSectorsAiAndSimulator() {
     std::printf("Sector map, front sync, theater outcome, mission expiry, strategic AI and 501-campaign headless sim OK\n");
 }
 
+static void checkAirOperations() {
+    using namespace m1;
+    AirLosses lost{};
+    lost.record(9, 66, 0x4001, 1); // alive
+    lost.record(9, 67, 0x8000, 2); // friendly
+    lost.record(9, 69, 0x4000, 3); // transport
+    lost.record(14, 70, 0x4000, 4);
+    lost.record(9, 66, 0x4000, 1);
+    lost.record(9, 66, 0x4000, 1); // repeated debrief
+    assert(lost.helicopters == 1 && lost.jets == 1);
+    AirWing wing{};
+    wing.finish({61}, lost, false);
+    assert(wing.helicopters == 5 && wing.jets == 4);
+    wing.finish({65}, {2, 6}, true);
+    assert(wing.helicopters == 5 && wing.jets == 2 && wing.refit == 1);
+    wing.finish({}, {}, false);
+    wing.finish({}, {}, false);
+    assert(wing.helicopters == 6 && wing.jets == 3);
+    int medium = 0, hard = 0, jets = 0, helos = 0, turned = 0;
+    for (unsigned seed = 0; seed < 10000; ++seed) {
+        AirSituation a{};
+        a.seed = seed;
+        assert(!a.plan(OP_DIFF_EASY, 7).pid);
+        auto flight = a.plan(OP_DIFF_HARD, 7);
+        assert(a.plan(OP_DIFF_HARD, 7).pid == flight.pid);
+        medium += a.plan(OP_DIFF_MEDIUM, 7).pid != 0;
+        hard += flight.pid != 0;
+        jets += flight.jets();
+        helos += flight.pid && !flight.jets();
+        auto impaired = a;
+        impaired.fuelShort = true;
+        if (impaired.plan(OP_DIFF_HARD, 7).pid) assert(flight.pid);
+        impaired = a;
+        impaired.natoPatrols = true;
+        auto patrolled = impaired.plan(OP_DIFF_HARD, 7);
+        turned += flight.jets() && patrolled.intercepted;
+        if (!flight.jets()) assert(patrolled.pid == flight.pid);
+        impaired.runwayShort = true;
+        if (!flight.jets()) assert(impaired.plan(OP_DIFF_HARD, 7).pid == flight.pid);
+        impaired = a;
+        impaired.wing.helicopters = 1;
+        auto reduced = impaired.plan(OP_DIFF_HARD, 7);
+        assert(!reduced.pid || reduced.jets());
+        impaired.wing.jets = 1;
+        assert(!impaired.plan(OP_DIFF_HARD, 7).pid);
+        a.weather = FlightWeather::Overcast;
+        assert(!a.plan(OP_DIFF_HARD, 7).jets());
+        a.weather = FlightWeather::Storm;
+        assert(!a.plan(OP_DIFF_HARD, 7).pid);
+    }
+    assert(medium > 3000 && medium < 4000 && hard > 6200 && hard < 7500);
+    assert(turned > 700 && helos > 3500 && jets > 2400);
+
+    // v2 migration must preserve timers and isolate identical theaters by commander.
+    TheaterStateStore db{};
+    db.version = 2;
+    db.slots[0].ResetForCampaign(1,1,6,1,80);
+    db.slots[0].iadsTurns = 3;
+    std::string legacy(reinterpret_cast<char*>(&db),8);
+    for (auto& slot:db.slots) legacy.append(reinterpret_cast<char*>(&slot),408);
+    assert(WriteTextFile("v2.bin",legacy));
+    assert(db.Load("v2.bin"));
+    CampaignSnapshot snap{};
+    snap.valid = true;
+    snap.theaterId = 1; snap.repairKey = 1; snap.wins = 6; snap.losses = 1; snap.elapsedHours = 80;
+    auto& one = db.SyncForCampaign(snap);
+    assert(one.iadsTurns == 3 && one.wing.helicopters == 6);
+    one.wing.finish({61},{3,0},false);
+    snap.repairKey = 2;
+    auto& two = db.SyncForCampaign(snap);
+    assert(two.iadsTurns == 0 && two.wing.helicopters == 6);
+    snap.repairKey = 1;
+    assert(db.Save("v3.bin") && db.Load("v3.bin") && db.SyncForCampaign(snap).wing.helicopters == 3);
+    snap.wins = 0;
+    assert(db.SyncForCampaign(snap).wing.helicopters == 6);
+    std::printf("Air tasking, losses, patrols, weather and save isolation OK (%d medium, %d hard / 10000)\n",medium,hard);
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -611,22 +689,7 @@ int main(int argc,char** argv) {
     mission.opKind = 2;
     assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
     assert(preview.effectiveOpKind == 6 && preview.defending);
-    assault.airPolicy = AIR_POLICY_DENIED;
-    assert(PlannedRedAir(assault, 0) == 96 && PlannedRedAir(assault, 61) == 96);
-    assault.airPolicy = AIR_POLICY_HELI_ONLY;
-    assert(PlannedRedAir(assault, 61) == 61 && !PlannedRedAir(assault, 0));
-    assault.airPolicy = AIR_POLICY_FULL;
-    assert(!PlannedRedAir(assault, 96));
-    assault.airPolicy = AIR_POLICY_STOCK;
-    assault.difficulty = OP_DIFF_MEDIUM;
-    assert(PlannedRedAir(assault, 65) == 65);
-    for (int kind : {1, 2, 7}) {
-        assault.opKind = kind;
-        assert(!PlannedRedAir(assault, 65));
-    }
-    assault.difficulty = OP_DIFF_EASY;
-    assault.opKind = 9;
-    assert(!PlannedRedAir(assault, 96));
+    checkAirOperations();
     for (int i=0;i<3;++i) {
         CampaignDirectorSelectOffer(i);
         assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
@@ -649,6 +712,37 @@ int main(int argc,char** argv) {
     if (game.empty()) {
         const auto pos = source.find("START:");
         source.insert(pos, "SUPPORT: 61 580 580 180 0 560 560 3 0\r\nSUPPORT: 62 580 580 180 0 560 560 3 1\r\n");
+        // Weather applies to stock NATO support as well as generated aircraft.
+        auto weatherSource = source;
+        weatherSource.insert(weatherSource.find("START:"),
+            "SUPPORT: 89 550 550 0 0 560 560 2 2\r\nSUPPORT: 17 550 550 0 0 560 560 2 3\r\n"
+            "SUPPORT: 64 580 580 180 0 560 560 3 0\r\n");
+        for (int wx : {1, 4, 11}) {
+            auto input = weatherSource;
+            input.replace(input.find("0 12 1 1"), 8, "0 12 " + std::to_string(wx) + " 1");
+            assert(WriteTextFile("Game/battle.txt", input));
+            assert(PrepareBoardLocked("Game/battle.txt", "."));
+            CampaignDirectorSelectOffer(1);
+            auto& raid = g_board.offers[1];
+            assert(raid.difficulty == OP_DIFF_MEDIUM);
+            for (int kind : {1, 2, 7}) {
+                raid.opKind = kind;
+                g_board.air.seed = 0;
+                if (wx != 11) {
+                    while (g_board.air.seed < 1000 && g_board.air.plan(raid.difficulty, kind).pid != 61)
+                        ++g_board.air.seed;
+                    assert(g_board.air.seed < 1000);
+                }
+                assert(GenerateEnhancedBattleLocked("Game/battle.txt", "."));
+                auto battle = ReadTextFile(g_cachedRedirect);
+                assert((battle.find("SUPPORT: 89 ") != std::string::npos) == (wx == 1));
+                assert((battle.find("SUPPORT: 17 ") != std::string::npos) == (wx != 11));
+                assert((battle.find("SUPPORT: 61 ") != std::string::npos) == (wx != 11));
+                assert(battle.find("SUPPORT: 64 ") != std::string::npos);
+                auto orders = std::string(CampaignDirectorBuildOpsOrdersText(""));
+                assert(orders.find(wx == 11 ? "Enemy air - None assigned" : "Enemy air - 3 Mi-24F") != std::string::npos);
+            }
+        }
         assert(WriteTextFile("Game/battle.txt", source));
         for (int status : {IADS_ACTIVE, IADS_DEGRADED, IADS_SUPPRESSED}) {
             auto& ts = g_theaterStore.SyncForCampaign(fixture);
@@ -657,13 +751,20 @@ int main(int argc,char** argv) {
             assert(PrepareBoardLocked("Game/battle.txt", "."));
             CampaignDirectorSelectOffer(2);
             const auto& offer = g_board.offers[2];
-            assert(offer.enemyAirPid == (status == IADS_ACTIVE ? 96 : status == IADS_DEGRADED ? 61 : 0));
-            assert(GenerateEnhancedBattleLocked("Game/battle.txt", "."));
-            const auto battle = ReadTextFile(g_cachedRedirect);
-            for (int pid : {61, 62, 96}) {
-                std::string tag = "SUPPORT: " + std::to_string(pid) + " ";
-                assert((battle.find(tag) != std::string::npos) == (offer.enemyAirPid == pid));
-                assert(battle.find(tag) == battle.rfind(tag));
+            for (int expected : {0, 96, 61}) {
+                g_board.air.seed = 0;
+                while (g_board.air.seed < 1000 && g_board.air.plan(offer.difficulty, offer.opKind).pid != expected)
+                    ++g_board.air.seed;
+                assert(g_board.air.seed < 1000);
+                assert(GenerateEnhancedBattleLocked("Game/battle.txt", "."));
+                const auto battle = ReadTextFile(g_cachedRedirect);
+                for (int pid : {61, 62, 96}) {
+                    std::string tag = "SUPPORT: " + std::to_string(pid) + " ";
+                    assert((battle.find(tag) != std::string::npos) == (expected == pid));
+                    assert(battle.find(tag) == battle.rfind(tag));
+                }
+                assert((battle.find("SUPPORT: 89 ") != std::string::npos) == (status == IADS_SUPPRESSED));
+                assert((battle.find("SUPPORT: 17 ") != std::string::npos) == (status != IADS_ACTIVE));
             }
         }
     }

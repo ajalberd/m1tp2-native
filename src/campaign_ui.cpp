@@ -430,8 +430,13 @@ const char* difficultyName(const DirectorOpOffer& o) {
     return o.difficulty == OP_DIFF_HARD ? "Hard" : o.difficulty == OP_DIFF_MEDIUM ? "Medium" : "Easy";
 }
 
-const char* enemyAirName(const DirectorOpOffer& o) {
-    return o.enemyAirPid == 96 ? "Su-25" : o.enemyAirPid ? "Attack helicopters" : "None assigned";
+static const char* raidBenefit(int kind) {
+    switch (kind) {
+        case 1: return "Suppress SAMs";
+        case 2: return "Silence artillery";
+        case 7: return "Cut fuel supplies";
+        default: return "Gain intel";
+    }
 }
 
 void Screen::missions(Box b) {
@@ -531,7 +536,8 @@ void Screen::missions(Box b) {
                 const int match = matchDirectorOffer(board, m);
                 const auto& offer = board.offers[match];
                 std::string tip = fmt("%s\n%s\n%s operation   /   Enemy air - %s", m.title, m.consequence,
-                                      difficultyName(offer), enemyAirName(offer));
+                                      difficultyName(offer), board.air.plan(offer.difficulty, m.sectorIdx).name());
+                if (m.opKind == 1) tip += fmt("\n%s\n%s", offer.title, offer.rewardNote);
                 if (m.redFormation < kMaxFormations && !s->formations[m.redFormation].combatCapable())
                     tip += "\nA rearguard can respond to several fronts. You fight it only where you deploy.";
                 tooltip(tip + "\nDouble-click for orders");
@@ -844,7 +850,7 @@ void Screen::details(Box b) {
             cdl->AddRectFilled(w0, {w0.x + 2.8f, w1.y}, greenCol);
             drawTxt({w0.x + .45f * em, w0.y + .26f * em}, .68f * em, greenCol, "WIN");
             std::string winStr = (m.opKind == 2) ? fmt("+%d CP · Hold sector", m.rewardCp)
-                               : (m.opKind == 1) ? fmt("+%d CP · Disrupt supply", m.rewardCp)
+                               : (m.opKind == 1) ? fmt("+%d CP · %s", m.rewardCp, raidBenefit(o.opKind))
                                                  : fmt("+%d CP · Push front", m.rewardCp);
             fitTxt({w0.x + .45f * em, w0.y + 1.16f * em}, stW - .75f * em, .78f * em, p.ink, winStr.c_str());
 
@@ -909,8 +915,18 @@ void Screen::details(Box b) {
         // --- Card 4: Air Support & Theater Status Events ---
         struct Ev { Color col; std::string msg; };
         std::vector<Ev> events;
-        events.push_back({o.enemyAirPid ? p.red : p.muted,
-                          fmt("%s operation   /   Enemy air - %s", difficultyName(o), enemyAirName(o))});
+        const auto& air = board.air;
+        const auto flight = air.plan(o.difficulty, s && selected >= 0 ? s->missions[selected].sectorIdx : o.opKind);
+        events.push_back({flight.pid ? p.red : p.muted,
+                          fmt("%s operation   /   Enemy air - %s", difficultyName(o), flight.name())});
+        if (air.weather == FlightWeather::Storm)
+            events.push_back({p.gold, "Storm grounds combat flights on both sides"});
+        else if (air.weather == FlightWeather::Overcast)
+            events.push_back({p.gold, "Low cloud grounds jets and limits enemy helicopters"});
+        if (air.runwayShort) events.push_back({p.blue, "OPFOR must fly jets from distant bases"});
+        if (air.natoPatrols) events.push_back({p.blue, "NATO patrols may intercept incoming jets"});
+        if (air.wing.helicopters < AirWing::maxHelos || air.wing.jets < AirWing::maxJets)
+            events.push_back({p.muted, fmt("OPFOR available   %d helicopters   /   %d jets", air.wing.helicopters, air.wing.jets)});
         if (t.iadsStatus == 2 && t.iadsTurns > 0)
             events.push_back({p.blue, fmt("Air defenses suppressed (%d %s left)", t.iadsTurns, plural(t.iadsTurns, "battle", "battles"))});
         else if (t.iadsStatus == 1 && t.iadsTurns > 0)
@@ -920,9 +936,9 @@ void Screen::details(Box b) {
         if (t.artyDisruptedTurns)
             events.push_back({p.blue, fmt("Enemy artillery disrupted (%d %s left)", t.artyDisruptedTurns, plural(t.artyDisruptedTurns, "turn", "turns"))});
         if (t.fuelDegradedTurns)
-            events.push_back({p.blue, fmt("Enemy fuel disrupted (%d %s left)", t.fuelDegradedTurns, plural(t.fuelDegradedTurns, "turn", "turns"))});
+            events.push_back({p.blue, fmt("Enemy fuel shortage limits armor and flights (%d %s left)", t.fuelDegradedTurns, plural(t.fuelDegradedTurns, "turn", "turns"))});
         if (t.airbaseControlTurns)
-            events.push_back({p.blue, fmt("Airbase held (%d %s left)", t.airbaseControlTurns, plural(t.airbaseControlTurns, "turn", "turns"))});
+            events.push_back({p.blue, fmt("Airbase support bonus (%d %s left)", t.airbaseControlTurns, plural(t.airbaseControlTurns, "turn", "turns"))});
         if (t.reconIntelTurns)
             events.push_back({p.blue, fmt("Recon UAV ready (%d %s left)", t.reconIntelTurns, plural(t.reconIntelTurns, "turn", "turns"))});
         if (t.lastAfterAction[0])
@@ -1175,8 +1191,9 @@ void Screen::footer(Box b) {
         if (s && room >= 22 * e) {
             float airW = std::min(room * .50f, 17.5f * e);
             label({x, y - .12f * e, room - airW, 1.38f * e}, footTitle, p.ink, 1.08f, true);
-            label({x + room - airW, y - .12f * e, airW, 1.38f * e}, fmt("Enemy air - %s", enemyAirName(o)),
-                  o.enemyAirPid ? p.red : p.muted, .94f, true, 1);
+            auto flight = board.air.plan(o.difficulty, s->missions[selected].sectorIdx);
+            label({x + room - airW, y - .12f * e, airW, 1.38f * e}, fmt("Enemy air - %s", flight.name()),
+                  flight.pid ? p.red : p.muted, .94f, true, 1);
         } else {
             label({x, y - .12f * e, room, 1.38f * e}, footTitle, p.ink, 1.08f, true);
         }
@@ -1403,7 +1420,8 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
                   fmt("NATO control   %d%% -> %d%%   /   %s", rep->ctrlBefore, rep->ctrlAfter,
                       rep->flipped ? fmt("%s -> %s", o0, o1).c_str() : o1));
         }
-        tline(p.ink, fmt("OPFOR losses in battle   %d", rep->redBattleLosses));
+        tline(p.ink, fmt("OPFOR ground losses   %d", rep->redBattleLosses));
+        if (rep->redAirLosses) tline(p.gold, fmt("OPFOR aircraft destroyed   %d", rep->redAirLosses));
         if (victory) tline(p.blue, fmt("Rewards   +%d CP   /   +%d salvage", rep->rewardCp, rep->salvage));
         ImGui::Separator();
         tline(p.accent, "FORMATION LOSSES");

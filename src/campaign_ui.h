@@ -33,7 +33,11 @@ inline int matchDirectorOffer(const DirectorBoardState& board, const dynamic::Dy
     };
     int idx = -1;
     if (m.opKind == 2)      idx = findKind({6, 9});          // Hold -> Defense / Delay (never Deep Strike opKind 2!)
-    else if (m.opKind == 1) idx = findKind({1, 2, 7, 8});    // Raid -> SEAD / Deep Strike / Fuel
+    else if (m.opKind == 1) {
+        // Once SAMs are down, use the other raid available on this board.
+        const bool suppressed = board.theater.iadsStatus == 2 && board.theater.iadsTurns > 0;
+        idx = suppressed ? findKind({7, 2, 1, 8}) : findKind({1, 2, 7, 8});
+    }
     else if (m.opKind == 3) idx = findKind({3, 4, 5, 2});    // Seize -> Airfield / Strongpoint / Coalition
     else                    idx = findKind({4, 3, 5, 8, 1}); // Push -> Assault / Strongpoint / Recon
     return idx >= 0 ? idx : (board.selectedIdx >= 0 && board.selectedIdx < board.offerCount ? board.selectedIdx : 0);

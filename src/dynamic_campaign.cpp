@@ -1,5 +1,6 @@
 #include "dynamic_campaign.h"
 #include "campaign_hud.h"
+#include "campaign_director.h"
 #include "deployment.h"
 #include "common.h"
 #include "net_lan.h"
@@ -22,6 +23,7 @@ DynamicCampaignStore g_store{};
 bool          g_havePendingLosses = false;
 BattleLoss    g_pendingBlueLoss{};
 BattleLoss    g_pendingRedLoss{};
+int           g_pendingAirLosses = 0;
 ActiveMission    g_committedMission{};
 LastBattleReport g_lastReport{};
 bool             g_reportUnshown = false;
@@ -269,8 +271,10 @@ void captureBattleLosses() {
         if (side == 0x8000u) blue.add(unitType);
         else if (side == 0x4000u) red.add(unitType);
     }
+    const int confirmed = CampaignDirectorCaptureAirLosses();
     ensureLock();
     EnterCriticalSection(&g_lock);
+    g_pendingAirLosses = confirmed;
     g_pendingBlueLoss   = blue;
     g_pendingRedLoss    = red;
     g_havePendingLosses = true;
@@ -337,6 +341,8 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
             rep.front       = uint8_t(targetFront);
             rep.opKind      = committed.valid ? committed.opKind : 0;
             rep.blueLosses  = int16_t(blueLoss.total());
+            rep.redAirLosses = int16_t(g_pendingAirLosses);
+            g_pendingAirLosses = 0;
             rep.redBattleLosses = int16_t(redLoss.total());
             std::snprintf(rep.title, sizeof rep.title, "%s",
                           committed.valid && committed.title[0] ? committed.title : "Sector Engagement");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "campaign_air.h"
 #include <cstdint>
 #include <string>
 
@@ -12,7 +13,7 @@ enum OpDifficulty : int {
 };
 
 enum AirSupportPolicy : int {
-    AIR_POLICY_STOCK     = 0, // Easy/Medium: keep stock air support untouched
+    AIR_POLICY_STOCK     = 0, // Easy/Medium: retain NATO flights when weather permits
     AIR_POLICY_DENIED    = 1, // Hard + IADS Active: strip all friendly air support
     AIR_POLICY_HELI_ONLY = 2, // Hard + IADS Degraded: attack helos allowed, fixed-wing CAS locked
     AIR_POLICY_FULL      = 3, // Hard + IADS Suppressed: full fixed-wing A-10 CAS + attack helos
@@ -22,7 +23,6 @@ struct DirectorOpOffer {
     int  opKind = 0;      // 0=Maneuver, 1=SEAD, 2=DeepStrike, 3=Airfield, 4=Strongpoint, 5=Coalition, 6=FortDefense, 7=FuelRaid, 8=ReconAmbush, 9=DelayScreen
     int  difficulty = OP_DIFF_MEDIUM;
     int  airPolicy = AIR_POLICY_STOCK;
-    int  enemyAirPid = 0; // first retained stock flight or the director's Su-25
     bool bonusFrontAdvance = false;
 
     char posture[24] = {};
@@ -75,6 +75,7 @@ struct DirectorBoardState {
     int  selectedIdx = 0;
     DirectorOpOffer offers[4]{};
     DirectorTheaterSummary theater{};
+    AirSituation air{};
 
     // Weighted Task Force Requisition (replaces stock M1TP2's random Blue platoon rolls)
     bool useStockAllies = false;
@@ -136,6 +137,7 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia);
 
 // Called during 3D battles (from OverlayRender) to track live HVT unit destruction.
 void CampaignDirectorTick3D();
+int CampaignDirectorCaptureAirLosses();
 
 struct BattleLayoutPreview {
     bool valid = false;

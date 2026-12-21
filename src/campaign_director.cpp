@@ -151,6 +151,9 @@ TheaterStateStore g_theaterStore{};
 ParsedBattle      g_parsed{};
 DirectorBoardState g_board{};
 DirectorOpOffer   g_activeOffer{};
+EnemyFlight       g_activeFlight{};
+AirLosses         g_airLosses{};
+int               g_seenAircraft = 0;
 bool              g_hasActiveOffer = false;
 bool              g_activeDefenseBoard = false;
 DirectorOpInfo    g_activeOp{};
@@ -714,18 +717,7 @@ static bool IsBlueHeliSupport(int pid)      { return pid == 17 || pid == 18 || p
 static bool IsBlueFixedWingSupport(int pid) { return pid == 19 || pid == 24 || pid == 89 || pid == 90; }
 static bool IsBlueUavSupport(int pid)       { return pid == 20 || pid == 91; }
 static bool IsBlueArtySupport(int pid)      { return (pid >= 84 && pid <= 88) || pid == 106; }
-static bool IsRedAirSupport(int pid)        { return (pid >= 61 && pid <= 65) || pid == 96; }
-
-// Use the same decision for the briefing and the generated SUPPORT records.
-static int PlannedRedAir(const DirectorOpOffer& op, int stockPid) {
-    if (op.difficulty == OP_DIFF_EASY) return 0;
-    if (op.difficulty == OP_DIFF_MEDIUM && (op.opKind == 1 || op.opKind == 2 || op.opKind == 7)) return 0;
-    if (op.difficulty == OP_DIFF_HARD) {
-        if (op.airPolicy == AIR_POLICY_FULL) return 0;
-        if (op.airPolicy == AIR_POLICY_DENIED) return 96;
-    }
-    return stockPid;
-}
+static bool IsRedCombatAirSupport(int pid)        { return (pid >= 61 && pid <= 63) || pid == 65 || pid == 96; }
 
 static bool IsRedArtySupport(int pid)       { return (pid >= 92 && pid <= 95) || pid == 107; }
 static bool IsBluePlatoonId(int pid) {
@@ -937,11 +929,11 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
             int spid = 0, sx = 0, sz = 0, sh = 0, sf = 0, stx = 0, stz = 0, sc7 = 0, sc8 = 0;
             int fields = std::sscanf(l.c_str(), "SUPPORT: %d %d %d %d %d %d %d %d %d",
                                      &spid, &sx, &sz, &sh, &sf, &stx, &stz, &sc7, &sc8);
-            if (fields >= 1 && !out.firstRedAirPid && IsRedAirSupport(spid)) out.firstRedAirPid = spid;
+            if (fields >= 1 && !out.firstRedAirPid && IsRedCombatAirSupport(spid)) out.firstRedAirPid = spid;
             if (fields == 9) {
                 if (IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
                     out.usedBlueSupSlots |= (1u << sc8);
-                } else if (!IsBluePlatoonId(spid) && sc8 >= 0 && sc8 < 32) {
+                } else if (!IsBluePlatoonId(spid) && !IsRedCombatAirSupport(spid) && sc8 >= 0 && sc8 < 32) {
                     out.usedRedSupSlots |= (1u << sc8);
                 }
                 if (IsBlueArtySupport(spid))      out.hasBlueArty = true;
@@ -1079,6 +1071,19 @@ static void ClampShiftForBattle(const ParsedBattle& pb, int objX, int objZ, int&
     sz = std::clamp(sz, 80 - minZ, 1840 - maxZ);
 }
 
+// SAM status affects NATO support only. Plan enemy patrol exposure from the map.
+static void UpdateAirfields(AirSituation& air) {
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC) return;
+    dynamic::DynamicCampaignSlot slot{};
+    if (!dynamic::current(slot) || !slot.worldInitialized) return;
+    int fields = 0;
+    for (const auto& sec : slot.sectors)
+        if (sec.valid && sec.kind == uint8_t(dynamic::SectorKind::Airfield)) ++fields;
+    if (!fields) return;
+    air.runwayShort = !dynamic::sideControlsAirfield(slot.sectors, dynamic::Side::Red);
+    air.natoPatrols = dynamic::sideControlsAirfield(slot.sectors, dynamic::Side::Blue);
+}
+
 // ==================== Phase A: Prepare 3-4 Selectable Offers for the Pre-Battle Briefing ====================
 
 static bool PrepareBoardLocked(const std::string& battlePath, const std::string& gameRoot) {
@@ -1152,6 +1157,16 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     g_board.serviceBranch = snap.serviceBranch;
     std::snprintf(g_board.world, sizeof g_board.world, "%s", g_parsed.world.c_str());
     FillTheaterSummary(ts, g_board.theater);
+    auto& air = g_board.air;
+    air.seed = snap.repairKey ^ (uint32_t(snap.totalBattles) * 0x27d4eb2du);
+    air.wing = ts.wing;
+    air.fuelShort = ts.fuelDegradedTurns > 0;
+    air.runwayShort = air.natoPatrols = hasAirbaseCtrl;
+    air.stockPid = g_parsed.firstRedAirPid;
+    if (g_parsed.wx == 11) air.weather = FlightWeather::Storm;
+    else if ((g_parsed.wx == 4 || g_parsed.wx == 5) && !IsDesertWorld(g_parsed.world))
+        air.weather = FlightWeather::Overcast;
+    UpdateAirfields(air);
 
     auto addOffer = [&](DirectorOpOffer o) {
         // Never drop mission objectives, SAM sites, FOBs or strongpoints inside dense forest (6/14) or lakes (7)!
@@ -1194,7 +1209,13 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
                           o.posture, origGx, origGz, o.objGridX, o.objGridZ);
             }
         }
-        o.enemyAirPid = PlannedRedAir(o, g_parsed.firstRedAirPid);
+        if (air.weather == FlightWeather::Storm) {
+            if (o.difficulty == OP_DIFF_HARD) o.airPolicy = AIR_POLICY_DENIED;
+            std::snprintf(o.supportNote, sizeof o.supportNote, "Storm - all combat aircraft grounded");
+        } else if (air.weather == FlightWeather::Overcast && o.airPolicy == AIR_POLICY_FULL) {
+            o.airPolicy = AIR_POLICY_HELI_ONLY;
+            std::snprintf(o.supportNote, sizeof o.supportNote, "Low cloud - helicopters only");
+        }
         if (g_board.offerCount < 4) g_board.offers[g_board.offerCount++] = o;
     };
 
@@ -1269,7 +1290,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         std::snprintf(o.hvts, sizeof o.hvts, "5x ZIL Fuelers, 5x ZIL Trucks, ZPU-23, Inf");
         std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Organic Fire Support" : "M109A6 DPICM");
         std::snprintf(o.supportNote, sizeof o.supportNote, "Stock Support + DPICM Arty");
-        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Downgrades OPFOR MBTs & Trims Armor (%dt)", shapeDur);
+        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win -> Weaker armor and fewer enemy flights (%dt)", shapeDur);
         std::snprintf(o.summary, sizeof o.summary,
                       "Destroy fuel tankers and supply depot at grid %d %d to starve OPFOR heavy armor units.",
                       o.objGridX, o.objGridZ);
@@ -1735,7 +1756,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const bool useCustomRequisition = g_board.ready && !g_board.useStockAllies;
     uint32_t usedBlueSlots = useCustomRequisition ? 1u : g_parsed.usedBlueSlots;
     uint32_t usedBlueSupSlots = g_parsed.usedBlueSupSlots;
-    uint32_t usedRedSupSlots = g_parsed.usedRedSupSlots | 1u; // reserve slot 0 for RED air support
+    uint32_t usedRedSupSlots = g_parsed.usedRedSupSlots;
 
     auto allocBlueSlot = [&]() -> int {
         static const int kPref[] = {12, 18, 6, 3, 9, 15, 21, 10, 14, 16, 20, 22};
@@ -1781,8 +1802,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                       pid, ax, az, g_parsed.blueHdg, ax, az, c7, allocBlueSupSlot());
         injectLines.push_back(buf);
     };
-    auto allocRedSupSlot = [&]() -> int {
-        for (int s = 4; s < 10; ++s) {
+    auto allocRedSupSlot = [&](int first = 4) -> int {
+        for (int s = first; s < 10; ++s) {
             if ((usedRedSupSlots & (1u << s)) == 0) {
                 usedRedSupSlots |= (1u << s);
                 return s;
@@ -1799,8 +1820,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         int rx = ClampGrid(finalRedX + int(std::lround(dirX * 18.0f)));
         int rz = ClampGrid(finalRedZ + int(std::lround(dirZ * 18.0f)));
         char buf[160];
-        std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d 180 0 %d %d 3 0",
-                      pid, rx, rz, finalBlueX, finalBlueZ);
+        const int heading = (360 - int(std::lround(std::atan2(double(finalBlueX - rx), double(finalBlueZ - rz))
+                                                   * 57.29577951))) % 360;
+        std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d %d 0 %d %d 3 %d",
+                      pid, rx, rz, heading, finalBlueX, finalBlueZ, allocRedSupSlot(0));
         injectLines.push_back(buf);
     };
 
@@ -1837,7 +1860,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     }
 
     // ---- Inject Operation-Specific Forces ----
-    bool hasInjectedRedCas = false;
+    const auto flight = g_board.air.plan(sel.difficulty, hasDynMission ? dynMission.sectorIdx : sel.opKind);
     if (effectiveOpKind == 1) {
         // SEAD: SA-3 SAM Site Strike
         addPlt(70,  finalObjX,     finalObjZ,     180, 8, finalObjX,     finalObjZ,     2, 21);
@@ -1947,18 +1970,15 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         int fwPid   = ServiceFixedWingPid(snap.serviceBranch);
         int heliPid = ServiceHeliPid(snap.serviceBranch, hasAirbaseCtrl);
         if (sel.airPolicy == AIR_POLICY_FULL) {
-            // Full Air Superiority: service-matched Fixed-Wing CAS + Attack Helos
+            // Friendly support is independent of the enemy flight.
             if (!g_parsed.hasBlueFixedWing) addAirSupport(fwPid, 2);
             if (!g_parsed.hasBlueHeli)      addAirSupport(heliPid, 1);
         } else if (sel.airPolicy == AIR_POLICY_HELI_ONLY) {
             // Partial SEAD (>=60% HVT kills): Attack Helos ONLY (fixed-wing stripped below)
             if (!g_parsed.hasBlueHeli) addAirSupport(heliPid, 1);
-        } else if (sel.airPolicy == AIR_POLICY_DENIED) {
-            // IADS Active: enemy Su-25 CAS threatens un-suppressed Hard assaults!
-            hasInjectedRedCas = true;
-            addRedAirSupport(sel.enemyAirPid);
         }
     }
+    if (flight.pid) addRedAirSupport(flight.pid);
     if (hasReconIntel && !g_parsed.hasBlueUav) {
         addOffMapSupport(91, 2); // Friendly Recon UAV
     }
@@ -2017,7 +2037,6 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
     int reconTrimQuota = hasReconIntel ? 1 : 0;
     bool skippingOrderLines = false;
-    bool sawRedCas = hasInjectedRedCas;
 
     for (const auto& origLine : g_parsed.lines) {
         if ((g_board.isDefense || defending) && origLine.rfind("OBJECTIVE: RED",0)==0) continue;
@@ -2067,10 +2086,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                         continue; // Strip Fixed-Wing CAS on Hard when IADS is only DEGRADED (Heli-Only)
                     }
                 }
-                if (IsRedAirSupport(spid)) {
-                    if (spid != sel.enemyAirPid || sawRedCas) continue;
-                    sawRedCas = true;
-                }
+                // The planned flight is placed relative to the relocated objective.
+                if (IsRedCombatAirSupport(spid)) continue;
+                if (g_board.air.weather != FlightWeather::Normal && IsBlueFixedWingSupport(spid)) continue;
+                if (g_board.air.weather == FlightWeather::Storm && IsBlueHeliSupport(spid)) continue;
                 if (IsRedArtySupport(spid)) {
                     if (sel.difficulty == OP_DIFF_EASY || artyDisrupted) continue;
                 }
@@ -2196,6 +2215,12 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (defending && !placedAttackers) return false;
     if (!WriteTextFile(outPath, out)) return false;
     g_hasActiveOffer = true;
+    g_activeFlight = flight;
+    g_airLosses = {};
+    g_seenAircraft = 0;
+    LogPrintf("[DIRECTOR] Air assignment: enemy=%s pid=%d NATO policy=%d weather=%d fuelShort=%d runwayShort=%d patrols=%d wing=%d/%d\n",
+              flight.name(), flight.pid, sel.airPolicy, int(g_board.air.weather), g_board.air.fuelShort,
+              g_board.air.runwayShort, g_board.air.natoPatrols, ts.wing.helicopters, ts.wing.jets);
     g_activeDefenseBoard = g_board.isDefense;
 
     // Update active operation info & HVT tracking mask
@@ -2345,6 +2370,11 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
             ts.lastDefenseBattle = snap.totalBattles;
 
         // Decay existing timers before applying this battle's new outcomes
+        ts.wing.finish(g_activeFlight, g_airLosses, ts.fuelDegradedTurns > 0);
+        LogPrintf("[DIRECTOR] Air debrief: pid=%d observed=%d destroyed=%d wing=%d/%d refit=%d\n",
+                  g_activeFlight.pid, g_seenAircraft,
+                  g_airLosses.confirmed(g_activeFlight),
+                  ts.wing.helicopters, ts.wing.jets, ts.wing.refit);
         ts.TickDecay();
 
         if (op.opKind == 1) {
@@ -2389,11 +2419,11 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
                 ts.fuelDegradedTurns = shapeDur;
                 ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 8, 4);
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
-                              "FUEL RAID VICTORY: OPFOR Armor Supply DEGRADED (%dt - MBTs downgraded)!", shapeDur);
+                              "FUEL RAID VICTORY: OPFOR armor weakened and flights reduced for %d battles.", shapeDur);
             } else if (hvtCleared) {
                 ts.fuelDegradedTurns = 1;
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
-                              "PARTIAL FUEL RAID (%d/%d HVTs): OPFOR Armor Supply DEGRADED (1t)!",
+                              "PARTIAL FUEL RAID (%d/%d HVTs): OPFOR armor weakened and flights reduced for one battle.",
                               g_hvtStatus.destroyed, g_hvtStatus.total);
             } else {
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
@@ -2463,6 +2493,40 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
     return bonusAdvance;
 }
 
+// Observe confirmed kills while the objects exist and once more at debrief.
+// A flight leaving the map or never receiving a call is not a casualty.
+static int CaptureAirLossesLocked() {
+    if (!g_hasActiveOffer || !g_activeFlight.pid) return 0;
+    int present = 0;
+    for (int i = 0, n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512); i < n; ++i) {
+        auto obj = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!ValidObjPtr(reinterpret_cast<void*>(obj))) continue;
+        int type = mem<int>(obj + 0x38);
+        if (type != (g_activeFlight.jets() ? 14 : 9)) continue;
+        int unit = mem<int>(obj + 0x74);
+        if (unit != (g_activeFlight.jets() ? 70 : g_activeFlight.pid + 5)) continue;
+        auto td = mem<uint32_t>(obj + 0x288);
+        if (!ValidObjPtr(reinterpret_cast<void*>(td))) continue;
+        auto flags = mem<uint32_t>(td + 0x30);
+        if ((flags & 0xc000u) != 0x4000u) continue;
+        ++present;
+        g_airLosses.record(type, unit, flags, mem<uint32_t>(obj));
+    }
+    if (present > g_seenAircraft) {
+        g_seenAircraft = present;
+        LogPrintf("[DIRECTOR] Enemy aircraft observed: pid=%d count=%d\n", g_activeFlight.pid, present);
+    }
+    return g_airLosses.confirmed(g_activeFlight);
+}
+
+int CampaignDirectorCaptureAirLosses() {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    int confirmed = CaptureAirLossesLocked();
+    LeaveCriticalSection(&g_dirLock);
+    return confirmed;
+}
+
 void CampaignDirectorTick3D() {
     if (!g_cfg.enhancedCampaignMissions || !g_stats.inGlide3D || !CampaignIsActive()) return;
     uint32_t nowMs = GetTickCount();
@@ -2471,6 +2535,7 @@ void CampaignDirectorTick3D() {
 
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
+    CaptureAirLossesLocked();
     if (g_hvtUnitMask == 0) {
         LeaveCriticalSection(&g_dirLock);
         return;
@@ -2550,6 +2615,7 @@ void CampaignDirectorTick3D() {
 void CampaignDirectorGetBoard(DirectorBoardState& out) {
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
+    if (g_board.ready) UpdateAirfields(g_board.air); // Control may change during rest.
     out = g_board;
     LeaveCriticalSection(&g_dirLock);
 }
@@ -2954,7 +3020,8 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
            : dynMission.opKind == 3 ? "SEIZE" : "ASSAULT")
         : (sel.opKind == 6 ? "HARD - DEFENSE" : kDiffStr[std::clamp(sel.difficulty, 0, 2)]);
 
-    const char* iadsLine = (th.iadsStatus == 2 && th.iadsTurns > 0) ? "SUPPRESSED (Full Air Superiority)"
+    const auto flight = g_board.air.plan(sel.difficulty, hasDynMission ? dynMission.sectorIdx : sel.opKind);
+    const char* iadsLine = (th.iadsStatus == 2 && th.iadsTurns > 0) ? "SUPPRESSED (weather permitting)"
                          : (th.iadsStatus == 1 && th.iadsTurns > 0) ? "DEGRADED (Heli-Only Window)"
                          : "ACTIVE (OPFOR SA-3 Umbrella Intact)";
 
@@ -2963,7 +3030,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         : "OPFOR off-map artillery and reserve units are operational.";
 
     const char* fuelStatus = (th.fuelDegradedTurns > 0)
-        ? " OPFOR fuel shortages have downgraded enemy MBT units."
+        ? " Fuel shortages limit OPFOR armor and air support."
         : "";
 
     const char* reconStatus = (th.reconIntelTurns > 0)
@@ -3000,9 +3067,13 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         if (dynHold)
             std::snprintf(mbuf, sizeof mbuf, "Defend %s at grid %d %d and prevent OPFOR forces from seizing the sector.",
                           siteClean.c_str(), ordGx, ordGz);
-        else if (dynMission.opKind == 1)
-            std::snprintf(mbuf, sizeof mbuf, "Raid OPFOR positions near %s at grid %d %d to weaken enemy strength.",
-                          siteClean.c_str(), ordGx, ordGz);
+        else if (dynMission.opKind == 1) {
+            const char* target = sel.opKind == 1 ? "SA-3 battery and radar"
+                               : sel.opKind == 2 ? "missile and artillery depot"
+                               : sel.opKind == 7 ? "fuel convoy and depot" : "outpost";
+            std::snprintf(mbuf, sizeof mbuf, "Raid the OPFOR %s near %s at grid %d %d.",
+                          target, siteClean.c_str(), ordGx, ordGz);
+        }
         else if (dynMission.opKind == 3)
             std::snprintf(mbuf, sizeof mbuf, "Seize %s at grid %d %d and clear enemy defenders from the objective.",
                           siteClean.c_str(), ordGx, ordGz);
@@ -3019,6 +3090,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         std::snprintf(rbuf, sizeof rbuf, "Win for plus %d CP and push control of %s.",
                       dynMission.rewardCp, siteClean.c_str());
         rewardClean = rbuf;
+        if (dynMission.opKind == 1) rewardClean += " " + SanitizeOpordFont(sel.rewardNote);
     } else {
         rewardClean = SanitizeOpordFont(sel.rewardNote);
     }
@@ -3032,7 +3104,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         "   A. ENEMY FORCES\n"
         "   Target Site - %s at Grid %d %d (%s).\n"
         "   %s - %s.\n"
-        "   Enemy IADS - %s.\n"
+        "   Enemy IADS - %s. Enemy air - %s.\n"
         "   %s%s\n\n"
         "   B. FRIENDLY FORCES\n"
         "   Your M1A2 Abrams platoon leads this task force.\n"
@@ -3051,13 +3123,12 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         siteClean.c_str(), ordGx, ordGz, g_board.world,
         isDefenseOrder ? "Main Threat" : "High-Value Targets",
         hvtsClean.c_str(),
-        iadsLine,
+        iadsLine, flight.name(),
         artyStatus, fuelStatus,
         alliesClean.c_str(), reconStatus,
         supClean.c_str(),
         sumClean.c_str(),
-        (sel.difficulty == OP_DIFF_HARD && sel.airPolicy == AIR_POLICY_DENIED)
-            ? "WARNING - Friendly air support is LOCKED OUT by enemy SAMs. Expect OPFOR Su-25 CAS!"
+        flight.pid ? "Enemy aircraft assigned. Keep air defense units in supporting range."
             : isDefenseOrder ? "Keep the enemy out of the marked sector. Expect follow-on forces."
             : "Coordinate fire support, smoke, and maneuver elements to neutralize all primary targets.",
         rewardClean.c_str());

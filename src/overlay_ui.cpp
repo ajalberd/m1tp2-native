@@ -292,9 +292,9 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         if (th.valid && g_cfg.enhancedCampaignMissions) {
             ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater Operations Status");
             if (th.iadsStatus == 2 && th.iadsTurns > 0) {
-                ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "Full air for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
+                ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "SAMs suppressed for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
-                ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "Helos only for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
+                ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "NATO helicopters only on Hard for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else {
                 ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE (Hard Air Locked)");
             }
@@ -303,9 +303,9 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             else
                 ImGui::TextDisabled("OPFOR Arty: Operational");
             if (th.fuelDegradedTurns > 0)
-                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "OPFOR Armor: DEGRADED (%dt)", th.fuelDegradedTurns);
+                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "Fuel shortage limits OPFOR armor and flights (%dt)", th.fuelDegradedTurns);
             if (th.airbaseControlTurns > 0)
-                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Forward Airbase: HELD (%dt, +1t)", th.airbaseControlTurns);
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Airbase support bonus (%dt, +1t)", th.airbaseControlTurns);
             if (th.reconIntelTurns > 0)
                 ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Recon Intel: UAV Ready (%dt)", th.reconIntelTurns);
             ImGui::Separator();

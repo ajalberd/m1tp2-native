@@ -234,6 +234,14 @@ Deterministic emergent event pool inside `tickStrategicAi()`: intel windfalls (+
   - Easy (`diff=2`): avg sectors **NATO 8.6 / OPFOR 8.9**, avg vehicles 72.0 / 87.8.
 - Zero invalid states, zero overflows, zero crashes across all 501 campaigns.
 
+### 5.11 Open campaign issues from Poland playtesting
+
+1. **Track deployed vehicles by source.** At Lodz Ridge the 11th Guards Tank Regiment supplied four platoons with 3, 3, 3 and 2 vehicles. The battle recorded 20 OPFOR ground losses and charged 13 to the regiment. At least two deductions exceeded its deployment. Track the regiment, local garrison and reserves separately. A destroyed attachment should never remove an undeployed tank or trigger a sector capture.
+2. **Replay battles in the simulator.** It currently assumes three to five enemy losses per win and omits the live capture rule for a wiped defender. Use the same casualty and sector resolution code as the game. Replay the Lodz case before changing reinforcement rates.
+3. **Commit formations once per six-hour tick.** The same reserve can fight on multiple fronts during offscreen resolution. Alternative missions may share a candidate, but once it fights, other fronts need a different formation or must skip combat.
+4. **Keep mission deadlines.** Consume the selected operation before advancing time. Preserve the remaining deadlines of valid offers across a battle, rest and reload. Check that an operation completed at its deadline never receives its own expiry penalty.
+5. **Give rewards a use.** Command points and salvage currently accumulate separately from requisition budgets. Consider a limited extra attachment and faster repairs, with costs shown before commitment.
+
 ## 6. Phases
 
 | Phase | Scope | Status |

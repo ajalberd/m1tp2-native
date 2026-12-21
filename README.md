@@ -118,7 +118,13 @@ In single player, direct speed keys and vehicle stop take manual control like th
 
 With **Enhanced Campaign Missions** enabled, native defense turns always take priority. After two completed operations, an enemy breakthrough or a flank pulling back can trigger a defense board. After three, an advance on your own front can provoke a counterattack. Fuel and artillery raids suppress those early triggers. After four operations without a defensive response, enemy reserves regroup regardless. The briefing shows the reason. Opening the briefing again does not consume the turn.
 
-Choose a fighting delay, a spoiling raid against enemy air defenses or artillery, or a fortified position. Both defenses mark the same 1 km objective for both sides. Reserves stage before moving up. Completing either defense or winning the spoiling raid resets the counter. Version 2 of `m1tp2_theater_state.bin` reads existing version 1 theater effects. Old records have no defense history, so existing campaigns with four or more battles get an immediate defense opportunity. The native campaign save format is unchanged.
+Choose a fighting delay, a spoiling raid against enemy air defenses or artillery, or a fortified position. Both defenses mark the same 1 km objective for both sides. Reserves stage before moving up. Completing either defense or winning the spoiling raid resets the counter. Version 3 of `m1tp2_theater_state.bin` reads version 1 and 2 records and tracks aviation strength by commander. The native campaign save format is unchanged.
+
+**Enemy air support** appears in the briefing and orders. Medium and Hard operations can draw one OPFOR combat flight, even when NATO has close air support. Easy operations have no enemy combat flights. The native AI decides when to call the flight.
+
+- Suppress SAMs to unlock NATO aviation on Hard operations. During suppression, Dynamic raids favor fuel or artillery targets when available.
+- Deny OPFOR its last local airfield to reduce Su-25 sorties. Holding an airfield gives NATO patrols a better chance to intercept jets. Attack helicopters can still operate from forward sites.
+- Fuel raids and aircraft losses reduce future flights. Low cloud grounds jets and limits enemy helicopters. Sandstorms ground combat flights on both sides.
 
 **Realistic Combat AI** and **Enhanced Campaign Missions** together enable local reactions in single-player campaigns. A halted tank faces its contact. Part of a tank group can move outward while the rest support it. A BTR-90 can unload and move back after contact, and a stationary Shilka can reposition. Native platoons retain their objectives, weapon selection and firing checks. Movement depends on contact, terrain, orders and mobility. Active reactions appear under `[TACTICS]` in the game log.
 

@@ -43,6 +43,16 @@ int main(int argc, char** argv) {
     dm.opKind = 2; // Hold
     assert(campaign_ui::matchDirectorOffer(offBoard, dm) != 2);
 
+    dm.opKind = 1;
+    assert(campaign_ui::matchDirectorOffer(offBoard, dm) == 1);
+    offBoard.theater.iadsStatus = 2;
+    offBoard.theater.iadsTurns = 2;
+    assert(campaign_ui::matchDirectorOffer(offBoard, dm) == 2);
+    offBoard.offers[2].opKind = 7;
+    assert(campaign_ui::matchDirectorOffer(offBoard, dm) == 2);
+    offBoard.theater.iadsTurns = 0;
+    assert(campaign_ui::matchDirectorOffer(offBoard, dm) == 1);
+
     campaign_ui::map::View view;
     view.magnify(2, {12, -16});
     assert(view.zoom == 2 && view.center.x == 102 && view.center.y == 88);

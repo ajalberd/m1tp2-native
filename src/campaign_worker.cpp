@@ -1,5 +1,6 @@
 #include "campaign_worker.h"
 #include "campaign_director.h"
+#include "campaign_ui.h"
 #include "dynamic_campaign.h"
 #include "crew.h"
 #include "deployment.h"
@@ -128,6 +129,10 @@ void selectDynamicFrontIfRequested() {
         if (s.missions[i].valid && int(s.missions[i].front)==target) { idx=i; break; }
     }
     if (idx<0) { LogPrintf("[AUTOPILOT] No mission for front %d\n",target); return; }
+    DirectorBoardState board{};
+    CampaignDirectorGetBoard(board);
+    int offer = campaign_ui::matchDirectorOffer(board, s.missions[idx]);
+    if (offer >= 0) CampaignDirectorSelectOffer(offer);
     dynamic::selectMission(idx);
     dynamic::ActiveMission am{};
     if (dynamic::commitSelectedMission(&am)) {
