@@ -310,6 +310,35 @@ POLAND_SECTORS = [
     {"name": "Chelm Sector",   "front": 3, "depth": 4, "kind": "city",     "gx": 1413, "gz": 1689, "owner": "red",       "value": 2},
 ]
 
+# Strategic sector seeds matching src/sectors.h (Iraq / Operation Desert Storm).
+IRAQ_SECTORS = [
+    {"name": "Al-Salman FOB",   "front": 0, "depth": 0, "kind": "depot",    "gx": 498,  "gz": 481,  "owner": "blue",      "value": 2},
+    {"name": "Talil Approach",  "front": 0, "depth": 1, "kind": "airbase",  "gx": 728,  "gz": 141,  "owner": "blue",      "value": 2},
+    {"name": "Rumaila North",   "front": 0, "depth": 2, "kind": "depot",    "gx": 1248, "gz": 445,  "owner": "contested", "value": 2},
+    {"name": "Tallil Airbase",  "front": 0, "depth": 3, "kind": "airbase",  "gx": 1305, "gz": 480,  "owner": "red",       "value": 2},
+    {"name": "Basra Refinery",  "front": 0, "depth": 4, "kind": "city",     "gx": 1749, "gz": 190,  "owner": "red",       "value": 2},
+    {"name": "KKMC Staging",    "front": 1, "depth": 0, "kind": "depot",    "gx": 446,  "gz": 949,  "owner": "blue",      "value": 2},
+    {"name": "Al-Batin Ridge",  "front": 1, "depth": 1, "kind": "airbase",  "gx": 485,  "gz": 764,  "owner": "blue",      "value": 2},
+    {"name": "73 Easting",      "front": 1, "depth": 2, "kind": "crossing", "gx": 762,  "gz": 1079, "owner": "contested", "value": 2},
+    {"name": "Ali Al-Salem",    "front": 1, "depth": 3, "kind": "airbase",  "gx": 1019, "gz": 938,  "owner": "red",       "value": 2},
+    {"name": "Safwan Depot",    "front": 1, "depth": 4, "kind": "depot",    "gx": 1619, "gz": 611,  "owner": "red",       "value": 2},
+    {"name": "Hafar Staging",   "front": 2, "depth": 0, "kind": "depot",    "gx": 443,  "gz": 1274, "owner": "blue",      "value": 2},
+    {"name": "Al-Jaber Base",   "front": 2, "depth": 1, "kind": "airbase",  "gx": 572,  "gz": 1399, "owner": "blue",      "value": 2},
+    {"name": "Mutla Ridge",     "front": 2, "depth": 2, "kind": "ridge",    "gx": 719,  "gz": 1328, "owner": "contested", "value": 2},
+    {"name": "Highway 80",      "front": 2, "depth": 3, "kind": "crossing", "gx": 1437, "gz": 1463, "owner": "red",       "value": 2},
+    {"name": "Burgan Oilfield", "front": 2, "depth": 4, "kind": "city",     "gx": 1471, "gz": 1252, "owner": "red",       "value": 2},
+    {"name": "Khafji Base",     "front": 3, "depth": 0, "kind": "town",     "gx": 334,  "gz": 1586, "owner": "blue",      "value": 1},
+    {"name": "SAM Belt West",   "front": 3, "depth": 1, "kind": "ridge",    "gx": 541,  "gz": 1621, "owner": "blue",      "value": 2},
+    {"name": "Al-Wafra Field",  "front": 3, "depth": 2, "kind": "airbase",  "gx": 934,  "gz": 1602, "owner": "contested", "value": 2},
+    {"name": "Mina Depot",      "front": 3, "depth": 3, "kind": "depot",    "gx": 1352, "gz": 1609, "owner": "red",       "value": 2},
+    {"name": "Kuwait City",     "front": 3, "depth": 4, "kind": "city",     "gx": 1680, "gz": 1593, "owner": "red",       "value": 2},
+]
+
+THEATER_SECTORS = {
+    "poland": POLAND_SECTORS,
+    "iraq": IRAQ_SECTORS,
+}
+
 
 def find_ci_child(parent: Path, name: str) -> Path | None:
     if not parent.is_dir():
@@ -1160,7 +1189,7 @@ def make_handler(cache: WorldCache, html_path: Path):
                         towns, roads, obj_src = cache.load_objects(world)
                         lms, lm_src = cache.load_landmarks(world)
                         frontlines = cache.load_frontlines(world)
-                        sectors = POLAND_SECTORS if world.lower() == "poland" else []
+                        sectors = THEATER_SECTORS.get(world.lower(), [])
                         hedges = cache.get_hedgerows(world)
                         self.send_json({
                             "world": raw["name"],
