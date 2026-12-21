@@ -14,6 +14,7 @@ using std::string;
 
 static constexpr auto help = R"(Campaign simulator   |   default: Poland, medium, 10 days, seed 1
   --save FILE [--key HEX]   Simulate a copy of the most recently used or specified commander
+  --theater poland|iraq           Fresh campaigns only (default: poland)
   --difficulty easy|medium|hard   Fresh campaigns only
   --strategy urgent|rotate|push   Earliest deadline, rotate fronts, or stay on one front
   --seed N --runs N --days N      Repeat with consecutive seeds, two operations per day
@@ -80,10 +81,10 @@ static const char* outcome(TheaterOutcome end) {
 }
 
 int main(int argc, char** argv) try {
-    int runs = 1, days = 10, difficulty = 1;
+    int runs = 1, days = 10, difficulty = 1, theater = 1;
     uint32_t seed = 1, key = 0;
     Strategy strategy = Strategy::Urgent;
-    bool trace = false, lodz = false, setDays = false, setDifficulty = false;
+    bool trace = false, lodz = false, setDays = false, setDifficulty = false, setTheater = false;
     string path, script;
     for (int i = 1; i < argc; ++i) {
         string arg = argv[i];
@@ -106,6 +107,12 @@ int main(int argc, char** argv) try {
             else if (v == "rotate") strategy = Strategy::Rotate;
             else if (v == "push") strategy = Strategy::Push;
             else throw std::runtime_error("Unknown strategy: " + v);
+        } else if (arg == "--theater") {
+            setTheater = true;
+            string v = value();
+            if (v == "poland") theater = 1;
+            else if (v == "iraq") theater = 4;
+            else throw std::runtime_error("Unknown theater: " + v);
         } else if (arg == "--difficulty") {
             setDifficulty = true;
             string v = value();
@@ -115,8 +122,8 @@ int main(int argc, char** argv) try {
             else throw std::runtime_error("Unknown difficulty: " + v);
         } else throw std::runtime_error("Unknown option: " + arg);
     }
-    if ((key && path.empty()) || (setDifficulty && !path.empty()) || (setDays && !script.empty()) ||
-        (lodz && (setDays || !script.empty() || !path.empty() || setDifficulty)) ||
+    if ((key && path.empty()) || ((setDifficulty || setTheater) && !path.empty()) || (setDays && !script.empty()) ||
+        (lodz && (setDays || !script.empty() || !path.empty() || setDifficulty || setTheater)) ||
         seed > UINT32_MAX - uint32_t(runs - 1)) throw std::runtime_error("Incompatible options or seed overflow");
 
     DynamicCampaignStore store{};
@@ -142,7 +149,7 @@ int main(int argc, char** argv) try {
         CampaignSimulation sim{};
         if (initial) sim.start(*initial, seed);
         else if (lodz) sim.lodz(seed);
-        else sim.fresh(1, difficulty, seed);
+        else sim.fresh(theater, difficulty, seed);
         const auto& s = sim.state;
         const auto& res = sim.result;
         int i = 0;

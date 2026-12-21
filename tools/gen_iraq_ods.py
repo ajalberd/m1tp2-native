@@ -1,6 +1,14 @@
 """Flesh out mods/populated_worlds/World/Iraq with compressed ODS cities,
 Highway of Death / Saddam Line berm belts, SAM rings, oilfield clusters,
-and named landmarks.txt (matching Poland's richness and exact file formats).
+and named landmarks.txt calibrated to M1TP2's 10 km x 10 km battle boxes.
+
+Design rules per 10 km battle box (+/-5 km around each sector center):
+  - 0.0 - 0.6 km : Tight urban core (multi-block street grids like Poland Brest/Radom)
+  - 1.2 - 2.2 km : Forward Saddam Line / hull-down berm belts (in BLUE's assault lane)
+  - 2.0 - 3.2 km : Distinct secondary / raid objectives (Fuel Pier, SAM rings,
+                   oilfield tank farms, logistics depots) -- far enough to maneuver
+                   to as separate tactical objectives, close enough to fight inside
+                   the same 10 km battle box.
 
 Usage:
     python tools/gen_iraq_ods.py --game-dir "D:\\GOG Games\\M1 Tank Platoon II"
@@ -15,11 +23,11 @@ WORLD_MIN_M = 2000
 WORLD_MAX_M = 190000
 
 # Additional TOWN entries in exact meters (type, x_m, z_m, note).
-# Real M1TP2 multi-district cities (Poland Brest/Radom) pack districts ~120-350m apart!
 # Types: 4=Airfield, 5=Desert Town/District, 6=SAM Site, 7=Depot/FOB,
 #        8=Industrial/Oilfield, 9=Oasis/Checkpoint, 10=Hull-Down Berm Line
 EXTRA_TOWNS: list[tuple[int, int, int, str]] = [
-    # --- Kuwait City (dense ~1.0 x 0.8 km 3x3 urban core + fuel pier + depot + berms) ---
+    # --- Kuwait City (168000, 159300) ---
+    # 3x3 tight urban core (0..0.34 km)
     (5, 167760, 159060, "Kuwait City NW block"),
     (5, 168000, 159060, "Kuwait City N block"),
     (5, 168240, 159060, "Kuwait City NE block"),
@@ -29,95 +37,113 @@ EXTRA_TOWNS: list[tuple[int, int, int, str]] = [
     (5, 167760, 159540, "Kuwait City SW block"),
     (5, 168000, 159540, "Kuwait City S block"),
     (5, 168240, 159540, "Kuwait City SE block"),
-    (8, 168540, 159300, "Kuwait Port & Fuel Pier"),
-    (7, 167460, 159340, "Kuwait City Supply Depot"),
-    (10, 166950, 159080, "Kuwait Western Berm N"),
-    (10, 166950, 159560, "Kuwait Western Berm S"),
+    # Outer defensive berm ring (~1.6-1.8 km west of city)
+    (10, 166400, 158800, "Kuwait Western Berm N"),
+    (10, 166400, 159800, "Kuwait Western Berm S"),
+    # Distinct secondary raid objectives (~2.3-2.6 km flank/east, inside 10 km box)
+    (8, 170500, 159900, "Kuwait Fuel Pier (2.6 km ESE)"),
+    (7, 166000, 160900, "Kuwait Supply Depot (2.6 km SW)"),
 
-    # --- Basra Refinery (dense ~0.8 x 0.6 km refinery city + fuel depot + berm) ---
+    # --- Basra Refinery (174900, 19000) ---
+    # Dense 6-block refinery city (0..0.34 km)
     (5, 174660, 18760, "Basra NW District"),
     (5, 174900, 18760, "Basra N District"),
     (5, 175140, 18760, "Basra NE District"),
     (5, 174660, 19000, "Basra W District"),
     (5, 175140, 19000, "Basra E District"),
     (5, 174900, 19240, "Basra S Suburb"),
-    (8, 175220, 19180, "Basra Petrochemical Plant"),
-    (7, 174480, 19120, "Basra Rail & Fuel Depot"),
-    (10, 173950, 19000, "Basra Defensive Berm Line"),
+    # Defensive berm (~1.6 km W) + distinct Petrochemical / Rail Fuel Depot (~2.4 km)
+    (10, 173300, 19000, "Basra Defensive Berm Line (1.6 km W)"),
+    (8, 177100, 20000, "Basra Petrochemical Plant (2.4 km ESE)"),
+    (7, 172900, 20600, "Basra Rail & Fuel Depot (2.6 km SW)"),
 
-    # --- Burgan Oilfield (tight burning oil complex + tank farm + SAM guard) ---
-    (8, 146840, 124940, "Burgan Gathering NW"),
+    # --- Burgan Oilfield (147100, 125200) ---
+    # Core gathering complex (0..0.4 km) + Tank Farm & AA Ring at ~2.2-2.5 km
+    (8, 146840, 124960, "Burgan Gathering NW"),
     (8, 147360, 124960, "Burgan Gathering NE"),
-    (8, 147120, 125480, "Burgan Gathering S"),
-    (5, 146880, 125440, "Burgan Ops Compound"),
-    (5, 147360, 125420, "Burgan Worker Quarters"),
-    (7, 147460, 124680, "Burgan Tank Farm"),
-    (6, 146450, 125250, "Burgan AA/SAM Battery"),
+    (5, 146860, 125440, "Burgan Ops Compound"),
+    (5, 147340, 125440, "Burgan Worker Quarters"),
+    (10, 145500, 125200, "Burgan Western Berm (1.6 km W)"),
+    (7, 149200, 123900, "Burgan Tank Farm (2.5 km ENE)"),
+    (6, 145200, 126800, "Burgan AA Ring (2.5 km SW)"),
 
-    # --- Highway 80 & Mutla Ridge ("Highway of Death" corridor) ---
-    (10, 74200, 134000, "Mutla Ridge North Berm"),
-    (10, 75600, 136200, "Mutla Ridge South Berm"),
-    (6, 86800, 135800, "Highway 80 West SAM"),
-    (9, 102000, 138400, "Highway 80 Milepost 40"),
-    (10, 114000, 140800, "Highway 80 Ambush Berm"),
-    (6, 126800, 143200, "Highway 80 East SAM"),
-    (5, 143420, 146120, "Jahra Outskirts W"),
+    # --- Mutla Ridge (71900, 132800) ---
+    # Commanding ridge + Mutla Berm Line (1.7 km E) + Highway 80 W SAM (2.5 km ESE)
+    (10, 73500, 132200, "Mutla Ridge North Berm (1.7 km E)"),
+    (10, 73600, 133500, "Mutla Ridge South Berm (1.8 km ESE)"),
+    (6, 74200, 133900, "Highway 80 W SAM (2.5 km ESE)"),
+    (9, 70200, 133600, "Mutla Checkpoint West (1.9 km WSW)"),
+
+    # --- Highway 80 / Jahra (143700, 146300) ---
+    # Tight Jahra outskirts + berm chokepoint (1.6 km W) + E SAM (2.4 km NW) + Milepost 40 (2.5 km W)
+    (5, 143460, 146120, "Jahra Outskirts W"),
     (5, 143940, 146120, "Jahra Outskirts E"),
-    (10, 142850, 146600, "Jahra Berm Chokepoint"),
+    (10, 142100, 146500, "Jahra Berm Chokepoint (1.6 km W)"),
+    (6, 141800, 144800, "Highway 80 E SAM (2.4 km NW)"),
+    (9, 141200, 146100, "Highway 80 Milepost 40 (2.5 km W)"),
 
-    # --- 73 Easting & Saddam Line ---
-    (10, 72800, 105200, "Saddam Line North Berm"),
-    (10, 74800, 110600, "Saddam Line South Berm"),
-    (5, 76460, 107780, "73 Easting Hamlet W"),
-    (5, 76720, 107960, "73 Easting Hamlet E"),
-    (6, 82200, 104400, "Tawakalna SAM Battery"),
-    (10, 96200, 96800, "Ali Al-Salem Approach Berm"),
+    # --- 73 Easting (76200, 107900) ---
+    # Tight desert hamlet + Saddam Line berms (1.6 km E) + Tawakalna SAM (2.6 km NE)
+    (5, 76060, 107780, "73 Easting Hamlet W"),
+    (5, 76340, 107960, "73 Easting Hamlet E"),
+    (10, 77700, 107200, "Saddam Line North Berm (1.7 km ENE)"),
+    (10, 77700, 108600, "Saddam Line South Berm (1.7 km ESE)"),
+    (6, 78300, 106300, "Tawakalna SAM (2.6 km NE)"),
 
-    # --- Rumaila North & Tallil Airbase ---
-    (8, 124520, 44240, "Rumaila Oil Gathering"),
-    (5, 125080, 44280, "Rumaila Ops Town"),
-    (6, 128400, 46600, "Tallil Approach SAM"),
-    (10, 125200, 49600, "Tallil Defensive Berm"),
+    # --- Ali Al-Salem (101900, 93800) ---
+    (10, 100200, 94100, "Ali Al-Salem Approach Berm (1.7 km W)"),
+    (6, 103900, 92200, "Ali Al-Salem SAM (2.6 km NE)"),
 
-    # --- Al-Wafra Field & Southern Coastal Belt ---
-    (8, 93840, 160460, "Wafra Oilfield Station"),
-    (10, 89800, 158800, "Wafra West Berm"),
-    (6, 109800, 161000, "Wafra East SAM"),
+    # --- Rumaila North (124800, 44500) & Tallil Airbase (130500, 48000) ---
+    (5, 124960, 44360, "Rumaila Ops Town"),
+    (8, 122600, 43900, "Rumaila Oilfield (2.3 km WNW)"),
+    (6, 128400, 46600, "Tallil SAM (2.5 km WNW)"),
+    (10, 128800, 48600, "Tallil Defensive Berm (1.8 km WSW)"),
+
+    # --- Al-Wafra Field (93400, 160200), Mina Depot (135200, 160900) & SAM Belt West (54100, 162100) ---
+    (8, 95400, 161400, "Wafra Oilfield (2.3 km ESE)"),
+    (10, 91800, 159900, "Wafra West Berm (1.6 km W)"),
+    (6, 95500, 158800, "Wafra East SAM (2.5 km NE)"),
     (5, 134980, 160720, "Mina Town W"),
-    (5, 135480, 160760, "Mina Town E"),
-    (10, 56600, 164000, "SAM Belt Trench Line"),
+    (5, 135420, 160760, "Mina Town E"),
+    (10, 133500, 160900, "Mina West Berm (1.7 km W)"),
+    (10, 55800, 162300, "SAM Belt Trench Line (1.7 km E)"),
 ]
 
 # Extra ROAD segments in exact meters (type, x1_m, z1_m, x2_m, z2_m).
 EXTRA_ROADS: list[tuple[int, int, int, int, int]] = [
     # Highway 80: Al-Jaber -> Mutla Ridge -> Highway 80 -> Burgan / Kuwait City
     (1, 57200, 139900, 71900, 132800),
-    (1, 71900, 132800, 86800, 135800),
-    (1, 86800, 135800, 102000, 138400),
-    (1, 102000, 138400, 114000, 140800),
-    (1, 114000, 140800, 126800, 143200),
-    (1, 126800, 143200, 143700, 146300),
+    (1, 71900, 132800, 74200, 133900),
+    (1, 74200, 133900, 108000, 140000),
+    (1, 108000, 140000, 141200, 146100),
+    (1, 141200, 146100, 143700, 146300),
     (1, 143700, 146300, 147100, 125200),
-    (1, 143700, 146300, 167460, 159340),
-    (1, 167460, 159340, 168000, 159300),
-    # Kuwait City tight street grid (3x3 cross streets + fuel pier spur)
+    (1, 143700, 146300, 166000, 160900),
+    (1, 166000, 160900, 168000, 159300),
+    # Kuwait City tight street grid + causeway to Kuwait Fuel Pier (2.6 km ESE)
     (2, 167600, 159060, 168400, 159060),
     (2, 167600, 159300, 168400, 159300),
     (2, 167600, 159540, 168400, 159540),
     (2, 167760, 158900, 167760, 159700),
     (2, 168000, 158900, 168000, 159700),
     (2, 168240, 158900, 168240, 159700),
-    (1, 168240, 159300, 168540, 159300),
-    # Basra tight street grid
+    (1, 168240, 159300, 170500, 159900),
+    # Basra tight street grid + spurs to Petrochemical Plant & Rail Depot
     (2, 174520, 18760, 175280, 18760),
     (2, 174520, 19000, 175280, 19000),
     (2, 174660, 18620, 174660, 19340),
     (2, 174900, 18620, 174900, 19340),
     (2, 175140, 18620, 175140, 19340),
+    (1, 175140, 19000, 177100, 20000),
+    (2, 174660, 19000, 172900, 20600),
+    # Burgan service spurs
+    (2, 147100, 125200, 149200, 123900),
+    (2, 147100, 125200, 145200, 126800),
     # Southern coastal highway
-    (1, 93400, 160200, 109800, 161000),
-    (1, 109800, 161000, 135200, 160900),
-    (1, 135200, 160900, 167460, 159340),
+    (1, 93400, 160200, 95400, 161400),
+    (1, 95400, 161400, 135200, 160900),
+    (1, 135200, 160900, 166000, 160900),
     # Basra <-> Safwan <-> Burgan north-south spine
     (1, 174900, 19000, 161900, 61100),
     (1, 161900, 61100, 147100, 125200),
@@ -125,6 +151,7 @@ EXTRA_ROADS: list[tuple[int, int, int, int, int]] = [
     (1, 76200, 107900, 101900, 93800),
     (2, 44600, 94900, 76200, 107900),
     # Rumaila -> Tallil -> Basra
+    (1, 122600, 43900, 124800, 44500),
     (1, 124800, 44500, 130500, 48000),
     (1, 130500, 48000, 174900, 19000),
     # Southern SAM belt link
@@ -139,7 +166,7 @@ LANDMARKS: list[str] = [
     "# Format: tier|kind|gx|gz|name|bonus",
     "# tier: 1 = Notable Landmark, 2 = Key City / Hub, 3 = Major City",
     "# kind: city, crossing, airbase, sam, depot, industrial, ridge, monument",
-    "# Compressed fun ODS layout anchored to populated World\\Iraq objects.txt",
+    "# Calibrated to 10 km battle boxes (secondary targets 2.0-3.0 km from sector centers)",
     "# Edit visually anytime with:  python tools/map_studio.py",
     "3|city|1680|1593|Kuwait City|Dense 9-block coastal metropolis & SAM ring - decisive ODS victory target",
     "3|city|1749|190|Basra Refinery|Multi-block northern refinery & fuel nexus - +1 CP/day & req pts",
@@ -161,17 +188,22 @@ LANDMARKS: list[str] = [
     "2|depot|443|1274|Hafar Staging|Fortified southern staging base & SAM cover",
     "2|ridge|541|1621|SAM Belt West|Fortified western SAM & berm defensive line",
     "2|town|334|1586|Khafji Base|Coastal border checkpoint anchoring southern flank",
-    "1|sam|868|1358|Highway 80 W SAM|Forward AA/SAM site covering Highway 80 approach",
-    "1|sam|1268|1432|Highway 80 E SAM|Eastern SAM ambush battery protecting Jahra",
-    "1|sam|822|1044|Tawakalna SAM|Air defense umbrella over 73 Easting",
-    "1|sam|1464|1252|Burgan AA Ring|Point-defense battery guarding Burgan oilfield",
-    "1|sam|1098|1610|Wafra East SAM|Southern coastal SAM protecting Mina corridor",
-    "1|sam|1284|466|Tallil SAM|Point-defense battery guarding Tallil runways",
-    "1|industrial|1685|1593|Kuwait Fuel Pier|Coastal tanker terminal & oil storage tanks",
-    "1|industrial|938|1605|Wafra Oilfield|Southern desert pumpjack & gathering station",
-    "1|industrial|1245|442|Rumaila Oilfield|Northern Iraqi oilfield & pipeline head",
-    "1|ridge|742|1340|Mutla Berm Line|Hull-down Iraqi revetment belt overlooking Mutla",
-    "1|ridge|728|1052|Saddam Line N|Prepared tank berm line across 73 Easting",
+    # Tier-1 secondary/raid targets (all 1.6-2.6 km from their sector center -> inside 10 km battle box!)
+    "1|industrial|1705|1599|Kuwait Fuel Pier|Coastal tanker terminal 2.6 km ESE of Kuwait City - prime fuel raid target",
+    "1|depot|1660|1609|Kuwait Depot|Southern supply depot 2.6 km SW of Kuwait City",
+    "1|industrial|1771|200|Basra Petrochem|Petrochemical complex 2.4 km ESE of Basra Refinery",
+    "1|depot|1492|1239|Burgan Tank Farm|Oil tank farm 2.5 km ENE of Burgan Oilfield",
+    "1|sam|1452|1268|Burgan AA Ring|Point-defense SAM battery 2.5 km SW of Burgan Oilfield",
+    "1|sam|742|1339|Highway 80 W SAM|Forward SAM site 2.5 km ESE of Mutla Ridge",
+    "1|ridge|735|1322|Mutla Berm Line|Hull-down Iraqi revetment belt 1.7 km E of Mutla Ridge",
+    "1|sam|1418|1448|Highway 80 E SAM|Eastern SAM ambush battery 2.4 km NW of Highway 80 / Jahra",
+    "1|sam|783|1063|Tawakalna SAM|Air defense battery 2.6 km NE of 73 Easting",
+    "1|ridge|777|1072|Saddam Line N|Prepared tank berm line 1.7 km E of 73 Easting",
+    "1|sam|1039|922|Ali Al-Salem SAM|Airbase defense battery 2.6 km NE of Ali Al-Salem",
+    "1|sam|1284|466|Tallil SAM|Point-defense battery 2.5 km WNW of Tallil runways",
+    "1|industrial|1226|439|Rumaila Oilfield|Northern Iraqi oilfield & pipeline head 2.3 km WNW of Rumaila",
+    "1|industrial|954|1614|Wafra Oilfield|Southern desert pumpjack station 2.3 km ESE of Al-Wafra Field",
+    "1|sam|955|1588|Wafra East SAM|Airfield SAM cover 2.5 km NE of Al-Wafra Field",
 ]
 
 
@@ -200,7 +232,6 @@ def main() -> None:
             print(f"Backed up original objects.txt -> {bak}")
 
     raw_lines = [l.rstrip("\r\n") for l in obj_path.read_text(encoding="ascii", errors="ignore").splitlines()]
-    # Strip previous generated block so script is 100% idempotent.
     marker = "// --- ODS Iraq Expansion (gen_iraq_ods.py) ---"
     if marker in raw_lines:
         raw_lines = raw_lines[: raw_lines.index(marker)]
