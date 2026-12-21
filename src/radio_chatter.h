@@ -38,6 +38,9 @@ void RadioPushSubtitle(const char* text);
 int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, int nargs, int32_t maxWait,
                          bool urgent, const char* subtitle);
 
+// True while the crew or radio is talking, or is about to within aheadTicks (1/100 s).
+bool SpeechCrewTalking(int32_t aheadTicks);
+
 // Game pause (0x4810F0) entered/left: queued speech and subtitles wait out the pause.
 void RadioOnPauseChanged(bool paused);
 

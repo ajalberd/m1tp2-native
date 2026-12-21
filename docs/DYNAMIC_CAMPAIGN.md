@@ -331,7 +331,7 @@ Splitting the pre-battle command screen into focused sequential windows is expli
 - Follow-up once verified in-game: add small cone tolerance + `[CITV]` log on `0x416950`, exclude `view == 0` from muzzle-blast flash / gunner 10x row count, and confirm keybinds for scan/designate/override.
 
 ### 3. Crew comms & AI gunnery follow-ups
-- **`Sound\tc_spotter\identified.wav`**: hook wired in `tc_spotter.h` (`0.90 s` after `ON!`, once per target); still needs a generated gunner clip (distinct from `V3` TC voice).
-- **`Sound\tc_spotter\over.wav`**: `tc_spotter::Tracker::onRoundFired()` stub still waiting to be wired to main-gun firing.
+- **TC spotter voices** (`src/tc_spotter.h`): `PHRASE.txt` gives the crew roles: `V1` driver, `V2` loader, `V3` gunner, `V4` TC. Fire commands (`Gunner, sabot, tank`), `Traverse left/right` and the gunner's `Identified` are spliced at runtime from stock `Game\speech` clips. Only `steady.wav`, `on.wav`, `over.wav` and `short.wav` are drop-ins in `Sound\tc_spotter\` (cloned from `V4`).
+- **TC spotter timing**: `Steady` / `On` follow the sight's closing rate and may cut `Traverse`; the lines wait for crew speech, and the crew queue lines up behind them. `Over` / `Short` come from the main-gun impact point. Still needs an in-game check (`[SPOTTER]` log lines).
 - **AT-8 Overwatch range**: `IsOverwatchMbt()` still chooses `AT-8` at `1200–4000 m`; verify how the new in-flight ATGM drift (`1f39de9`) feels when crossing/jinking before adjusting standoff range.
 - **FCS dispersion**: `d0b1cec` / `dd29c48` calibrated primarily on T-72B1 so far; revisit BRDM-2, BMP-1/2/3, ZSU-23/4, 2S6, T-80U/T-90E after more range data.

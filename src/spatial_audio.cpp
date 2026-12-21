@@ -743,48 +743,91 @@ void SpatialAudioPlayOneShot(int32_t soundIdx, int32_t x, int32_t y, int32_t z,
     TriggerOneShotInternal(soundIdx, x, y, z, volPct, pitchPct);
 }
 
-bool SpatialAudioPlayVoiceFile(const char* filename) {
-    if (!filename || !filename[0] || g_cfg.audioMute) return false;
+// Cut the dead air stock clips carry at both ends so spliced words run together like speech.
+static void TrimSilence(std::vector<float>& pcm) {
+    float peak = 0.f;
+    for (float s : pcm) peak = std::max(peak, std::fabs(s));
+    const float floor = peak * 0.05f;
+    size_t first = 0, last = pcm.size();
+    while (first < last && std::fabs(pcm[first]) < floor) ++first;
+    while (last > first && std::fabs(pcm[last - 1]) < floor) --last;
+    const size_t pad = kSampleRate / 50; // 20 ms
+    first = first > pad ? first - pad : 0;
+    last  = std::min(last + pad, pcm.size());
+    pcm   = std::vector<float>(pcm.begin() + first, pcm.begin() + last);
+    const size_t fade = std::min<size_t>(kSampleRate / 200, pcm.size() / 2); // 5 ms, no splice clicks
+    for (size_t i = 0; i < fade; ++i) {
+        float g = static_cast<float>(i) / static_cast<float>(fade);
+        pcm[i] *= g;
+        pcm[pcm.size() - 1 - i] *= g;
+    }
+}
+
+// Stock 8-bit clips and generated ones are mastered differently: bring both to one speech level.
+static void LevelSpeech(std::vector<float>& pcm) {
+    float peak = 0.f;
+    double sum = 0.;
+    for (float s : pcm) { peak = std::max(peak, std::fabs(s)); sum += double(s) * s; }
+    if (pcm.empty() || peak < 0.01f) return;
+    float rms  = static_cast<float>(std::sqrt(sum / static_cast<double>(pcm.size())));
+    float gain = std::min(0.20f / rms, 0.95f / peak);
+    for (float& s : pcm) s *= gain;
+}
+
+static bool LoadVoiceLine(const std::string& spec, std::vector<float>& out) {
+    // Resolve relative to executable directory (battle CWD may be Game\).
+    char exePath[MAX_PATH]{};
+    DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    while (len && exePath[len - 1] != '\\' && exePath[len - 1] != '/') --len;
+    const std::string root(exePath, len);
+    out.clear();
+    if (spec.find('.') != std::string::npos) {
+        for (const std::string& c : { root + "Sound\\tc_spotter\\" + spec, root + "tc_spotter\\" + spec })
+            if (FileExistsA(c.c_str()) && LoadWavTo48kMono(c.c_str(), out)) break;
+    } else {
+        for (size_t at = 0; at < spec.size();) {
+            size_t end = std::min(spec.find('+', at), spec.size());
+            std::string path = root + "Game\\speech\\" + spec.substr(at, end - at) + ".wav";
+            std::vector<float> word;
+            if (!FileExistsA(path.c_str()) || !LoadWavTo48kMono(path.c_str(), word)) return false;
+            TrimSilence(word);
+            out.insert(out.end(), word.begin(), word.end());
+            at = end + 1;
+        }
+    }
+    LevelSpeech(out);
+    return !out.empty();
+}
+
+bool SpatialAudioPlayVoiceFile(const char* spec) {
+    if (!spec || !spec[0] || g_cfg.audioMute) return false;
     std::lock_guard<std::mutex> lock(g_mtx);
     if (!EnsureAudioDeviceLocked()) return false;
     int idx = -1;
     for (size_t i = 0; i < g_voiceClips.size(); ++i) {
-        if (g_voiceClips[i].name == filename) { idx = static_cast<int>(i); break; }
+        if (g_voiceClips[i].name == spec) { idx = static_cast<int>(i); break; }
     }
     if (idx < 0) {
         VoiceClip vc;
-        vc.name = filename;
-        vc.clip.tried = true;
-        // Resolve relative to executable directory (battle CWD may be Game\).
-        char exePath[MAX_PATH]{};
-        DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-        while (len && exePath[len - 1] != '\\' && exePath[len - 1] != '/') --len;
-        std::string root(exePath, len);
-        const std::string cands[] = {
-            root + "Sound\\tc_spotter\\" + filename,
-            root + "tc_spotter\\" + filename,
-            std::string("Sound\\tc_spotter\\") + filename,
-        };
-        for (const auto& c : cands) {
-            if (FileExistsA(c.c_str()) && LoadWavTo48kMono(c.c_str(), vc.clip.pcm)) {
-                vc.clip.loaded = true;
-                LogPrintf("[SPOTTER] Loaded custom voice line: %s\n", c.c_str());
-                break;
-            }
-        }
+        vc.name = spec;
+        vc.clip.tried  = true;
+        vc.clip.loaded = LoadVoiceLine(vc.name, vc.clip.pcm);
+        LogPrintf("[SPOTTER] Voice line %s: %s\n", spec, vc.clip.loaded ? "loaded" : "missing, stays silent");
         idx = static_cast<int>(g_voiceClips.size());
         g_voiceClips.push_back(std::move(vc));
     }
-    if (!g_voiceClips[idx].clip.loaded || g_voiceClips[idx].clip.pcm.empty()) return false;
+    if (!g_voiceClips[idx].clip.loaded) return false;
     g_voiceIdx = idx;
     g_voicePos = 0;
     return true;
 }
 
-bool SpatialAudioIsVoicePlaying() {
+int32_t SpatialAudioVoiceTicksLeft() {
     std::lock_guard<std::mutex> lock(g_mtx);
-    return g_voiceIdx >= 0 && g_voiceIdx < static_cast<int>(g_voiceClips.size()) &&
-           g_voicePos < g_voiceClips[g_voiceIdx].clip.pcm.size();
+    if (g_voiceIdx < 0 || g_voiceIdx >= static_cast<int>(g_voiceClips.size())) return 0;
+    size_t size = g_voiceClips[g_voiceIdx].clip.pcm.size();
+    if (g_voicePos >= size) return 0;
+    return static_cast<int32_t>((size - g_voicePos) * 100 / kSampleRate) + 1;
 }
 
 SpatialAudioStats SpatialAudioGetStats() {

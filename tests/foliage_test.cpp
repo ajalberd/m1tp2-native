@@ -7,6 +7,7 @@
 #include "hit_feedback.h"
 #include "spatial_audio.h"
 #include "tc_spotter.h"
+#include <vector>
 #undef NDEBUG
 #include <cassert>
 #include <cstdarg>
@@ -862,52 +863,104 @@ static void checkDamage() {
         assert(!proximityCpa({0, 0, 0}, {0, 0, 10}, {0, 0, 25}, {0, 5, 20}, 30.f, 22.f, cpa));
     }
     {
-        tc_spotter::Tracker tr{};
+        using namespace tc_spotter;
         bool aligned = false;
-        assert(std::fabs(tc_spotter::wrapDeg180(190.f) + 170.f) < 0.01f);
-        assert(std::fabs(tc_spotter::wrapDeg180(-190.f) - 170.f) < 0.01f);
-        assert(tr.update(100, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::Target && !aligned);
-        // Brief breath prevents TARGET from cutting off immediately, then flows cleanly into TRAVERSE.
-        assert(tr.update(120, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.update(205, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight && !aligned);
-        assert(tr.update(600, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(665, true, 42, 45.f, 0.f, aligned) == tc_spotter::Cue::TraverseRight);
-        // Direction reversal respects global gap (no instant left/right ping-pong).
-        assert(tr.update(700, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(920, true, 42, -30.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
-        // Voice-busy guard suppresses speaking even past cooldown.
-        assert(tr.update(1600, true, 42, -30.f, 0.f, aligned, /*voiceBusy=*/true) == tc_spotter::Cue::None);
-        assert(tr.update(1600, true, 42, -8.f, 0.f, aligned) == tc_spotter::Cue::Steady && !aligned);
-        // Knife-edge jitter around ±12° stays Steady without flipping back to Traverse.
-        assert(tr.update(1900, true, 42, -14.f, 0.f, aligned) == tc_spotter::Cue::None && tr.saidSteady);
-        assert(tr.update(1920, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::On && aligned);
-        // Knife-edge jitter around ±3.5° stays On without flipping back to Steady.
-        assert(tr.update(2000, true, 42, 5.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && tr.saidOn);
-        // Holding on-target past 0.9 s triggers gunner "Identified!" once per target.
-        assert(tr.update(2220, true, 42, 1.f, 0.f, aligned) == tc_spotter::Cue::Identified && aligned);
-        assert(tr.update(2400, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::None && aligned); // inside repeat gap
-        assert(tr.update(2680, true, 42, 1.f, 10.f, aligned) == tc_spotter::Cue::Up && aligned);
-        assert(tr.update(3140, true, 42, 1.f, -10.f, aligned) == tc_spotter::Cue::Down && aligned);
-        assert(tr.onRoundFired(3180) == tc_spotter::Cue::None); // inside 1.2 s gap
-        assert(tr.onRoundFired(3300) == tc_spotter::Cue::Over);
-        // Briefly slewing off an already-locked target stays quiet (6 s grace inside ±45°),
-        // then gives ONE calm native clock-direction reminder ("REMIND").
-        assert(tr.update(3400, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.update(3950, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(tr.update(4020, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::Remind);
-        assert(tr.update(4600, true, 42, 25.f, 0.f, aligned) == tc_spotter::Cue::None); // reminds once
-        // Re-laying back onto the same target stays quiet (no repeating ON!/IDENTIFIED!).
-        assert(tr.update(4700, true, 42, 2.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
-        assert(tr.update(4900, false, 0, 0.f, 0.f, aligned) == tc_spotter::Cue::None && !aligned);
-        assert(tr.targetId == 0 && !tr.saidOn && !tr.saidSteady && !tr.everOn && tr.traverseDir == tc_spotter::Cue::None);
+        assert(std::fabs(wrapDeg180(190.f) + 170.f) < 0.01f);
+        assert(std::fabs(wrapDeg180(-190.f) - 170.f) < 0.01f);
 
-        // Rear-seam ±180° knife-edge test: stays committed to one direction and never spams flips.
-        tc_spotter::Tracker rear{};
-        assert(rear.update(100, true, 77, -170.f, 0.f, aligned) == tc_spotter::Cue::Target);
-        assert(rear.update(360, true, 77, -170.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft);
-        assert(rear.update(390, true, 77, 179.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(rear.update(650, true, 77, 175.f, 0.f, aligned) == tc_spotter::Cue::None);
-        assert(rear.update(820, true, 77, 176.f, 0.f, aligned) == tc_spotter::Cue::TraverseLeft); // still Left!
+        // Swing from yaw0 at dps, feeding each call's length back as "Own" speech; returns the calls made.
+        struct Call { Cue cue; float yaw; };
+        auto swing = [&](Tracker& t, float yaw, float dps, float stopAt, uint32_t ticks) {
+            std::vector<Call> calls;
+            uint32_t quietAt = 0;
+            for (uint32_t now = 1000; now < 1000 + ticks; now += 2) {
+                Cue c = t.update(now, true, 42, yaw, aligned, now < quietAt ? Voice::Own : Voice::Idle);
+                if (c != Cue::None) {
+                    calls.push_back({c, yaw});
+                    quietAt = now + (c == Cue::Target ? 190u : c == Cue::Steady || c == Cue::On ? 42u : 110u);
+                }
+                if (t.lastSpoken == Cue::Target) continue; // gunner waits for the direction
+                float step = dps * 0.02f;
+                yaw = yaw > stopAt ? std::max(stopAt, yaw - step) : std::min(stopAt, yaw + step);
+            }
+            return calls;
+        };
+        for (float dps : {12.f, 25.f, 40.f}) { // full sequence at slow, medium and full traverse speed
+            Tracker t{};
+            auto c = swing(t, 70.f, dps, 0.f, 1200);
+            assert(c.size() == 5 && c[0].cue == Cue::Target && c[1].cue == Cue::TraverseRight &&
+                   c[2].cue == Cue::Steady && c[3].cue == Cue::On && c[4].cue == Cue::Identified);
+            assert(std::fabs(c[3].yaw) <= Tracker::kOnMaxDeg); // "On!" while still on it
+            assert(c[2].yaw / dps >= 0.5f);                    // "Steady" leaves time to react
+        }
+        {   // "On!" cuts "Traverse" short on a small correction, but never talks over the crew.
+            Tracker t{};
+            assert(t.update(100, true, 42, 12.f, aligned) == Cue::Target);
+            assert(t.update(300, true, 42, 12.f, aligned) == Cue::TraverseRight);
+            assert(t.update(330, true, 42, 1.f, aligned, Voice::Crew) == Cue::None && aligned);
+            assert(t.update(332, true, 42, 1.f, aligned, Voice::Own) == Cue::On && aligned);
+        }
+        {   // Crew talking the whole time: the stale "On!" is dropped instead of arriving late.
+            Tracker t{};
+            assert(t.update(100, true, 42, 20.f, aligned) == Cue::Target);
+            for (uint32_t n = 300; n < 500; n += 2)
+                assert(t.update(n, true, 42, 1.f, aligned, Voice::Crew) == Cue::None);
+            assert(t.saidOn && t.everOn);
+        }
+        {   // Swinging straight past the target gets a call back the other way.
+            Tracker t{};
+            bool back = false;
+            for (auto& k : swing(t, 60.f, 40.f, -30.f, 900)) back |= k.cue == Cue::TraverseLeft && k.yaw < 0.f;
+            assert(back);
+        }
+        {   // Not turning: repeat only every 4.5 s. Turning the right way: no nagging.
+            Tracker t{};
+            assert(t.update(100, true, 42, -90.f, aligned) == Cue::Target);
+            assert(t.update(300, true, 42, -90.f, aligned) == Cue::TraverseLeft);
+            assert(t.update(700, true, 42, -90.f, aligned) == Cue::None);
+            assert(t.update(752, true, 42, -90.f, aligned) == Cue::TraverseLeft);
+            for (uint32_t n = 754; n < 1300; n += 2)
+                assert(t.update(n, true, 42, -90.f + (n - 752) * 0.06f, aligned) == Cue::None);
+        }
+        {   // Ducking behind cover is the same engagement; a long absence is a new one.
+            Tracker t{};
+            assert(t.update(100, true, 42, 50.f, aligned) == Cue::Target);
+            assert(t.update(120, false, 0, 0.f, aligned) == Cue::None && t.targetId == 42);
+            assert(t.update(320, true, 42, 50.f, aligned) == Cue::TraverseRight);
+            t.update(400, false, 0, 0.f, aligned);
+            t.update(720, false, 0, 0.f, aligned);
+            assert(t.targetId == 0 && t.update(740, true, 42, 50.f, aligned) == Cue::Target);
+        }
+        {   // Rear seam: committed to one direction across +-180.
+            Tracker t{};
+            assert(t.update(100, true, 77, -170.f, aligned) == Cue::Target);
+            assert(t.update(300, true, 77, -170.f, aligned) == Cue::TraverseLeft);
+            assert(t.update(500, true, 77, 179.f, aligned) == Cue::None);
+            assert(t.update(820, true, 77, 176.f, aligned) == Cue::TraverseLeft);
+        }
+        {   // Laid, then looking elsewhere: one reminder after the grace period, silent re-lay.
+            Tracker t{};
+            assert(t.update(100, true, 42, 2.f, aligned) == Cue::None && aligned);
+            assert(t.update(200, true, 42, 2.f, aligned) == Cue::Identified);
+            assert(t.update(300, true, 42, 25.f, aligned) == Cue::None && !aligned);
+            assert(t.update(880, true, 42, 25.f, aligned) == Cue::None);
+            assert(t.update(920, true, 42, 25.f, aligned) == Cue::Remind);
+            assert(t.update(2000, true, 42, 25.f, aligned) == Cue::None);
+            assert(t.update(2100, true, 42, 2.f, aligned) == Cue::None && aligned);
+        }
+        // Fire command wording: keep a suitable selected round, else the best one carried.
+        assert(pickRound(1, Round::Heat, 7u) == Round::Sabot && pickRound(1, Round::Staff, 15u) == Round::Staff);
+        assert(pickRound(2, Round::Mpat, 7u) == Round::Mpat && pickRound(2, Round::Sabot, 7u) == Round::Heat);
+        assert(pickRound(5, Round::Heat, 7u) == Round::Mpat && pickRound(1, Round::None, 2u) == Round::Heat);
+        assert(pickRound(1, Round::None, 0u) == Round::None);
+        assert(cueClip(Cue::Target, 1, Round::Sabot) == "V4001+V4002+V4007");
+        assert(cueClip(Cue::Target, 5, Round::None) == "V4001+V4011");
+        assert(cueClip(Cue::TraverseLeft) == "V4017+V4019" && cueClip(Cue::Identified, 1) == "V3001+V3003");
+        // Miss observation, target 1000 m north.
+        assert(observeMiss(0.f, 1400.f, 0.f, 1000.f) == Cue::Over);
+        assert(observeMiss(2.f, 900.f, 0.f, 1000.f) == Cue::Short);
+        assert(observeMiss(0.f, 1003.f, 0.f, 1000.f) == Cue::None);
+        assert(observeMiss(60.f, 1400.f, 0.f, 1000.f) == Cue::None); // wide, not over
 
         // GHPC-style threat prioritization checks (verified M1TP2 unit IDs).
         assert(tc_spotter::classifyUnit(27, 1) == tc_spotter::TargetClass::Mbt);        // T-90E
@@ -957,13 +1010,6 @@ static void checkDamage() {
         };
         assert(tc_spotter::chooseTargetIndex(truckAndTank, 2, 0, chosenScore) == 1);
 
-        // Switching onto a target already inside the sight (<= 6 deg) stays silent initially,
-        // then gunner confirms "Identified!" once after holding on-target past 0.9 s.
-        tc_spotter::Tracker onSight{};
-        assert(onSight.update(100, true, 103, 2.f, 0.f, aligned) == tc_spotter::Cue::None && aligned && onSight.saidOn);
-        assert(onSight.update(160, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
-        assert(onSight.update(500, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::Identified && aligned);
-        assert(onSight.update(650, true, 103, 4.f, 0.f, aligned) == tc_spotter::Cue::None && aligned);
     }
     r.tank[2].repair(1);
     assert(r.tank[2].heat[2]==2 && r.matches(23,4,2,92));
