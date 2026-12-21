@@ -318,7 +318,7 @@ struct Map {
     int spacingKm() const { return scale / e > 1.08f ? 5 : scale / e > .52f ? 10 : 20; }
     void base();
     void front();
-    void symbol(ImVec2 at, const Formation& unit);
+    void symbol(ImVec2 at, const Formation& unit, bool reserve = false);
     int overlay(bool hovered, bool click);
     void marginalia(bool hovered);
 };
@@ -587,17 +587,26 @@ void Map::front() {
     }
 }
 
-void Map::symbol(ImVec2 at, const Formation& unit) {
+void Map::symbol(ImVec2 at, const Formation& unit, bool reserve) {
     bool blue = unit.side == int(Side::Blue);
+    const float sc = reserve ? .84f : 1.f;
+    const int aFill = reserve ? 215 : 255;
     if (classic) {
         // Authentic 1998 rectangular NATO/OPFOR unit counters with echelon pips & designation.
-        Color bg = blue ? rgb(0x2d9cff) : rgb(0xe63630);
+        Color bg = alpha(blue ? rgb(0x2d9cff) : rgb(0xe63630), aFill);
         Color ink = blue ? rgb(0x0a1420) : rgb(0x1f0606);
-        Color rim = rgb(0x0c100a);
-        float r = e * .76f, l = std::max(1.2f, e * .09f);
+        Color rim = reserve ? alpha(blue ? rgb(0x9bd2ff) : rgb(0xffb074), 210) : rgb(0x0c100a);
+        float r = e * .76f * sc, l = std::max(1.2f, e * .09f * sc);
         auto pt = [&](float x, float y) { return ImVec2(at.x + r * x, at.y + r * y); };
-        dl->AddRectFilled({pt(-1, -.66f).x - 1.5f, pt(-1, -.66f).y - 1.5f},
-                          {pt(1, .66f).x + 1.5f, pt(1, .66f).y + 1.5f}, rim);
+        if (reserve) {
+            // Subtle dashed reserve border around rear echelon formations.
+            ImVec2 r0{pt(-1, -.66f).x - 2.f, pt(-1, -.66f).y - 2.f};
+            ImVec2 r1{pt(1, .66f).x + 2.f, pt(1, .66f).y + 2.f};
+            dl->AddRect(r0, r1, rim, 0, 0, 1.3f);
+        } else {
+            dl->AddRectFilled({pt(-1, -.66f).x - 1.5f, pt(-1, -.66f).y - 1.5f},
+                              {pt(1, .66f).x + 1.5f, pt(1, .66f).y + 1.5f}, rim);
+        }
         dl->AddRectFilled(pt(-1, -.66f), pt(1, .66f), bg);
         dl->AddRect(pt(-1, -.66f), pt(1, .66f), ink, 0, 0, l);
         auto role = FormationRole(unit.role);
@@ -607,14 +616,15 @@ void Map::symbol(ImVec2 at, const Formation& unit) {
         }
         if (role != FormationRole::Recon && role != FormationRole::Reserve)
             dl->AddRect(pt(-.62f, -.32f), pt(.62f, .32f), ink, .32f * r, 0, l);
-        const char* pips = std::strstr(unit.name, "Rgt") ? "III" : "II";
-        text({at.x, at.y - r * 1.18f}, pips, .66f * e, blue ? rgb(0x9bd2ff) : rgb(0xff9a94));
+        const char* pips = reserve ? "RES" : (std::strstr(unit.name, "Rgt") ? "III" : "II");
+        text({at.x, at.y - r * 1.24f}, pips, .62f * e,
+             reserve ? rgb(0xffd478) : (blue ? rgb(0x9bd2ff) : rgb(0xff9a94)));
         std::string tag = shortUnitTag(unit.name);
-        if (!tag.empty()) text({at.x, at.y + r * 1.22f}, tag.c_str(), .62f * e, blue ? rgb(0x9bd2ff) : rgb(0xff9e98));
+        if (!tag.empty()) text({at.x, at.y + r * 1.28f}, tag.c_str(), .60f * e, blue ? rgb(0x9bd2ff) : rgb(0xff9e98));
         return;
     }
-    Color bg = blue ? rgb(0x86caff) : rgb(0xff9287), ink = rgb(0x121c24);
-    float r = e * .78f, l = std::max(1.f, e * .084f);
+    Color bg = alpha(blue ? rgb(0x86caff) : rgb(0xff9287), aFill), ink = rgb(0x121c24);
+    float r = e * .78f * sc, l = std::max(1.f, e * .084f * sc);
     auto pt = [&](float x, float y) { return ImVec2(at.x + r * x, at.y + r * y); };
     if (blue) {
         dl->AddRectFilled(pt(-1, -.65f), pt(1, .65f), bg);
@@ -633,12 +643,13 @@ void Map::symbol(ImVec2 at, const Formation& unit) {
     if (role != FormationRole::Recon && role != FormationRole::Reserve) {
         dl->AddRect(pt(-.61f, -.31f), pt(.61f, .31f), ink, .31f * r, 0, l);
     }
+    if (reserve) text({at.x, at.y - r * 1.28f}, "RES", .58f * e, paper ? rgb(0x8c3812) : rgb(0xffd478));
 }
 
 int Map::overlay(bool hovered, bool click) {
     const int selected = selectedMission(s);
     ImVec2 mouse = ImGui::GetIO().MousePos;
-    int hit = -1, formation = -1, answer = -1;
+    int hit = -1, formation = -1, reserveHit = -1, answer = -1;
     std::array<int, kMaxSectors> numbers;
     numbers.fill(-1);
     for (int i = 0; i < kMaxMissions; ++i)
@@ -756,6 +767,34 @@ int Map::overlay(bool hovered, bool click) {
             char num[8];
             std::snprintf(num, sizeof num, "%d", mission + 1);
             text(at, num, 1.14f * e, rgb(0x14191b), false);
+        }
+    }
+    // Draw rear-echelon Reserve / reinforcement formations behind the front lines so players
+    // can spot incoming Coalition & OPFOR reserves and hover them for force makeup intel.
+    if (view.units) {
+        int bRes = 0, rRes = 0;
+        for (int f = 0; f < kMaxFormations; ++f) {
+            const auto& unit = s.formations[f];
+            if (!unit.valid || unit.front != kFrontReserve || unit.totalAlive() <= 0) continue;
+            const bool isBlue = (unit.side == uint8_t(Side::Blue));
+            const int slot = isBlue ? bRes++ : rRes++;
+            // Anchor reserves behind the northern (corridors 0-1) or southern (corridors 2-3) wings.
+            const int cA = (slot % 2 == 0) ? 0 : 2;
+            const int cB = cA + 1;
+            const int dIdx = isBlue ? 0 : 4;
+            const auto& sA = s.sectors[cA * kSectorsPerFront + dIdx];
+            const auto& sB = s.sectors[cB * kSectorsPerFront + dIdx];
+            float kmX = (sA.valid && sB.valid) ? ((sA.gx + sB.gx) * 0.05f + (isBlue ? -16.f : 12.f))
+                                               : (isBlue ? 24.f : 168.f);
+            float kmZ = (sA.valid && sB.valid) ? ((sA.gz + sB.gz) * 0.05f + (slot >= 2 ? 12.f : 0.f))
+                                               : (slot % 2 == 0 ? 58.f : 138.f);
+            kmX = std::clamp(kmX, 14.f, 178.f);
+            kmZ = std::clamp(kmZ, 18.f, 174.f);
+            ImVec2 pin = project({kmX, kmZ});
+            if (!visible(pin, e)) continue;
+            used.push_back({pin.x, pin.y, .88f * e, (classic ? 1.15f : .82f) * e});
+            symbol(pin, unit, true);
+            if (nearPoint(pin)) reserveHit = f;
         }
     }
     for (int pass = 0; pass < 2; ++pass)
@@ -893,7 +932,7 @@ int Map::overlay(bool hovered, bool click) {
             const auto& m = s.missions[missionIdx];
             const float vsGap = 1.65f * e;
             const float boxW = (tipW - vsGap) * .5f;
-            const float boxH = 2.65f * e;
+            const float boxH = 3.25f * e;
             ImVec2 l0{base.x, curY}, l1{base.x + boxW, curY + boxH};
             ImVec2 r0{base.x + boxW + vsGap, curY}, r1{base.x + tipW, curY + boxH};
             drawBox(l0, l1, cardBg, subBorder, classic ? 0.f : .1f * e);
@@ -905,25 +944,47 @@ int Map::overlay(bool hovered, bool click) {
 
             if (m.blueFormation < kMaxFormations) {
                 const auto& bf = s.formations[m.blueFormation];
-                char bsub[48];
-                std::snprintf(bsub, sizeof bsub, "%d/%d veh", bf.totalAlive(), bf.totalMax());
-                fitTextAt({l0.x + subPad, l0.y + .42f * e}, boxW - subPad * 1.6f, .78f * e, p.blue, bf.name);
-                drawTextAt({l0.x + subPad, l0.y + 1.48f * e}, .70f * e, muted, bsub);
+                char bsub[64], bmeta[48];
+                formatForceEstimate(bf, 100, bsub, sizeof bsub, true);
+                std::snprintf(bmeta, sizeof bmeta, "%s  ·  %d/%d", formationThreatBadge(bf), bf.totalAlive(), bf.totalMax());
+                fitTextAt({l0.x + subPad, l0.y + .34f * e}, boxW - subPad * 1.6f, .78f * e, p.blue, bf.name);
+                fitTextAt({l0.x + subPad, l0.y + 1.32f * e}, boxW - subPad * 1.6f, .68f * e, p.ink, bsub);
+                fitTextAt({l0.x + subPad, l0.y + 2.22f * e}, boxW - subPad * 1.6f, .64f * e, muted, bmeta);
             } else {
                 drawTextAt({l0.x + subPad, l0.y + .42f * e}, .78f * e, p.blue, "NATO Force");
                 drawTextAt({l0.x + subPad, l0.y + 1.48f * e}, .70f * e, muted, "Standby");
             }
             if (m.redFormation < kMaxFormations) {
                 const auto& rf = s.formations[m.redFormation];
-                char rsub[48];
-                std::snprintf(rsub, sizeof rsub, "~%d veh", m.estimatedEnemy);
-                fitTextAt({r0.x + subPad, r0.y + .42f * e}, boxW - subPad * 1.6f, .78f * e, p.red, rf.name);
-                drawTextAt({r0.x + subPad, r0.y + 1.48f * e}, .70f * e, muted, rsub);
+                char rsub[64], rmeta[48];
+                formatForceEstimate(rf, m.intelConfidence, rsub, sizeof rsub, true);
+                std::snprintf(rmeta, sizeof rmeta, "%s  ·  %d%% intel", formationThreatBadge(rf), m.intelConfidence);
+                fitTextAt({r0.x + subPad, r0.y + .34f * e}, boxW - subPad * 1.6f, .78f * e, p.red, rf.name);
+                fitTextAt({r0.x + subPad, r0.y + 1.32f * e}, boxW - subPad * 1.6f, .68f * e, p.ink, rsub);
+                fitTextAt({r0.x + subPad, r0.y + 2.22f * e}, boxW - subPad * 1.6f, .64f * e, muted, rmeta);
             } else {
                 drawTextAt({r0.x + subPad, r0.y + .42f * e}, .78f * e, p.red, "OPFOR");
                 drawTextAt({r0.x + subPad, r0.y + 1.48f * e}, .70f * e, muted, "Unknown");
             }
             curY += boxH + .34f * e;
+
+            // Show lurking OPFOR reserves behind the front line if any exist.
+            std::string redResNames;
+            for (int rfIdx = 0; rfIdx < kMaxFormations; ++rfIdx) {
+                const auto& rf = s.formations[rfIdx];
+                if (!rf.valid || rf.side != uint8_t(Side::Red) || rf.front != kFrontReserve || rf.totalAlive() <= 0)
+                    continue;
+                if (!redResNames.empty()) redResNames += ", ";
+                redResNames += rf.name;
+            }
+            if (!redResNames.empty()) {
+                const float resH = 1.45f * e;
+                drawBox({base.x, curY}, {base.x + tipW, curY + resH}, subBg, subBorder, classic ? 0.f : .08f * e);
+                std::string rLine = "OPFOR reserves behind line: " + redResNames;
+                fitTextAt({base.x + subPad, curY + .34f * e}, tipW - subPad * 2.f, .66f * e,
+                          classic ? rgb(0xffb470) : p.red, rLine.c_str());
+                curY += resH + .30f * e;
+            }
 
             // Active operation action footer
             const float footH = 1.65f * e;
@@ -937,17 +998,63 @@ int Map::overlay(bool hovered, bool click) {
             drawTextAt({base.x + tipW - subPad - hintW, curY + .46f * e}, .70f * e, muted, hint);
             curY += footH;
         } else if (formation >= 0 && s.formations[formation].valid) {
-            const float footH = 1.65f * e;
+            const float footH = 2.65f * e;
             drawBox({base.x, curY}, {base.x + tipW, curY + footH}, subBg, subBorder, classic ? 0.f : .1f * e);
-            char fTxt[96];
             const auto& f = s.formations[formation];
-            std::snprintf(fTxt, sizeof fTxt, "%s  (%d/%d veh)", f.name, f.totalAlive(), f.totalMax());
-            drawTextAt({base.x + subPad, curY + .42f * e}, .76f * e, f.side == 0 ? p.blue : p.red, fTxt);
+            char fEst[80];
+            formatForceEstimate(f, s.economy.intelAccuracy, fEst, sizeof fEst, false);
+            fitTextAt({base.x + subPad, curY + .36f * e}, tipW - subPad * 2.f, .78f * e,
+                      f.side == 0 ? p.blue : p.red, f.name);
+            fitTextAt({base.x + subPad, curY + 1.38f * e}, tipW - subPad * 2.f, .70f * e, p.ink, fEst);
             curY += footH;
         } else {
             curY -= .34f * e;
         }
         ImGui::Dummy({tipW, curY - base.y});
+        ImGui::EndTooltip();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+    } else if (reserveHit >= 0 && !view.measuring) {
+        // Dedicated Reserve / Rear Reinforcement intel tooltip.
+        const auto& rf = s.formations[reserveHit];
+        const bool isBlue = (rf.side == uint8_t(Side::Blue));
+        const float tipW = std::min(18.5f * e, ImGui::GetIO().DisplaySize.x * .82f);
+        const float pad = .42f * e, subPad = .48f * e;
+        const Color cardBg = alpha(backing(), 248);
+        const Color subBg = classic ? rgb(0x21281c) : alpha(p.ink, 18);
+        const Color border = alpha(p.ink, 95);
+        const Color subBorder = alpha(p.ink, 52);
+        const Color muted = alpha(p.ink, 165);
+        const Color sideCol = isBlue ? p.blue : p.red;
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, cardBg);
+        ImGui::PushStyleColor(ImGuiCol_Border, border);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {pad, pad});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, classic ? 0.f : .18f * e);
+        ImGui::BeginTooltip();
+        auto* tdl = ImGui::GetWindowDrawList();
+        const ImVec2 base = ImGui::GetCursorScreenPos();
+        const float h = 4.65f * e;
+        tdl->AddRectFilled(base, {base.x + tipW, base.y + h}, subBg, classic ? 0.f : .12f * e);
+        tdl->AddRect(base, {base.x + tipW, base.y + h}, subBorder, classic ? 0.f : .12f * e, 0, 1.f);
+        tdl->AddRectFilled(base, {base.x + 3.f, base.y + h}, sideCol);
+        char est[96], meta[64];
+        int intel = std::max(30, int(s.economy.intelAccuracy) - 10); // rear reserves have slightly foggier intel
+        formatForceEstimate(rf, isBlue ? 100 : intel, est, sizeof est, false);
+        std::snprintf(meta, sizeof meta, "%s  ·  %s  ·  %s",
+                      isBlue ? "NATO RESERVE" : "OPFOR RESERVE",
+                      qualityName(rf.quality),
+                      rf.canAttack() ? "Ready to deploy" : "Refitting");
+        tdl->AddText(ImGui::GetFont(), .94f * e, {base.x + subPad, base.y + .36f * e}, sideCol, rf.name);
+        tdl->AddText(ImGui::GetFont(), .68f * e, {base.x + subPad, base.y + 1.48f * e},
+                     classic ? rgb(0xffd478) : p.front, meta);
+        float tw = ImGui::GetFont()->CalcTextSizeA(.74f * e, FLT_MAX, 0, est).x;
+        float efs = (tw > tipW - subPad * 2.f) ? .74f * e * std::max(.72f, (tipW - subPad * 2.f) / tw) : .74f * e;
+        tdl->AddText(ImGui::GetFont(), efs, {base.x + subPad, base.y + 2.46f * e}, p.ink, est);
+        tdl->AddText(ImGui::GetFont(), .66f * e, {base.x + subPad, base.y + 3.52f * e}, muted,
+                     isBlue ? "Rotates in to relieve battered NATO fronts"
+                            : "Poised behind front to reinforce threatened sectors");
+        ImGui::Dummy({tipW, h});
         ImGui::EndTooltip();
         ImGui::PopStyleVar(3);
         ImGui::PopStyleColor(2);
@@ -969,6 +1076,73 @@ void Map::marginalia(bool hovered) {
     char buf[96];
     std::snprintf(buf, sizeof buf, "%d km", km);
     text({x + w + 1.86f * e, y}, buf, .94f * e, p.ink, false);
+    // Clickable compact "Key" toggle chip in the top-right corner of the map (works on Board & Update screens).
+    {
+        const float kw = 2.85f * e, kh = 1.48f * e;
+        const ImVec2 kb0{end().x - kw - .48f * e, pos.y + 1.28f * e};
+        const ImVec2 kb1{kb0.x + kw, kb0.y + kh};
+        ImVec2 mp = ImGui::GetIO().MousePos;
+        bool kHov = hovered && mp.x >= kb0.x && mp.x <= kb1.x && mp.y >= kb0.y && mp.y <= kb1.y;
+        if (kHov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) view.legend = !view.legend;
+        }
+        Color kBg = view.legend ? alpha(classic ? rgb(0x3a4424) : p.front, 232) : alpha(backing(), kHov ? 245 : 215);
+        Color kRim = view.legend || kHov ? (classic ? rgb(0xffcb47) : p.ink) : alpha(p.ink, 130);
+        dl->AddRectFilled(kb0, kb1, kBg, classic ? 0.f : .12f * e);
+        dl->AddRect(kb0, kb1, kRim, classic ? 0.f : .12f * e, 0, 1.f);
+        text({(kb0.x + kb1.x) * .5f, (kb0.y + kb1.y) * .5f}, "Key", .80f * e,
+             view.legend ? (classic ? rgb(0xffcb47) : p.ink) : p.ink, false);
+    }
+    if (view.legend) {
+        // Compact NATO/OPFOR symbol & map shading key tucked above the scale bar.
+        const float lw = std::min(15.2f * e, size.x - 1.2f * e);
+        const float rowH = 1.26f * e;
+        const float lh = 6.55f * e;
+        const ImVec2 k0{pos.x + .48f * e, y - .92f * e - lh};
+        const ImVec2 k1{k0.x + lw, k0.y + lh};
+        dl->AddRectFilled(k0, k1, alpha(backing(), 238), classic ? 0.f : .14f * e);
+        dl->AddRect(k0, k1, alpha(p.ink, 125), classic ? 0.f : .14f * e, 0, 1.f);
+        auto* fnt = ImGui::GetFont();
+        const float fs = .70f * e;
+        const Color hdrCol = classic ? rgb(0xffcb47) : p.ink;
+        dl->AddText(fnt, .72f * e, {k0.x + .45f * e, k0.y + .28f * e}, hdrCol, "MAP SYMBOL KEY");
+        auto drawMiniBox = [&](ImVec2 c, Color fill, bool oval, bool cross, bool slash, bool res) {
+            float rx = .56f * e, ry = .36f * e;
+            ImVec2 a{c.x - rx, c.y - ry}, b{c.x + rx, c.y + ry};
+            if (res) dl->AddRect({a.x - 1.5f, a.y - 1.5f}, {b.x + 1.5f, b.y + 1.5f}, rgb(0xffd478, 210), 0, 0, 1.f);
+            dl->AddRectFilled(a, b, fill);
+            dl->AddRect(a, b, rgb(0x101418), 0, 0, 1.f);
+            if (slash || cross) dl->AddLine({a.x + 1, b.y - 1}, {b.x - 1, a.y + 1}, rgb(0x101418), 1.f);
+            if (cross) dl->AddLine({a.x + 1, a.y + 1}, {b.x - 1, b.y - 1}, rgb(0x101418), 1.f);
+            if (oval) dl->AddRect({c.x - rx * .62f, c.y - ry * .52f}, {c.x + rx * .62f, c.y + ry * .52f},
+                                  rgb(0x101418), ry * .5f, 0, 1.f);
+        };
+        float c1 = k0.x + 1.05f * e, c2 = k0.x + lw * .52f + .6f * e;
+        float ry0 = k0.y + 1.56f * e;
+        Color bFill = classic ? rgb(0x2d9cff) : rgb(0x86caff);
+        Color rFill = classic ? rgb(0xe63630) : rgb(0xff9287);
+        drawMiniBox({c1, ry0}, bFill, true, false, false, false);
+        dl->AddText(fnt, fs, {c1 + .82f * e, ry0 - fs * .5f}, p.ink, "Armor");
+        drawMiniBox({c2, ry0}, rFill, true, true, false, false);
+        dl->AddText(fnt, fs, {c2 + .82f * e, ry0 - fs * .5f}, p.ink, "Mech Inf");
+        ry0 += rowH;
+        drawMiniBox({c1, ry0}, bFill, false, false, true, false);
+        dl->AddText(fnt, fs, {c1 + .82f * e, ry0 - fs * .5f}, p.ink, "Recon");
+        drawMiniBox({c2, ry0}, alpha(rFill, 200), false, false, false, true);
+        dl->AddText(fnt, fs, {c2 + .82f * e, ry0 - fs * .5f}, p.ink, "Reserve");
+        ry0 += rowH;
+        dl->AddText(fnt, fs, {k0.x + .45f * e, ry0 - fs * .45f}, alpha(p.ink, 215),
+                    "II = Bn / Div    III = Regiment    RES = Rear");
+        ry0 += rowH;
+        // Territory & delta swatches
+        dl->AddRectFilled({k0.x + .45f * e, ry0 - .26f * e}, {k0.x + 1.15f * e, ry0 + .26f * e}, rgb(0x2674d8, 175));
+        dl->AddRectFilled({k0.x + 1.25f * e, ry0 - .26f * e}, {k0.x + 1.95f * e, ry0 + .26f * e}, rgb(0xd4362e, 175));
+        dl->AddText(fnt, fs, {k0.x + 2.25f * e, ry0 - fs * .5f}, p.ink, "Control");
+        dl->AddRectFilled({c2 - .55f * e, ry0 - .26f * e}, {c2 + .15f * e, ry0 + .26f * e}, rgb(0x7ee2ff, 210));
+        dl->AddRectFilled({c2 + .25f * e, ry0 - .26f * e}, {c2 + .95f * e, ry0 + .26f * e}, rgb(0xff9e92, 210));
+        dl->AddText(fnt, fs, {c2 + 1.20f * e, ry0 - fs * .5f}, p.ink, "Last turn");
+    }
     if (hovered) {
         auto mouse = ImGui::GetIO().MousePos;
         auto pt = world(mouse);
@@ -1313,18 +1487,31 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     float rx = pxPerKm * 1.45f, rz = pxPerKm * 1.05f;
     dl->AddEllipseFilled(redP, {rx, rz}, alpha(red, 42), 0.f, 32);
     dl->AddEllipse(redP, {rx, rz}, alpha(red, 210), 0.f, 32, 1.8f);
-    char redLbl[96];
-    if (L.enemyFormation[0])
-        std::snprintf(redLbl, sizeof redLbl, "%s  ~%d veh (%d%%)",
-                      L.enemyFormation, L.estEnemyVehicles > 0 ? L.estEnemyVehicles : 20,
-                      L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
-    else
+    char redLbl[128];
+    if (L.enemyFormation[0]) {
+        char estBuf[72]{};
+        if (in.strategic) {
+            int sel = selectedMission(*in.strategic);
+            if (sel >= 0 && in.strategic->missions[sel].valid &&
+                in.strategic->missions[sel].redFormation < kMaxFormations) {
+                const auto& m = in.strategic->missions[sel];
+                formatForceEstimate(in.strategic->formations[m.redFormation], m.intelConfidence, estBuf, sizeof estBuf, true);
+            }
+        }
+        if (estBuf[0])
+            std::snprintf(redLbl, sizeof redLbl, "%s: %s (%d%%)",
+                          L.enemyFormation, estBuf, L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
+        else
+            std::snprintf(redLbl, sizeof redLbl, "%s  ~%d veh (%d%%)",
+                          L.enemyFormation, L.estEnemyVehicles > 0 ? L.estEnemyVehicles : 20,
+                          L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
+    } else
         std::snprintf(redLbl, sizeof redLbl, "OPFOR EST. ZONE");
     ImVec2 rts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, redLbl);
+    float rlx = std::clamp(redP.x - rts.x * 0.5f, mapPos.x + 8.f, mapEnd.x - rts.x - 10.f);
     float rly = std::max(mapPos.y + 8.f, redP.y - rz * 0.72f - rts.y * 0.5f);
-    dl->AddRectFilled({redP.x - rts.x * 0.5f - 4, rly - 2},
-                      {redP.x + rts.x * 0.5f + 4, rly + rts.y + 2}, rgb(0x141414, 210), 2.f);
-    dl->AddText(ImGui::GetFont(), lblSz, {redP.x - rts.x * 0.5f, rly}, red, redLbl);
+    dl->AddRectFilled({rlx - 4, rly - 2}, {rlx + rts.x + 4, rly + rts.y + 2}, rgb(0x141414, 210), 2.f);
+    dl->AddText(ImGui::GetFont(), lblSz, {rlx, rly}, red, redLbl);
 
     // Avenue of approach (Attack) or Engagement Area arc (Defense).
     if (L.defending) {

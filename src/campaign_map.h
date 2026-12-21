@@ -7,7 +7,7 @@ namespace m1::campaign_ui::map {
 struct View {
     ImVec2 center{96, 96}; // game world coordinates in kilometres
     float zoom = 1;
-    bool units = true, roads = true;
+    bool units = true, roads = true, legend = false;
     bool measuring = false;
     ImVec2 origin{};
     void fit() {

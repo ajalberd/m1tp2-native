@@ -510,22 +510,28 @@ void Screen::missions(Box b) {
                                               : "EASY");
         Color tint = rank == 2 ? p.red : rank ? p.gold : p.blue;
         float row = std::min(h * .28f, 2.2f * e), top = y + (h - 3.14f * row) * .5f;
-        label({x, top, w * .56f, row},
-              s ? fmt("%02d   %s   /   %s", i + 1, priority, missionPostureLabel(s->missions[i].opKind))
+        label({x, top, w * .58f, row},
+              s ? fmt("%02d   %s   /   %s  (%d%%)", i + 1, priority, missionPostureLabel(s->missions[i].opKind),
+                      s->missions[i].sectorIdx < kMaxSectors ? int(s->sectors[s->missions[i].sectorIdx].control) : 50)
                 : fmt("%02d   %s", i + 1, priority),
               tint, .92f, true);
         if (s) {
             const auto& m = s->missions[i];
             int remaining = std::max(0, m.expiresAtTick * StrategicClock::kTickHours - s->clock.totalHours());
-            label({x + w * .51f, top, w * .49f, row}, fmt("%dh left    +%d CP", remaining, m.rewardCp),
+            label({x + w * .58f, top, w * .42f, row}, fmt("%dh left    +%d CP", remaining, m.rewardCp),
                   remaining <= 6 ? p.red : p.muted, .95f, true, 1);
             bool showUnits = theme >= FieldMap && w > 25 * e && m.redFormation < kMaxFormations &&
                              m.blueFormation < kMaxFormations;
-            float titleW = showUnits ? w * .56f : w;
+            float titleW = showUnits ? w * .58f : w;
             label({x, top + row, titleW, row * 1.14f}, m.title, on ? p.accent : p.ink, 1.28f, true);
             int secCtrl = (m.sectorIdx < kMaxSectors) ? int(s->sectors[m.sectorIdx].control) : 50;
+            char estBuf[72]{};
+            if (m.redFormation < kMaxFormations && s->formations[m.redFormation].valid)
+                formatForceEstimate(s->formations[m.redFormation], m.intelConfidence, estBuf, sizeof estBuf, true);
             label({x, top + row * 2.14f, titleW, row},
-                  fmt("Est. %d veh  /  %d%% NATO  /  %d%% intel", m.estimatedEnemy, secCtrl, m.intelConfidence), p.muted);
+                  estBuf[0] ? (showUnits ? std::string(estBuf) : fmt("%s  /  %d%% NATO", estBuf, secCtrl))
+                            : fmt("Est. %d veh  /  %d%% NATO  /  %d%% intel", m.estimatedEnemy, secCtrl, m.intelConfidence),
+                  p.muted);
             if (showUnits) {
                 label({x + w * .58f, top + row, w * .42f, row * 1.14f}, s->formations[m.blueFormation].name, p.blue,
                       .94f, true, 1);
@@ -537,6 +543,12 @@ void Screen::missions(Box b) {
                 const auto& offer = board.offers[match];
                 std::string tip = fmt("%s\n%s\n%s operation   /   Enemy air - %s", m.title, m.consequence,
                                       difficultyName(offer), board.air.plan(offer.difficulty, m.sectorIdx).name());
+                if (m.redFormation < kMaxFormations && s->formations[m.redFormation].valid) {
+                    const auto& rf = s->formations[m.redFormation];
+                    char fullEst[96]{};
+                    formatForceEstimate(rf, m.intelConfidence, fullEst, sizeof fullEst, false);
+                    tip += fmt("\nEst. OPFOR (%s, %d%% intel): %s", formationThreatBadge(rf), m.intelConfidence, fullEst);
+                }
                 if (m.opKind == 1) tip += fmt("\n%s\n%s", offer.title, offer.rewardNote);
                 if (m.redFormation < kMaxFormations && !s->formations[m.redFormation].combatCapable())
                     tip += "\nA rearguard can respond to several fronts. You fight it only where you deploy.";
@@ -849,20 +861,24 @@ void Screen::details(Box b) {
             if (m.blueFormation < kMaxFormations) {
                 const auto& bf = s->formations[m.blueFormation];
                 fitTxt({l0.x + .45f * em, l0.y + .98f * em}, boxW - .75f * em, .86f * em, p.blue, bf.name, face.title);
-                std::string bStat = fmt("%d / %d %s", bf.totalAlive(), bf.totalMax(), plural(bf.totalMax(), "vehicle", "vehicles"));
-                fitTxt({l0.x + .45f * em, l0.y + 2.02f * em}, boxW - .75f * em, .74f * em, p.muted, bStat.c_str());
+                char bEst[72]{};
+                formatForceEstimate(bf, 100, bEst, sizeof bEst, true);
+                fitTxt({l0.x + .45f * em, l0.y + 2.02f * em}, boxW - .75f * em, .72f * em, p.muted, bEst);
             } else {
                 drawTxt({l0.x + .45f * em, l0.y + .98f * em}, .86f * em, p.blue, "NATO Force", face.title);
                 drawTxt({l0.x + .45f * em, l0.y + 2.02f * em}, .74f * em, p.muted, "Standby");
             }
-            std::string rHdr = fmt("OPFOR · %d%% INTEL", m.intelConfidence);
-            fitTxt({r0.x + .45f * em, r0.y + .22f * em}, boxW - .75f * em, .66f * em, p.muted, rHdr.c_str());
             if (m.redFormation < kMaxFormations) {
                 const auto& rf = s->formations[m.redFormation];
+                std::string rHdr = fmt("OPFOR (%s · %d%% INTEL)", formationThreatBadge(rf), m.intelConfidence);
+                fitTxt({r0.x + .45f * em, r0.y + .22f * em}, boxW - .75f * em, .64f * em, p.muted, rHdr.c_str());
                 fitTxt({r0.x + .45f * em, r0.y + .98f * em}, boxW - .75f * em, .86f * em, p.red, rf.name, face.title);
-                std::string rStat = fmt("Est. %d %s", m.estimatedEnemy, plural(m.estimatedEnemy, "vehicle", "vehicles"));
-                fitTxt({r0.x + .45f * em, r0.y + 2.02f * em}, boxW - .75f * em, .74f * em, p.muted, rStat.c_str());
+                char rEst[72]{};
+                formatForceEstimate(rf, m.intelConfidence, rEst, sizeof rEst, true);
+                fitTxt({r0.x + .45f * em, r0.y + 2.02f * em}, boxW - .75f * em, .72f * em, p.muted, rEst);
             } else {
+                std::string rHdr = fmt("OPFOR · %d%% INTEL", m.intelConfidence);
+                fitTxt({r0.x + .45f * em, r0.y + .22f * em}, boxW - .75f * em, .66f * em, p.muted, rHdr.c_str());
                 drawTxt({r0.x + .45f * em, r0.y + .98f * em}, .86f * em, p.red, "OPFOR", face.title);
                 drawTxt({r0.x + .45f * em, r0.y + 2.02f * em}, .74f * em, p.muted, "Unknown");
             }
@@ -1031,13 +1047,7 @@ void Screen::planning(Box b) {
         if (zx - x > 6.4f * e) {
             float w = (zx - x) * .5f;
             if (button({x, y, w - .23f * e, 2.15f * e}, "units", "Units", v.units)) v.units = !v.units;
-            tooltip(theme == Classic1998
-                        ? "Blue boxes show NATO assignments. Red boxes show OPFOR. Pips above mark echelon (II = Bn/Sqn, "
-                          "III = Rgt). An oval marks armor, a crossed oval marks mechanized infantry and a slash marks "
-                          "reconnaissance. The dashed line estimates the front."
-                        : "Blue rectangles show NATO assignments. Red diamonds show OPFOR. An oval marks armor, a "
-                          "crossed oval marks mechanized infantry and a slash marks reconnaissance. The dashed line "
-                          "estimates the front.");
+            tooltip("Toggle frontline & rear reserve unit counters");
             if (button({x + w, y, w - .23f * e, 2.15f * e}, "roads", "Roads", v.roads)) v.roads = !v.roads;
             tooltip("Roads and settlements");
         }

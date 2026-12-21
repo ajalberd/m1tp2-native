@@ -80,6 +80,17 @@ inline const char* unitShortName(uint8_t unitType) {
     }
 }
 
+// Broad tactical class for medium/low-intel rough estimates: 0=MBT, 1=IFV/APC, 2=Recon, 3=AD/SAM.
+inline int unitTacticalClass(uint8_t unitType) {
+    switch (unitType) {
+        case 0: case 27: case 28: case 29: case 30: case 51: case 53: return 0; // MBT
+        case 1: case 15: case 16: case 31: case 32: case 33: case 52: case 54: return 1; // IFV/APC
+        case 2: case 39: return 2; // Recon
+        case 3: case 8: case 40: case 41: case 50: return 3; // AD/SAM
+        default: return 1;
+    }
+}
+
 // Older Soviet equipment issued when high-end formations take heavy losses.
 inline uint8_t downgradeUnit(uint8_t unitType) {
     switch (unitType) {
@@ -208,6 +219,95 @@ struct FormationTickSummary {
     int returned   = 0;
     int merged     = 0;
 };
+
+// Short status/quality badge for tooltips and briefing cards.
+inline const char* formationThreatBadge(const Formation& f) {
+    if (!f.valid || f.totalAlive() <= 0) return "DEPLETED";
+    if (static_cast<Posture>(f.posture) == Posture::Withdrawn) return "REARGUARD";
+    if (f.front == kFrontReserve) return "RESERVE";
+    return qualityName(f.quality);
+}
+
+// Formats an evocative force makeup summary instead of dry "Est. X veh".
+// BLUE formations show exact live pools; RED formations scale detail with intelConfidence
+// (deterministic fuzzy estimates so text never flickers between frames).
+inline void formatForceEstimate(const Formation& f, int intelConfidence, char* out, size_t cap,
+                                bool compact = false) {
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (!f.valid || f.totalAlive() <= 0) {
+        std::snprintf(out, cap, "Depleted");
+        return;
+    }
+    const bool isBlue = (f.side == uint8_t(Side::Blue));
+    const int intel = isBlue ? 100 : std::clamp(intelConfidence, 15, 100);
+    // Deterministic small jitter per pool for RED so estimates feel like real recon.
+    auto fuzzy = [&](int actual, int salt) -> int {
+        if (isBlue || intel >= 95 || actual <= 2) return actual;
+        uint32_t h = uint32_t(f.name[0]) * 2654435761u ^ uint32_t(salt * 2246822519u) ^ uint32_t(actual * 3266489917u);
+        int spread = std::max(1, (100 - intel) * actual / 220);
+        int delta = int((h >> 16) % uint32_t(2 * spread + 1)) - spread;
+        return std::max(1, actual + delta);
+    };
+
+    if (intel >= 70) {
+        // High intel (or BLUE): real vehicle types (e.g. "~9 T-80U, 9 T-72B1, 6 BMP-2")
+        int pos = 0, shown = 0;
+        const int maxPools = compact ? 3 : kMaxFormationTypes;
+        bool hasAd = false;
+        for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
+            const auto& pl = f.pools[i];
+            if (pl.unitType == kUnitUnused || pl.count == 0) continue;
+            if (unitTacticalClass(pl.unitType) == 3) hasAd = true;
+            if (shown >= maxPools) continue;
+            int n = fuzzy(pl.count, i + 1);
+            const char* prefix = (shown == 0) ? (isBlue ? "" : "~") : ", ";
+            int w = std::snprintf(out + pos, cap - size_t(pos), "%s%d %s", prefix, n, unitShortName(pl.unitType));
+            if (w > 0 && size_t(pos + w) < cap) pos += w;
+            ++shown;
+        }
+        if (compact && hasAd && shown == maxPools && size_t(pos + 5) < cap) {
+            // Ensure air-defense presence is never hidden when a 4th pool is AD.
+            bool adShown = false;
+            for (int i = 0; i < std::min<int>(f.poolCount, maxPools); ++i)
+                if (f.pools[i].count > 0 && unitTacticalClass(f.pools[i].unitType) == 3) adShown = true;
+            if (!adShown) std::snprintf(out + pos, cap - size_t(pos), "+AD");
+        }
+        return;
+    }
+
+    int cls[4]{};
+    for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
+        const auto& pl = f.pools[i];
+        if (pl.unitType == kUnitUnused || pl.count == 0) continue;
+        cls[unitTacticalClass(pl.unitType)] += pl.count;
+    }
+    if (intel >= 50) {
+        // Medium intel: class-level makeup (e.g. "~18 MBT, 6 IFV, AD")
+        static const char* const kCls[4] = {"MBT", "IFV", "Recon", "AD"};
+        int pos = 0, shown = 0;
+        for (int c = 0; c < 4; ++c) {
+            if (cls[c] <= 0) continue;
+            int n = fuzzy(cls[c], c + 11);
+            const char* prefix = (shown == 0) ? "~" : ", ";
+            int w = (c == 3 && compact)
+                        ? std::snprintf(out + pos, cap - size_t(pos), "%sAD", shown == 0 ? "" : ", ")
+                        : std::snprintf(out + pos, cap - size_t(pos), "%s%d %s", prefix, n, kCls[c]);
+            if (w > 0 && size_t(pos + w) < cap) pos += w;
+            ++shown;
+        }
+        return;
+    }
+
+    // Low intel: intimidating silhouette + rough size bucket
+    int tot = fuzzy(f.totalAlive(), 99);
+    int bucket = std::max(5, (tot / 5) * 5);
+    const char* kind = (cls[0] >= 12) ? "Heavy Armor"
+                     : (cls[0] >= 6)  ? "Armor Group"
+                     : (cls[2] >= cls[1] && cls[2] > 0) ? "Recon Screen"
+                     : "Mech Force";
+    std::snprintf(out, cap, "%s (~%d+)", kind, bucket);
+}
 
 inline Formation makeFormation(const char* name, Side side, uint8_t front, Posture posture,
                                uint8_t quality, FormationRole role,
