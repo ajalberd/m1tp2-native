@@ -191,6 +191,19 @@ using DrawDecalPolyFn = void(__cdecl*)(void* ctx, uint8_t* node);
 
 uint32_t g_badDecalLinks = 0;
 
+// AddRoadFromFile -> recursive road builder. Both ROAD 1 and ROAD 2 use
+// the same type-11 quad at 0x4C8E88. Remember the class of every split
+// piece as it enters the stock pool, without modifying the game nodes.
+static bool g_minorRoad[addr::kDecalPoolNodes]{};
+constexpr uint32_t kBuildRoad = 0x444AD0;
+static void __cdecl TrackRoad(int type, int x, int z, int heading, int x2, int z2, int heading2) {
+    auto first = mem<uint32_t>(addr::g_DecalPoolUsed);
+    reinterpret_cast<decltype(&TrackRoad)>(kBuildRoad)(type, x, z, heading, x2, z2, heading2);
+    auto end = mem<uint32_t>(addr::g_DecalPoolUsed);
+    if (end <= addr::kDecalPoolNodes)
+        for (auto i = first; i < end; ++i) g_minorRoad[i] = type == 2;
+}
+
 bool IsDecalNode(uint32_t p) {
     const uint32_t base = addr::g_DecalPool;
     const uint32_t end  = base + addr::kDecalNodeSize * addr::kDecalPoolNodes;
@@ -233,7 +246,16 @@ void __cdecl Guard_DrawDecalList(void* ctx, uint8_t* node) {
             break;
         }
         // Keep the validated list intact for stock mode and other views.
-        if (!GlideSkipForestDecal(*reinterpret_cast<int*>(node + 8))) draw(ctx, node);
+        int type = *reinterpret_cast<int*>(node + 8);
+        if (!GlideSkipForestDecal(type)) {
+            auto layer = GroundLayer::Ordinary;
+            if (type == 11 || type == 12) {
+                auto index = (p - addr::g_DecalPool) / addr::kDecalNodeSize;
+                layer = type == 12 || g_minorRoad[index] ? GroundLayer::MinorRoad : GroundLayer::Highway;
+            } else if (type == 13) layer = GroundLayer::Crater;
+            GlideSetGroundLayer(layer);
+            draw(ctx, node);
+        }
         prev = node;
         node = *reinterpret_cast<uint8_t**>(node);
     }
@@ -260,7 +282,9 @@ void DiagnosticsInstallHooks() {
     bool surfOk = InstallCallVerified(addr::CreateSurfaceAllocCall, addr::TrackedAlloc,
                                       reinterpret_cast<void*>(&Thunk_SurfaceAlloc));
     bool decalOk = InstallJump(addr::DrawDecalList, reinterpret_cast<void*>(&Guard_DrawDecalList));
-    LogPrintf("[DIAG] Ground decal list guard %s\n", decalOk ? "installed" : "FAILED");
+    bool roadsOk = decalOk && InstallCallVerified(0x444F7A, kBuildRoad, reinterpret_cast<void*>(&TrackRoad));
+    LogPrintf("[DIAG] Ground decal list guard %s, road classes %s\n", decalOk ? "installed" : "FAILED",
+              roadsOk ? "tracked" : "material fallback");
     LogPrintf("[DIAG] Object pool monitor on %d/%d SpawnObject call sites, CreateSurface size guard %s\n",
               ok, static_cast<int>(sizeof(kSpawnCallSites) / sizeof(kSpawnCallSites[0])),
               surfOk ? "installed" : "FAILED");

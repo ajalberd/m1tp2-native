@@ -2053,8 +2053,8 @@ static void checkThermalTisPost() {
               bhCold[1], bhCold[0], bhAmb[1], bhHot[1], bhHalo[1], bhFar[1], bhBlind[1]);
 }
 
-// Blended stock ground decals (road pieces) must draw in painter order during the opaque world pass,
-// not in the late depth-tested alpha pass where they z-fought LOD terrain and lost world lighting.
+// Ordinary blended ground overlays and shadows still draw in painter order.
+// Road and crater batches have their own depth-tested pass.
 static void checkGroundDecalOrder() {
     GLVert v[3] = {
         {-0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 3200.0f},
@@ -2088,7 +2088,92 @@ static void checkGroundDecalOrder() {
     g_delayed.clear();
     g_delayedVerts.clear();
     g_pass = savedPass;
-    LogPrintf("Blended ground decals stay in painter order (no alpha-pass z-fight) OK\n");
+    auto oldCfg = g_cfg;
+    g_cfg.realisticThermal = g_cfg.daylightShadows = g_cfg.ambientOcclusion = g_cfg.terrainDetail = false;
+    g_cfg.worldPowerlines = false;
+    windowW = 640;
+    windowH = 480;
+    struct Case { bool highway, reverse, crater; float terrain; bool reuse = false; };
+    auto draw = [](void* data) {
+        auto& c = *static_cast<Case*>(data);
+        auto triangle = [](float depth, float r, float g, float b, bool blend) {
+            GLVert v[] = {{-1,-1,r,g,b,1,0,0,depth}, {3,-1,r,g,b,1,0,0,depth}, {-1,3,r,g,b,1,0,0,depth}};
+            GlideBatchState st;
+            st.mode = 1;
+            st.blend = blend;
+            DrawVerts(GL_TRIANGLES, v, 3, st);
+        };
+        GlideBeginGroundDecals();
+        if (c.crater) {
+            GlideSetGroundLayer(GroundLayer::Crater);
+            triangle(3200, 1, 1, 0, true);
+        }
+        for (int i=0; i<2; ++i) {
+            if (i == int(c.reverse)) {
+                if (!c.highway) continue;
+                GlideSetGroundLayer(GroundLayer::Highway);
+                triangle(3201, 1, 0, 0, false);
+            } else {
+                GlideSetGroundLayer(GroundLayer::MinorRoad);
+                if (!c.reuse) {
+                    triangle(3200, 0, 0, 1, true);
+                } else {
+                    // Replace the road's texture before replay, reusing its Glide address.
+                    GlideBatchState road;
+                    road.mode = 3;
+                    road.tex = 0xfffffff0;
+                    auto& slot = g_texCache[road.tex];
+                    glGenTextures(1, &slot.glTex);
+                    slot.width = slot.height = 1;
+                    slot.rawIdx = {1};
+                    auto old = g_palRGBA[1];
+                    g_palRGBA[1] = 0xffff0000;
+                    UploadExpandedTexture(slot);
+                    GLVert verts[] = {{-1,-1,1,1,1,1,0,0,3200}, {3,-1,1,1,1,1,0,0,3200}, {-1,3,1,1,1,1,0,0,3200}};
+                    DrawVerts(GL_TRIANGLES, verts, 3, road);
+                    auto pinned = slot.glTex;
+                    g_palRGBA[1] = 0xff0000ff;
+                    UploadExpandedTexture(slot);
+                    g_palRGBA[1] = old;
+                    assert(slot.glTex != pinned && g_retiredRoadTextures.count(pinned));
+                }
+            }
+        }
+        GlideEndGroundDecals();
+        assert(!g_groundDraws.empty() && g_delayed.empty());
+        // Simulate a terrain tile submitted AFTER the road.
+        triangle(c.terrain, 0, 1, 0, false);
+    };
+    for (int samples : {0,4}) {
+        g_cfg.foliageMode = 0;
+        g_cfg.msaaSamples = samples;
+        g_fboDirty = true;
+        auto pixel = [&](Case c) {
+            DrawWorldPass(&c, draw);
+            assert(g_groundDraws.empty() && g_groundVerts.empty() && g_pass == WorldPass::Outside);
+            if (g_msaaFbo) {
+                gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                gl::BlitFramebuffer(0,0,640,480,0,0,640,480,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+            uint32_t color = 0;
+            glReadPixels(320,240,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&color);
+            assert(glGetError()==GL_NO_ERROR && !glIsEnabled(GL_DEPTH_TEST));
+            return color & 0xffffff;
+        };
+        assert(pixel({false,false,false,3199}) == 0xff0000);
+        assert(pixel({true,false,false,3199}) == 0x0000ff);
+        assert(pixel({true,true,false,3199}) == 0x0000ff);
+        assert(pixel({true,true,true,3199}) == 0x00ffff);
+        assert(pixel({true,false,false,2800}) == 0x00ff00); // nearer ridge occludes both
+        assert(pixel({false,false,false,3199,true}) == 0xff0000); // original blue texture
+        assert(g_retiredRoadTextures.empty());
+        glDeleteTextures(1, &g_texCache.at(0xfffffff0).glTex);
+        g_texCache.erase(0xfffffff0);
+    }
+    g_cfg = oldCfg;
+    g_fboDirty = true;
+    LogPrintf("Deferred side roads, highway priority, craters and ridge occlusion (0x/4x MSAA) OK\n");
 }
 
 // Hit jolt: the whole world image shifts toward +x/+y (virtual px) with a slight zoom, and no edge gap opens.

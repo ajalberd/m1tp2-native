@@ -9,7 +9,10 @@ void GlideRepaintPaused(); // from the message pump while the game is paused
 bool GlideIsHorPlusView();
 bool GlideReplacesForests();
 bool GlideSkipForestDecal(int type);
-// Bracket the stock ground-decal list so blended decals draw in painter order and get terrain lighting.
+// The road builder uses material 11 for both classes, so the list guard
+// passes the original road class separately from the game's material.
+enum class GroundLayer { Ordinary, MinorRoad, Highway, Crater };
+void GlideSetGroundLayer(GroundLayer layer);
 void GlideBeginGroundDecals();
 void GlideEndGroundDecals();
 const char* GlideGetViewName(int viewId);

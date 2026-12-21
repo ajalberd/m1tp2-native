@@ -170,6 +170,7 @@ uint32_t g_palRGBA[256] = {};
 
 struct TexSlot {
     GLuint glTex = 0;
+    bool roadPending = false;
     int    width = 0;
     int    height = 0;
     float  maxS = 256.0f;
@@ -183,6 +184,8 @@ struct TexSlot {
 };
 std::unordered_map<uint32_t, TexSlot> g_texCache;
 std::vector<uint32_t> g_texExpandScratch;
+// A Glide address can be reused while its previous texture still has queued roads.
+std::unordered_map<GLuint, TexSlot> g_retiredRoadTextures;
 
 constexpr int LFB_W = 640;
 constexpr int LFB_H = 480;
@@ -318,7 +321,11 @@ void main() {
         rgb = mix(rgb, vec3(0.76), 0.14 * hotMask);
     }
 
-    gl_FragDepth = log2(1.0 + clamp(vW, 0.25, 524287.0)) / 19.0;
+    // Compare road ribbons against the completed opaque surface. Allow a
+    // small interpolation error at grazing angles, capped at one world metre.
+    float depthW = vW;
+    if (uGroundDecal == 2) depthW -= min(32.0, vW * 0.001);
+    gl_FragDepth = log2(1.0 + clamp(depthW, 0.25, 524287.0)) / 19.0;
     FragColor = vec4(rgb, alpha);
 }
 )GLSL";
@@ -372,6 +379,13 @@ void main() {
 
 static void UploadExpandedTexture(TexSlot& slot) {
     if (!slot.glTex || slot.rawIdx.empty() || slot.width <= 0 || slot.height <= 0) return;
+    if (slot.roadPending) {
+        g_retiredRoadTextures[slot.glTex].glTex = slot.glTex;
+        glGenTextures(1, &slot.glTex);
+        slot.cachedMinF = slot.cachedMagF = slot.cachedWrapS = slot.cachedWrapT = 0;
+        slot.cachedAniso = 0;
+        slot.roadPending = false;
+    }
     int w = slot.width;
     int h = slot.height;
     size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
@@ -721,11 +735,12 @@ static int ResolveColorCombineMode() {
 
 // The original engine submits in painter order. Keep opaque order intact and
 // retain the entire binding state of blended batches until the plant pass ends.
-enum class WorldPass { Outside, Opaque, Alpha };
+enum class WorldPass { Outside, TerrainOnly, Opaque, Ground, Alpha };
 WorldPass g_pass = WorldPass::Outside;
 bool g_hooksReady = false;
 // True while the stock ground-decal list (roads, craters, scorch marks) is being drawn.
 bool g_inGroundDecal = false;
+GroundLayer g_groundLayer = GroundLayer::Ordinary;
 
 struct GlideBatchState {
     int mode = ResolveColorCombineMode();
@@ -733,6 +748,8 @@ struct GlideBatchState {
     bool blend = g_blendEn, key = g_chromakeyEn, linear = g_gameTexLinear;
     bool clampS = g_texClampS, clampT = g_texClampT;
     bool groundDecal = g_inGroundDecal;
+    GroundLayer layer = g_groundLayer;
+    GLuint roadTexture = 0;
     FoliageFrame atmosphere;
     GlideBatchState() {
         bool fogActive = g_fogEn && (g_cfg.fogMode != FOG_OFF);
@@ -746,6 +763,8 @@ struct GlideBatchState {
 struct DelayedDraw { GLenum prim; int first, count; GlideBatchState state; };
 std::vector<DelayedDraw> g_delayed;
 std::vector<GLVert> g_delayedVerts;
+std::vector<DelayedDraw> g_groundDraws;
+std::vector<GLVert> g_groundVerts;
 
 // Hit jolt for the current world pass (640x480 virtual px, +y = down). Applied as a viewport shift plus a
 // slight zoom about the world clip centre so the image moves as one piece and no edge gap opens; the
@@ -825,12 +844,17 @@ static void BindGlideTargetAndState(const GlideBatchState& st) {
     gl::Uniform1f(g_uGamma, fog.gamma);
     bool thermalSmoke = g_cfg.realisticThermal && lighting3d::scene.thermal && st.blend && !st.groundDecal;
     gl::Uniform1i(g_uThermalSmokeBoost, thermalSmoke ? 1 : 0);
-    gl::Uniform1i(g_uGroundDecal, st.groundDecal ? 1 : 0);
+    gl::Uniform1i(g_uGroundDecal, g_pass == WorldPass::Ground ? 2 : st.groundDecal ? 1 : 0);
 
     gl::ActiveTexture(GL_TEXTURE0);
     auto it = g_texCache.find(st.tex);
-    if (it != g_texCache.end() && it->second.glTex) {
-        TexSlot& slot = it->second;
+    TexSlot* texture = it != g_texCache.end() ? &it->second : nullptr;
+    if (g_pass == WorldPass::Ground && (!texture || texture->glTex != st.roadTexture)) {
+        auto saved = g_retiredRoadTextures.find(st.roadTexture);
+        texture = saved != g_retiredRoadTextures.end() ? &saved->second : nullptr;
+    }
+    if (texture && texture->glTex) {
+        TexSlot& slot = *texture;
         glBindTexture(GL_TEXTURE_2D, slot.glTex);
         GLint minF = GL_LINEAR_MIPMAP_LINEAR;
         GLint magF = GL_LINEAR;
@@ -908,9 +932,18 @@ static GLVert ConvertVertex(const GrVertex& v) {
 
 static void DrawVerts(GLenum prim, const GLVert* verts, int count, const GlideBatchState& state = {}) {
     if (count <= 0) return;
-    // Blended ground decals (roads, craters) and flat blended ground shadows (mode 0/5, e.g. 0x42354B)
-    // stay in the stock painter order (GL_ALWAYS) instead of the late alpha pass: depth-testing a
-    // coplanar road piece or tank shadow against LOD terrain made it z-fight and flicker in and out.
+    if ((g_pass == WorldPass::Opaque || g_pass == WorldPass::TerrainOnly) && state.groundDecal &&
+        state.layer != GroundLayer::Ordinary) {
+        g_groundDraws.push_back({prim, int(g_groundVerts.size()), count, state});
+        auto it = g_texCache.find(state.tex);
+        if (state.mode >= 2 && state.mode <= 4 && it != g_texCache.end() && it->second.glTex) {
+            g_groundDraws.back().state.roadTexture = it->second.glTex;
+            it->second.roadPending = true;
+        }
+        g_groundVerts.insert(g_groundVerts.end(), verts, verts + count);
+        return;
+    }
+    // Keep ordinary terrain overlays and flat ground shadows in stock order.
     bool keepInPainterOrder = state.groundDecal || state.mode == 0 || state.mode == 5;
     if (g_pass == WorldPass::Opaque && state.blend && !keepInPainterOrder) {
         g_delayed.push_back({prim, int(g_delayedVerts.size()), count, state});
@@ -929,6 +962,39 @@ static void DrawVerts(GLenum prim, const GLVert* verts, int count, const GlideBa
     if (maskDepth) glDepthMask(GL_TRUE);
     g_frameDrawCalls++;
     if (prim == GL_TRIANGLES) g_frameTris += count / 3;
+}
+
+static void ReplayGroundDecals() {
+    if (g_groundDraws.empty()) return;
+    static unsigned observed = 0;
+    auto previous = g_pass;
+    g_pass = WorldPass::Ground;
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    // Preserve submission order inside each class, even at cross-tile junctions.
+    for (auto layer : {GroundLayer::MinorRoad, GroundLayer::Highway, GroundLayer::Crater}) {
+        for (const auto& cmd : g_groundDraws) {
+            if (cmd.state.layer != layer) continue;
+            unsigned bit = 1u << unsigned(layer);
+            if (!(observed & bit)) {
+                observed |= bit;
+                LogPrintf("[GLIDE-GL] Deferred %s pass active\n", layer == GroundLayer::MinorRoad ? "side road" :
+                          layer == GroundLayer::Highway ? "highway" : "crater");
+            }
+            DrawVerts(cmd.prim, g_groundVerts.data() + cmd.first, cmd.count, cmd.state);
+            if (cmd.state.roadTexture) {
+                auto it = g_texCache.find(cmd.state.tex);
+                if (it != g_texCache.end()) it->second.roadPending = false;
+            }
+        }
+    }
+    for (auto& entry : g_retiredRoadTextures) glDeleteTextures(1, &entry.second.glTex);
+    g_retiredRoadTextures.clear();
+    g_groundDraws.clear();
+    g_groundVerts.clear();
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_ALWAYS);
+    g_pass = previous;
 }
 
 static void FlushTriBatch() {
@@ -1673,7 +1739,7 @@ static int32_t ComputeHorPlusFocalX() {
 }
 
 static void __cdecl HookTreeWall(void* surface, void* a, void* b, int side, int arg5, int arg6) {
-    if (g_pass == WorldPass::Outside)
+    if (g_pass == WorldPass::Outside || g_pass == WorldPass::TerrainOnly)
         reinterpret_cast<decltype(&HookTreeWall)>(addr::DrawTreeWall)(surface, a, b, side, arg5, arg6);
 }
 
@@ -2109,12 +2175,8 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
     FoliagePrepare(plants, g_frameDrawCalls, g_frameTris);
     BindGlideTargetAndState(GlideBatchState());
     BeginWorldLighting(focalX);
-    bool joltScissor = g_worldJolt.on && !useDepth; // keep the shifted image inside the world window
-    if (joltScissor) {
-        int x, y, w, h;
-        SetWorldClip(x, y, w, h);
-    }
-    if (useDepth) {
+    // Roads need opaque depth even with foliage and infrastructure disabled.
+    {
         int x, y, w, h;
         SetWorldClip(x, y, w, h);
         glEnable(GL_DEPTH_TEST);
@@ -2122,10 +2184,11 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
         glClearDepth(1.0);
         glClear(GL_DEPTH_BUFFER_BIT);
         glDepthFunc(GL_ALWAYS);
-        g_pass = WorldPass::Opaque;
+        g_pass = useDepth ? WorldPass::Opaque : WorldPass::TerrainOnly;
     }
     draw(surface);
     FlushTriBatch();
+    ReplayGroundDecals(); // still lit and clipped to this view, before plants and smoke
 
     gl::UseProgram(g_glideProg);
     gl::Uniform1i(g_uWorldLighting, 0); // leave sprite effects, sky and HUD unlit
@@ -2145,7 +2208,10 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
     }
     if (!useDepth) {
         g_worldJolt.on = false;
-        if (joltScissor) glDisable(GL_SCISSOR_TEST);
+        g_pass = WorldPass::Outside;
+        glDepthFunc(GL_LESS);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
         ApplyThermalTisPost();
         return;
     }
@@ -2422,8 +2488,15 @@ void GlideBeginGroundDecals() {
     g_inGroundDecal = true;
 }
 
+void GlideSetGroundLayer(GroundLayer layer) {
+    if (layer == g_groundLayer) return;
+    FlushTriBatch();
+    g_groundLayer = layer;
+}
+
 void GlideEndGroundDecals() {
     FlushTriBatch();
+    g_groundLayer = GroundLayer::Ordinary;
     g_inGroundDecal = false;
 }
 
