@@ -2500,7 +2500,7 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
                 bonusAdvance = 1;
                 if (op.landmarkType > 0) ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, op.landmarkType, 4);
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
-                              "%s VICTORY! +1 Bonus Front Momentum earned!",
+                              "%s VICTORY: +1 breakthrough sector advance",
                               op.opKind == 6 ? "FORTIFIED DEFENSE" : "STRONGPOINT");
             } else {
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,

@@ -794,8 +794,11 @@ void Screen::details(Box b) {
             float cy = c1.y + .36f * em;
 
             Color postCol = (m.opKind == 2) ? p.blue : (m.opKind == 1) ? p.red : p.gold;
+            const char* diffLbl = (o.difficulty == 2) ? "HARD" : (o.difficulty == 1) ? "MEDIUM" : "EASY";
+            Color diffCol = (o.difficulty == 2) ? p.red : (o.difficulty == 1) ? p.gold : p.blue;
             float pillW = drawPill({c1.x + cw - sp, cy}, posture, postCol, .72f);
-            fitTxt({c1.x + sp, cy - .04f * em}, cw - sp * 2.4f - pillW, 1.04f * em, p.accent, m.title, face.title);
+            float diffW = drawPill({c1.x + cw - sp - pillW - .32f * em, cy}, diffLbl, diffCol, .72f);
+            fitTxt({c1.x + sp, cy - .04f * em}, cw - sp * 2.6f - pillW - diffW - .32f * em, 1.04f * em, p.accent, m.title, face.title);
             cy += 1.32f * em;
 
             std::string gridStr = fmt("Grid %04d %04d", sec.gx, sec.gz);
@@ -804,7 +807,15 @@ void Screen::details(Box b) {
                 ? fmt("%s  ·  %s", sectorKindName(sec.kind),
                       in.preview->landmarkBonus[0] ? in.preview->landmarkBonus : in.preview->landmarkName)
                 : fmt("%s  ·  %s sector", sectorKindName(sec.kind), sec.name);
-            fitTxt({c1.x + sp, cy}, cw - sp * 2.4f - gw, .78f * em, hasLm && in.preview->landmarkTier >= 3 ? p.gold : p.muted, subStr.c_str());
+            const float subMaxW = std::max(4.f * em, cw - sp * 2.f - gw - 1.25f * em);
+            // Clip + truncate cleanly so long landmark notes never collide into Grid XXXX XXXX.
+            std::string subFit = subStr;
+            if (txtW(.76f * em, subFit.c_str()) > subMaxW) {
+                while (subFit.size() > 6 && txtW(.76f * em, (subFit + "...").c_str()) > subMaxW)
+                    subFit.pop_back();
+                subFit += "...";
+            }
+            drawTxt({c1.x + sp, cy}, .76f * em, hasLm && in.preview->landmarkTier >= 3 ? p.gold : p.muted, subFit.c_str());
             drawTxt({c1.x + cw - sp - gw, cy}, .76f * em, p.muted, gridStr.c_str());
             cy += 1.00f * em;
 
@@ -965,8 +976,10 @@ void Screen::details(Box b) {
         std::vector<Ev> events;
         const auto& air = board.air;
         const auto flight = air.plan(o.difficulty, s && selected >= 0 ? s->missions[selected].sectorIdx : o.opKind);
-        events.push_back({flight.pid ? p.red : p.muted,
-                          fmt("%s operation   /   Enemy air - %s", difficultyName(o), flight.name())});
+        const char* fName = flight.name();
+        const bool intercepted = (std::strcmp(fName, "Intercepted") == 0);
+        Color airRowCol = flight.pid ? p.red : intercepted ? greenCol : p.muted;
+        events.push_back({airRowCol, fmt("Enemy air: %s", fName)});
         if (air.weather == FlightWeather::Storm)
             events.push_back({p.gold, "Storm grounds combat flights on both sides"});
         else if (air.weather == FlightWeather::Overcast)
@@ -990,9 +1003,9 @@ void Screen::details(Box b) {
         if (t.reconIntelTurns)
             events.push_back({p.blue, fmt("Recon UAV ready (%d %s left)", t.reconIntelTurns, plural(t.reconIntelTurns, "turn", "turns"))});
         if (t.lastAfterAction[0])
-            events.push_back({greenCol, t.lastAfterAction});
+            events.push_back({greenCol, fmt("Last op: %s", t.lastAfterAction)});
         if (s && s->economy.lastEventText[0])
-            events.push_back({p.gold, fmt("Latest intel   %s", s->economy.lastEventText)});
+            events.push_back({p.gold, fmt("Latest intel: %s", s->economy.lastEventText)});
 
         const bool holdFallback = (s && selected >= 0 && s->missions[selected].opKind == 2 && o.opKind != 6 && o.opKind != 9);
         const char* supTxt = holdFallback ? "M109A6 HE" : (o.supportNote[0] ? o.supportNote : "Standard Support");
@@ -1241,15 +1254,33 @@ void Screen::footer(Box b) {
     }
     if (room > 12 * e) {
         if (s && room >= 22 * e) {
-            float airW = std::min(room * .50f, 17.5f * e);
-            label({x, y - .12f * e, room - airW, 1.38f * e}, footTitle, p.ink, 1.08f, true);
+            const float rightW = std::min(room * .46f, 20.5f * e);
+            const char* diffLbl = (o.difficulty == 2) ? "HARD" : (o.difficulty == 1) ? "MEDIUM" : "EASY";
+            const Color diffCol = (o.difficulty == 2) ? p.red : (o.difficulty == 1) ? p.gold : p.blue;
             auto flight = board.air.plan(o.difficulty, s->missions[selected].sectorIdx);
-            label({x + room - airW, y - .12f * e, airW, 1.38f * e}, fmt("Enemy air - %s", flight.name()),
-                  flight.pid ? p.red : p.muted, .94f, true, 1);
+            const char* iadsTxt = (board.theater.iadsStatus == 2 && board.theater.iadsTurns > 0) ? "IADS Down"
+                                : (board.theater.iadsStatus == 1 && board.theater.iadsTurns > 0) ? "IADS Degraded"
+                                                                                                  : "IADS Active";
+            const Color iadsCol = (board.theater.iadsStatus == 2 && board.theater.iadsTurns > 0) ? p.blue
+                                : (board.theater.iadsStatus == 1 && board.theater.iadsTurns > 0) ? p.gold
+                                                                                                  : p.red;
+            const float leftW = room - rightW - .8f * e;
+            // Line 1: Title (left) | Difficulty | Enemy Air (right)
+            label({x, y - .12f * e, leftW, 1.38f * e}, footTitle, p.ink, 1.08f, true);
+            const float airColW = rightW * .68f;
+            label({x + room - rightW, y - .12f * e, rightW - airColW - .45f * e, 1.38f * e}, diffLbl, diffCol, .88f, true, 1);
+            label({x + room - airColW, y - .12f * e, airColW, 1.38f * e},
+                  fmt("Enemy air: %s", flight.name()), flight.pid ? p.red : p.muted, .88f, true, 1);
+            // Line 2: Posture / Support (left) | IADS + Last op (right)
+            label({x, y + 1.25f * e, leftW, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .88f);
+            std::string rightSub = board.theater.lastAfterAction[0]
+                ? fmt("%s   /   %s", iadsTxt, board.theater.lastAfterAction)
+                : std::string(iadsTxt);
+            label({x + room - rightW, y + 1.25f * e, rightW, 1.21f * e}, rightSub, iadsCol, .84f, false, 1);
         } else {
             label({x, y - .12f * e, room, 1.38f * e}, footTitle, p.ink, 1.08f, true);
+            label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .94f);
         }
-        label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .94f);
     }
 }
 } // namespace

@@ -1076,10 +1076,10 @@ void Map::marginalia(bool hovered) {
     char buf[96];
     std::snprintf(buf, sizeof buf, "%d km", km);
     text({x + w + 1.86f * e, y}, buf, .94f * e, p.ink, false);
-    // Clickable compact "Key" toggle chip in the top-right corner of the map (works on Board & Update screens).
+    // Clickable compact "? Key" toggle chip in the top-right corner of the map (works on Board & Update screens).
     {
-        const float kw = 2.85f * e, kh = 1.48f * e;
-        const ImVec2 kb0{end().x - kw - .48f * e, pos.y + 1.28f * e};
+        const float kw = 3.85f * e, kh = 1.62f * e;
+        const ImVec2 kb0{end().x - kw - .52f * e, pos.y + 1.32f * e};
         const ImVec2 kb1{kb0.x + kw, kb0.y + kh};
         ImVec2 mp = ImGui::GetIO().MousePos;
         bool kHov = hovered && mp.x >= kb0.x && mp.x <= kb1.x && mp.y >= kb0.y && mp.y <= kb1.y;
@@ -1087,12 +1087,12 @@ void Map::marginalia(bool hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) view.legend = !view.legend;
         }
-        Color kBg = view.legend ? alpha(classic ? rgb(0x3a4424) : p.front, 232) : alpha(backing(), kHov ? 245 : 215);
-        Color kRim = view.legend || kHov ? (classic ? rgb(0xffcb47) : p.ink) : alpha(p.ink, 130);
-        dl->AddRectFilled(kb0, kb1, kBg, classic ? 0.f : .12f * e);
-        dl->AddRect(kb0, kb1, kRim, classic ? 0.f : .12f * e, 0, 1.f);
-        text({(kb0.x + kb1.x) * .5f, (kb0.y + kb1.y) * .5f}, "Key", .80f * e,
-             view.legend ? (classic ? rgb(0xffcb47) : p.ink) : p.ink, false);
+        Color kBg = view.legend ? alpha(classic ? rgb(0x3a4424) : p.front, 240) : alpha(backing(), kHov ? 250 : 232);
+        Color kRim = view.legend || kHov ? (classic ? rgb(0xffcb47) : p.ink) : alpha(classic ? rgb(0xffcb47) : p.ink, 185);
+        dl->AddRectFilled(kb0, kb1, kBg, classic ? 0.f : .14f * e);
+        dl->AddRect(kb0, kb1, kRim, classic ? 0.f : .14f * e, 0, 1.3f);
+        text({(kb0.x + kb1.x) * .5f, (kb0.y + kb1.y) * .5f}, "?  Key", .84f * e,
+             classic ? rgb(0xffcb47) : p.ink, false);
     }
     if (view.legend) {
         // Compact NATO/OPFOR symbol & map shading key tucked above the scale bar.
