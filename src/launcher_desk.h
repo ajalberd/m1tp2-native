@@ -384,9 +384,10 @@ struct Desk {
         if (rotorAngle > 6.283185f) rotorAngle -= 6.283185f;
 
         if (cachedMesh.valid()) {
-            // Render true hardware Z-buffered textured 3D model into FBO and display
-            int fboW = std::clamp(int(std::lround(vpW * 1.25f)), 320, 1024);
-            int fboH = std::clamp(int(std::lround(vpH * 1.25f)), 240, 768);
+            // Preserve the exact viewport aspect ratio (never clamp width/height independently).
+            const float fboScale = std::min({1.25f, 1536.f / std::max(1.f, vpW), 1024.f / std::max(1.f, vpH)});
+            const int fboW = std::max(64, int(std::lround(vpW * fboScale)));
+            const int fboH = std::max(64, int(std::lround(vpH * fboScale)));
             int effectiveMode = (renderMode == 0 && !cachedMesh.hasTextures) ? 1 : renderMode;
             GLuint tex = gl3d.render(fboW, fboH, yaw, pitch, zoom, rotorAngle,
                                      effectiveMode, e.kind == Ground, e.blue);

@@ -1449,8 +1449,9 @@ Action draw(const Input& in, int& style, int& zoom) {
             tacDeskDir = gdir;
         }
 
-        const float mw = std::clamp(size.x - 2.f * e, 360.f, 1380.f * std::max(1.f, size.x / 1280.f));
-        const float mh = std::clamp(size.y - 2.f * e, 300.f, 840.f * std::max(1.f, size.y / 720.f));
+        // Cap modal aspect ratio so ultrawide monitors keep a clean, proportional 3D viewer.
+        const float mh = std::clamp(size.y - 2.f * e, 300.f, 920.f * std::max(1.f, size.y / 720.f));
+        const float mw = std::clamp(std::min(size.x - 2.f * e, mh * 1.78f), 360.f, 1920.f);
         const ImVec2 m0{(size.x - mw) * .5f, (size.y - mh) * .5f};
         const float sRef = std::clamp(std::min(mw / 1120.f, mh / 680.f), 0.72f, 1.85f);
 
