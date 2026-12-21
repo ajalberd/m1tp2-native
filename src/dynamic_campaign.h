@@ -3,6 +3,7 @@
 // save/clock (Phase 1), persistent formations (Phase 2), Poland sector map (Phase 3),
 // dynamic mission board (Phase 4), rest & refit (Phase 5), enemy strategic AI & events (Phase 6).
 #include "dynamic_campaign_state.h"
+#include "campaign_spending.h"
 
 namespace m1::dynamic {
 
@@ -42,6 +43,8 @@ struct LastBattleReport {
     bool    flipped     = false;
     int16_t rewardCp    = 0;
     int16_t salvage     = 0;
+    int16_t spentCp = 0, spentSalvage = 0;
+    int16_t blueBattleLosses = 0;
     int16_t blueLosses  = 0;
     int16_t redLosses   = 0; // deducted from the assigned formation
     int16_t redAirLosses = 0;
@@ -70,6 +73,11 @@ bool hasUnshownReport();
 void markReportShown();
 // Player Rest & Refit action (+12h / +24h): repairs tanks, ticks formations/AI, expires overdue missions.
 int  restAndRefit(int hours);
+// One order per interactive briefing. Settle inside the post-battle lock before rewards.
+void clearMissionSpending();
+bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush);
+void applyMissionRepairs(damage::Repairs& repairs);
+void settleMissionSpending(DynamicCampaignSlot& slot, const ActiveMission& committed);
 // Select a mission offer on the dynamic mission board (0..kMaxMissions-1).
 void selectMission(int idx);
 // Commit the currently selected mission for the upcoming tactical battle.

@@ -1,0 +1,10 @@
+# Deterministic synthetic Poland campaign, six wins and one loss.
+# Result, front, hours, regiment losses, attached losses, player losses, optional bonus
+win 0 8 5 6 1
+win 1 8 6 3 2 bonus
+loss 2 8 4 2 3
+rest 12
+win 3 8 5 5 1
+win 0 8 3 4 0
+win 1 8 8 9 1
+win 2 8 11 9 2

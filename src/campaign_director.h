@@ -1,6 +1,7 @@
 #pragma once
 
 #include "campaign_air.h"
+#include "campaign_manifest.h"
 #include <cstdint>
 #include <string>
 
@@ -138,6 +139,7 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia);
 // Called during 3D battles (from OverlayRender) to track live HVT unit destruction.
 void CampaignDirectorTick3D();
 int CampaignDirectorCaptureAirLosses();
+dynamic::BattleManifest CampaignDirectorBattleManifest(int playerTanks);
 
 struct BattleLayoutPreview {
     bool valid = false;

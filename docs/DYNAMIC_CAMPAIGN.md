@@ -165,11 +165,11 @@ Implemented in `src/formations.h` (pure headless header) and integrated into `sr
   - **Poland RED:** `11th Gds Tank Rgt`, `24th Motor Rifle`, `42nd Tank Rgt`, `7th Recon Bn`, `19th Shock Tank`, `33rd Res Mot Rifle`.
   - Difficulty sets initial RED readiness/supply only (never armor or weapons). Other theaters receive a generic 6v6 fallback OOB.
 - **Native platoon mapping (resolved):** `planPlatoons()` maps remaining inventories onto exact native platoon table IDs (`0x4847E0`, verified directly against `M1TP2_bin.exe`) without exceeding `maxPlatoons` or drawing more vehicles than owned (e.g., `7 × M1A2` → `pid 1 (4x) + pid 79 (2x) + pid 104 (1x)`; `T-90E → pid 35 (3x)`, `T-80U → pid 37 (3x)`, `T-72B1 → pid 39 (4x)`, `BMP-3 → pid 43 (3x)`, `BMP-2 → pid 45 (3x)`, `BRDM-2 → pid 60 (4x)`, `2S6 → pid 55 (2x)`).
-- **Live loss accounting:** `dynamic::captureBattleLosses()` runs inside `Impl_DeploySlotResults()` at `0x40EFCD` before world teardown, counting destroyed vehicles (`td+0x30` low byte `== 0`) by side (`0x8000` / `0x4000`) and unit type (`obj+0x74`). `onPostBattle()` deducts them from the engaged formation (exact unit type first, then same-class tank/IFV fallback for unlisted stock units), updates readiness/supply, drops `Attack → Defend` below 55%, withdraws below 35% (or readiness `< 25`), and marks `Depleted` at 0.
+- **Live loss accounting:** `dynamic::captureBattleLosses()` runs inside `Impl_DeploySlotResults()` at `0x40EFCD` before world teardown, counting destroyed vehicles (`td+0x30` low byte `== 0`) by side (`0x8000` / `0x4000`) and unit type (`obj+0x74`). `onPostBattle()` deducts them from the engaged formation (only vehicles matched to the deployed platoon and inventory pool), updates readiness/supply, drops `Attack → Defend` below 55%, withdraws below 35% (or readiness `< 25`), and marks `Depleted` at 0.
 - **Strategic tick updates:** every 6-hour tick runs `tickFormations()` — recovering supply (halved for RED during `fuelDegradedTurns`) and readiness, reinforcing resting/withdrawn formations (issuing downgraded Soviet hulls `T-90E→T-80U→T-72B1→T-72M1`, `BMP-3→BMP-2→BMP-1`, `2S6→ZSU-23-4` when damaged RED units sit below 55%), returning recovered `Withdrawn` formations to `Defend`, and merging shattered same-side `Withdrawn` units (`<= 25%` strength).
 - **UI:** F12 → Crew now includes a collapsible **Order of Battle** table for both sides, marking the last-engaged formations with `*` and showing per-unit pools on hover.
 - **Verification:**
-  - **Unit tests** (`tests/campaign_test.cpp`): v1→v2 binary migration, Poland 6v6 OOB seeding, difficulty readiness/supply scaling, exact `planPlatoons()` sizing and cap enforcement, exact + fallback loss deduction, `Attack→Defend→Withdrawn→Depleted` transitions, reserve fallback selection, fuel-disrupted resupply, downgraded Soviet replacements, and shattered-formation merging. All campaign and foliage GPU tests pass.
+  - **Unit tests** (`tests/campaign_test.cpp`): v1→v2 binary migration, Poland 6v6 OOB seeding, difficulty readiness/supply scaling, exact `planPlatoons()` sizing and cap enforcement, source-based loss deduction, `Attack→Defend→Withdrawn→Depleted` transitions, reserve fallback selection, fuel-disrupted resupply, downgraded Soviet replacements, and shattered-formation merging. All campaign and foliage GPU tests pass.
   - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium copy, crews `124,124`, `--kill-red 5,2` via test-only `damage::testKill` calling real `0x408FC0`): confirmed native death preserves side bits (`0x00005001/5003 → 0x00005000`), captured `red=5` and `red=2` at debrief, deducted all 7 losses from `42nd Tank Rgt` (`25/25 → 20/25 → 18/25`, T-80U pool `9→2`, `rdy=56 sup=82` after tick 2), saved `m1tp2_dynamic_campaign.bin` v2 (6,092 bytes) in the game root (none in `Game\`), and left Phase 0 short-handed deployment, hull swap, and crew 3 preservation intact.
 - **Tracking:** work now lives on branch `dynamic-campaign` off `experimental` (`v2.0.0-rc.1`). `build.ps1` generates `build/build_info.h` so `m1tp2_native.exe` (`v2.0.0-rc.2-dev (<sha>)`) and the DLL startup log (`[BUILD] m1tp2-native <branch>@<sha>`) identify every build.
 
@@ -210,7 +210,7 @@ Run `.\build.ps1 -TestCampaignUI` for offscreen rendering and input checks. Pass
 
 ### 5.6 Resource economy — 🔧 (core wired)
 
-Command Points (CP), salvage (recovered from destroyed enemy armor on wins), manpower, intel accuracy, and OPFOR threat pressure persist in `DynamicEconomy` (`m1tp2_dynamic_campaign.bin` v3). Next polish: spend CP directly on requisitioned attachments from real nearby friendly formations.
+Command points (CP), salvage, manpower, intel accuracy and threat pressure persist in the strategic save. On the Task Force screen, manual attachments can exceed the free allowance by three requisition points at 2 CP per point. Presets stay within the free allowance. Rush repairs cost 4 salvage for 12 hours of work on all damaged platoon tanks, with no strategic time elapsed. This requires enhanced damage and outstanding repairs. Costs appear before launch. A cancelled order costs nothing. A completed operation settles the order once before rewards, with salvage charged only if work was performed.
 
 ### 5.7 Enemy strategic AI — ✅ (Phase 6, 2026-12-19)
 
@@ -224,23 +224,29 @@ Sector `damage` (0–100%) and `fortified` (0–3) already persist in `m1tp2_dyn
 
 Deterministic emergent event pool inside `tickStrategicAi()`: intel windfalls (+3 CP, sharper estimates), veteran crew rotations (+12 readiness), reserve reinforcements (+1 vehicle), probing pressure on weak sectors, plus reserve commits and mission-expiry alerts. Shown as a live banner in F12 and the campaign sidebar.
 
-### 5.10 Headless simulator — ✅ (Phase 7, 2026-12-19)
+### 5.10 Headless simulator
 
-`simulateHeadlessCampaign()` in `src/dynamic_engine.h` runs inside `tests/campaign_test.cpp` with zero renderer/Win32 dependencies. **501 ten-day Poland campaigns** (167 each on Hard/Medium/Easy):
-- **Initial run caught a real balance bug:** OPFOR rotated reserves while NATO AI fronts sat idle (`6.1 vs 11.9` Hard, `7.3 vs 10.7` Medium, `7.0 vs 10.4` Easy).
-- **After adding symmetric NATO reserve rotation:**
-  - Hard (`diff=0`): avg sectors **NATO 7.8 / OPFOR 10.4**, avg vehicles 72.9 / 80.4.
-  - Medium (`diff=1`): avg sectors **NATO 9.1 / OPFOR 9.0**, avg vehicles 74.5 / 79.2.
-  - Easy (`diff=2`): avg sectors **NATO 8.6 / OPFOR 8.9**, avg vehicles 72.0 / 87.8.
-- Zero invalid states, zero overflows, zero crashes across all 501 campaigns.
+Build just the simulator with `./build.ps1 -SimulatorOnly`. This path uses Zig and skips the game, SDL, OpenGL, ImGui and game assets. A C++20 compiler can also build `tools/campaign_sim.cpp` with `src` on the include path. The executable never writes a game save. Run from the repository root.
 
-### 5.11 Open campaign issues from Poland playtesting
+```powershell
+.\build\campaign_sim.exe --lodz --trace
+.\build\campaign_sim.exe --seed 7 --orders tests\campaign_orders.txt --trace
+.\build\campaign_sim.exe --seed 7 --runs 1000 --days 30 --difficulty hard --strategy rotate > results.csv
+.\build\campaign_sim.exe --save "D:\GOG Games\M1 Tank Platoon II\m1tp2_dynamic_campaign.bin" --days 5 --trace
+```
 
-1. **Track deployed vehicles by source.** At Lodz Ridge the 11th Guards Tank Regiment supplied four platoons with 3, 3, 3 and 2 vehicles. The battle recorded 20 OPFOR ground losses and charged 13 to the regiment. At least two deductions exceeded its deployment. Track the regiment, local garrison and reserves separately. A destroyed attachment should never remove an undeployed tank or trigger a sector capture.
-2. **Replay battles in the simulator.** It currently assumes three to five enemy losses per win and omits the live capture rule for a wiped defender. Use the same casualty and sector resolution code as the game. Replay the Lodz case before changing reinforcement rates.
-3. **Commit formations once per six-hour tick.** The same reserve can fight on multiple fronts during offscreen resolution. Alternative missions may share a candidate, but once it fights, other fronts need a different formation or must skip combat.
-4. **Keep mission deadlines.** Consume the selected operation before advancing time. Preserve the remaining deadlines of valid offers across a battle, rest and reload. Check that an operation completed at its deadline never receives its own expiry penalty.
-5. **Give rewards a use.** Command points and salvage currently accumulate separately from requisition budgets. Consider a limited extra attachment and faster repairs, with costs shown before commitment.
+The default is ten days in Poland on Medium. Each automatic operation takes twelve hours. The simulator stops at a theater victory or the requested time horizon. `--runs` uses successive seeds. With `--save` it starts each run from the same most recently used commander, preserving the saved strategic random state and varying the tactical draws. Use `--key HEX` to select a commander. `--strategy urgent` prioritizes deadlines, `rotate` cycles through the four fronts, and `push` stays on the player's front. The default output is one CSV row per campaign. `--trace` prints one row per step, including rest, losses, control changes, offscreen battles, expired orders and balances. The clock column counts hours since campaign start. Formation strength and control in the battle columns are measured immediately after combat, before strategic updates and replacements.
+
+**Scripted runs** use one order per line. Fronts run from 0 to 3 and durations from 1 to 24 hours. Use `rest 12` to let time pass, or `auto 1 8` to simulate eight hours of fighting on front 1. For a specified outcome, use `win 2 8 11 9 2` for an eight-hour victory on front 2 with 11 enemy regiment losses, 9 other enemy vehicles destroyed and 2 player tanks lost. Append `bonus` for a breakthrough or use `loss` for a defeat. Excess regiment losses are rejected. The example in `tests/campaign_orders.txt` is a synthetic six-win, one-loss run. The Lodz regression is a separate reconstruction with two assumed reserve T-90s and the four observed platoons.
+
+**What is modeled.** The game and simulator use the same operation settlement, six-hour strategic updates, formation inventories, objective control, deadlines, rewards and victory evaluation. The simulator estimates tactical results from relative formation power, difficulty and aviation, or takes them from a script. It samples losses without replacement from the planned roster. It assumes full platoon availability for the player, up to five enemy platoons for raids and seven otherwise, clear weather, a fresh aviation inventory and simplified raid effects. It does not load the separate air or repair files, buy attachments, model crew injuries or run native vehicle AI. Use a copied game session to verify 3D behavior. Automated results test campaign mechanics and sensitivity to assumptions. They do not establish player win rates.
+
+### 5.11 Regression cases from Poland
+
+- The Lodz Ridge test deploys 11 of 13 vehicles. Destroying all 11 and nine independent defenders leaves two in reserve. NATO control moves from 40% to 68% without an automatic capture. Wiping the entire defending roster still grants decisive capture. Recoverable wrecks from all enemy ground units count toward salvage on victory.
+- The director records each emitted platoon's side, callsign and models. An unassigned or ambiguous death affects battlefield totals only. Merging depleted formations transfers only the vehicles that fit.
+- One formation can participate in one battle per six-hour tick. Offscreen combat requires a local unit or free reserve. The player may see the same rearguard on alternative offers. Both assigned formations are reserved during the chosen operation.
+- A completed mission is consumed before advancing the clock. Outstanding orders retain their deadlines after a battle, rest, reassignment or reload while the same objective remains active. Enemy pressure can move the front and replace an obsolete objective.
 
 ## 6. Phases
 
@@ -253,7 +259,7 @@ Deterministic emergent event pool inside `tickStrategicAi()`: intel windfalls (+
 | 4 | Mission board driven by formations, with consequences | ✅ Dynamic mode wired & playtested |
 | 5 | Readiness screen, rest vs. push, logistics | ✅ Rest & Refit +12h/+24h wired |
 | 6 | Enemy strategic AI | ✅ symmetric reserve rotation & offscreen fronts |
-| 7 | Headless simulator (501-campaign balance check) | ✅ balanced across Hard/Medium/Easy |
+| 7 | Headless campaign runner and 501-campaign regression suite | ✅ tested across Hard/Medium/Easy |
 | 8 | Events & presentation (static wrecks future) | 🔧 core events & sidebar map live |
 
 Phase 0 goes first because the readiness decision depends on it and it's the riskiest engine question.

@@ -27,7 +27,7 @@ struct DynamicMission {
     uint8_t opKind          = 0; // 0=Maneuver, 1=SEAD/Raid, 2=Defense, 3=Airfield/Depot
     uint8_t intelConfidence = 70; // 0..100
     uint8_t priority        = 1;  // 0=Low, 1=Normal, 2=Critical
-    int16_t expiresAtTick   = 0;
+    uint16_t expiresAtTick   = 0;
     int16_t estimatedEnemy  = 0;
     int16_t rewardCp        = 2;
     int16_t expiryPenalty   = 14;
@@ -137,12 +137,15 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         m.intelConfidence = uint8_t(std::clamp(int(eco.intelAccuracy) + (oi == 0 ? 8 : -5), 25, 98));
         m.estimatedEnemy  = int16_t(estimateForce(redF.totalAlive(), m.intelConfidence, eco.rngSeed));
 
-        bool redAttacking = (static_cast<Posture>(redF.posture) == Posture::Attack && redF.canAttack());
+        // A fully captured corridor can be defended, never seized again.
+        bool redAttacking = sec.owner == uint8_t(SectorOwner::Blue) ||
+                            (sec.owner != uint8_t(SectorOwner::Red) &&
+                             static_cast<Posture>(redF.posture) == Posture::Attack && redF.canAttack());
         bool isMajorCity = (sec.kind == uint8_t(SectorKind::City) && sec.value >= 2);
         if (redAttacking) {
             m.opKind        = 2; // Defense
             m.priority      = (sec.value >= 2 || oi == 0) ? 2 : 1;
-            m.expiresAtTick = int16_t(currentTick + (oi == 0 ? 4 : 3));
+            m.expiresAtTick = uint16_t(currentTick + (oi == 0 ? 4 : 3));
             m.rewardCp      = int16_t(2 + sec.value + (isMajorCity ? 1 : 0));
             m.expiryPenalty = int16_t(oi == 0 ? (10 + 2 * sec.value) : 6);
             std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
@@ -150,20 +153,20 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         } else if (sec.kind == uint8_t(SectorKind::Depot) || sec.kind == uint8_t(SectorKind::Airfield)) {
             m.opKind        = 3; // High-value objective
             m.priority      = 2;
-            m.expiresAtTick = int16_t(currentTick + 5);
+            m.expiresAtTick = uint16_t(currentTick + 5);
             m.rewardCp      = 4;
             m.expiryPenalty = int16_t(oi == 0 ? 8 : 4);
             std::snprintf(m.title, sizeof m.title, "Seize %s", sec.name);
-            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: OPFOR keeps supply hub");
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl at supply hub", m.expiryPenalty);
         } else {
             m.opKind        = (oi == 2) ? 1 : 0; // Raid/SEAD or Maneuver
             m.priority      = isMajorCity ? 2 : (oi == 0 ? 1 : 0);
-            m.expiresAtTick = int16_t(currentTick + 4 + (oi % 2));
+            m.expiresAtTick = uint16_t(currentTick + 4 + (oi % 2));
             m.rewardCp      = int16_t(1 + sec.value + (isMajorCity ? 1 : 0));
             m.expiryPenalty = int16_t(oi == 0 ? 6 : 0);
             std::snprintf(m.title, sizeof m.title, "%s %s", m.opKind == 1 ? "Raid" : "Push", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
-                          m.expiryPenalty > 0 ? "Ignore: -%d%% ctrl, OPFOR digs in" : "Quiet sector: allied units hold",
+                          m.expiryPenalty > 0 ? "Ignore: -%d%% ctrl" : "Quiet sector: allied units hold",
                           m.expiryPenalty);
         }
     }
@@ -213,6 +216,35 @@ inline float formationPower(const Formation& f, const Sector& sec, bool defendin
     return base * mods;
 }
 
+// Offscreen battles can draw only local forces or an uncommitted reserve.
+// A unit shown on several alternative player offers still fights only once.
+using Commitments = uint32_t;
+static_assert(kMaxFormations <= 32);
+inline Commitments formationBit(int index) {
+    return index >= 0 && index < kMaxFormations ? (1u << index) : 0;
+}
+
+inline int availableFormation(const Formation* oob, Side side, int front, Commitments busy) {
+    int reserve = -1;
+    for (int i = 0; i < kMaxFormations; ++i) {
+        auto& f = oob[i];
+        if ((busy & formationBit(i)) || f.side != uint8_t(side) || !f.combatCapable()) continue;
+        if (f.front == front) return i;
+        if (f.front == kFrontReserve && reserve < 0) reserve = i;
+    }
+    return reserve;
+}
+
+inline BattleLoss offscreenLosses(const Formation& f, int count) {
+    BattleLoss loss{};
+    for (int i = 0; i < f.poolCount && count > 0; ++i) {
+        int n = std::min(count, int(f.pools[i].count));
+        loss.add(f.pools[i].unitType, n);
+        count -= n;
+    }
+    return loss;
+}
+
 // Runs one 6-hour Enemy Strategic AI + offscreen front resolution + emergent event tick.
 inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                                      Sector sectors[kMaxSectors],
@@ -220,7 +252,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                                      int playerFront,
                                      int currentTick,
                                      int difficulty,
-                                     bool resolveOffscreen = true) {
+                                     bool resolveOffscreen = true, Commitments busy = 0) {
     AiTickSummary sum{};
     // Sector depot/airfield bonuses feed supply to both sides' formations.
     for (int i = 0; i < kMaxFormations; ++i) {
@@ -240,10 +272,10 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
     int commitThreshold = (difficulty == 0) ? 55 : (difficulty == 1 ? 45 : 35);
     for (int f = 0; f < 4; ++f) {
         int ri = pickEngagedFormation(oob, Side::Red, f);
-        if (ri >= 0 && oob[ri].front == f && oob[ri].strengthPct() < commitThreshold) {
+        if (ri >= 0 && !(busy & formationBit(ri)) && oob[ri].front == f && oob[ri].strengthPct() < commitThreshold) {
             // Find a fresh RED reserve formation to rotate onto this front.
             for (int r = 0; r < kMaxFormations; ++r) {
-                if (oob[r].valid && oob[r].side == uint8_t(Side::Red) &&
+                if (!(busy & formationBit(r)) && oob[r].valid && oob[r].side == uint8_t(Side::Red) &&
                     oob[r].front == kFrontReserve && oob[r].canAttack()) {
                     oob[r].front   = uint8_t(f);
                     oob[r].posture = uint8_t(Posture::Attack);
@@ -260,9 +292,9 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
         }
         // NATO HQ also rotates reserves onto badly battered sectors so allied fronts don't collapse passively.
         int bi = pickEngagedFormation(oob, Side::Blue, f);
-        if (bi >= 0 && oob[bi].front == f && oob[bi].strengthPct() < 45) {
+        if (bi >= 0 && !(busy & formationBit(bi)) && oob[bi].front == f && oob[bi].strengthPct() < 45) {
             for (int r = 0; r < kMaxFormations; ++r) {
-                if (oob[r].valid && oob[r].side == uint8_t(Side::Blue) &&
+                if (!(busy & formationBit(r)) && oob[r].valid && oob[r].side == uint8_t(Side::Blue) &&
                     oob[r].front == kFrontReserve && oob[r].combatCapable() && oob[r].strengthPct() >= 60) {
                     oob[r].front   = uint8_t(f);
                     oob[r].posture = uint8_t(Posture::Defend);
@@ -290,9 +322,10 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
             if (f == playerFront) continue;
             if ((stratRand(eco.rngSeed) % 100) >= 35u) continue;
             int sIdx = activeSectorForFront(sectors, f);
-            int bi = pickEngagedFormation(oob, Side::Blue, f);
-            int ri = pickEngagedFormation(oob, Side::Red, f);
+            int bi = availableFormation(oob, Side::Blue, f, busy);
+            int ri = availableFormation(oob, Side::Red, f, busy);
             if (sIdx < 0 || bi < 0 || ri < 0) continue;
+            busy |= formationBit(bi) | formationBit(ri);
             const Sector& sec = sectors[sIdx];
             bool redAtk = oob[ri].canAttack() && (static_cast<Posture>(oob[ri].posture) == Posture::Attack);
             float bp = formationPower(oob[bi], sec, redAtk);
@@ -300,14 +333,13 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
             float roll = 0.80f + float(stratRand(eco.rngSeed) % 41u) * 0.01f; // 0.80 .. 1.20
             bool blueWon = (bp * roll) >= rp;
 
-            BattleLoss bl{}, rl{};
             int bLost = 1 + int(stratRand(eco.rngSeed) % 2u) + (blueWon ? 0 : 1);
             int rLost = 1 + int(stratRand(eco.rngSeed) % 2u) + (blueWon ? 1 : 0);
-            bl.add(oob[bi].pools[0].unitType, bLost);
-            rl.add(oob[ri].pools[0].unitType, rLost);
+            auto bl = offscreenLosses(oob[bi], bLost);
+            auto rl = offscreenLosses(oob[ri], rLost);
             applyLosses(oob[bi], bl, blueWon, currentTick);
             applyLosses(oob[ri], rl, !blueWon, currentTick);
-            applyBattleToSector(sectors, f, blueWon, bLost + rLost, false);
+            applyBattleToSector(sectors, f, blueWon, bl.total() + rl.total(), false);
             ++sum.offscreenBattles;
         }
     }
@@ -342,6 +374,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
         } else if (ev == 2) {
             for (int i = 0; i < kMaxFormations; ++i) {
                 if (oob[i].front == kFrontReserve && canSupplyMission(oob[i], Side::Blue)) {
+                    if (!oob[i].poolCount || oob[i].pools[0].count == oob[i].pools[0].maxCount) continue;
                     oob[i].addVehicle(oob[i].pools[0].unitType, 1);
                     char msg[96];
                     std::snprintf(msg, sizeof msg, "Theater logistics reinforced %s (+1 veh).", oob[i].name);
@@ -354,6 +387,8 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
             int sIdx = activeSectorForFront(sectors, target);
             if (sIdx >= 0) {
                 sectors[sIdx].control = uint8_t(std::max(0, int(sectors[sIdx].control) - 8));
+                if (sectors[sIdx].control <= 30) sectors[sIdx].owner = uint8_t(SectorOwner::Red);
+                else if (sectors[sIdx].control < 70) sectors[sIdx].owner = uint8_t(SectorOwner::Contested);
                 char msg[96];
                 std::snprintf(msg, sizeof msg, "Enemy probing attack pressured %s (-8 ctrl).", sectors[sIdx].name);
                 eco.setEvent(EventKind::SectorPress, msg);
@@ -361,77 +396,6 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
         }
     }
     return sum;
-}
-
-// Result of a headless multi-day campaign simulation (used for balance testing).
-struct SimResult {
-    int blueSectors = 0;
-    int redSectors  = 0;
-    int contested   = 0;
-    int blueVehicles = 0;
-    int redVehicles  = 0;
-    int battles      = 0;
-    int offscreen    = 0;
-    int expired      = 0;
-    int reserves     = 0;
-    int merges       = 0;
-    bool valid       = true;
-};
-
-inline SimResult simulateHeadlessCampaign(int theaterId, int difficulty, int ticks, uint32_t seed) {
-    Formation oob[kMaxFormations]{};
-    Sector sectors[kMaxSectors]{};
-    DynamicMission board[kMaxMissions]{};
-    DynamicEconomy eco{};
-    eco.rngSeed = seed;
-    seedOrderOfBattle(oob, theaterId, difficulty);
-    seedSectors(sectors, theaterId);
-    SimResult res{};
-    int playerFront = 0;
-    generateMissionBoard(board, sectors, oob, eco, playerFront, 0, difficulty);
-
-    for (int t = 1; t <= ticks; ++t) {
-        // Player fights roughly every 2 ticks (12h).
-        if (t % 2 == 0) {
-            int bi = pickMissionFormation(oob, Side::Blue, playerFront);
-            int ri = pickMissionFormation(oob, Side::Red, playerFront);
-            if (bi >= 0 && ri >= 0) {
-                int sIdx = activeSectorForFront(sectors, playerFront);
-                const Sector& sec = sectors[sIdx];
-                float bp = formationPower(oob[bi], sec, true);
-                float rp = formationPower(oob[ri], sec, true);
-                float roll = 0.78f + float(stratRand(eco.rngSeed) % 45u) * 0.01f;
-                bool won = (bp * roll) >= (rp * 0.90f);
-                BattleLoss bl{}, rl{};
-                int bLoss = won ? 1 : 2 + int(stratRand(eco.rngSeed) % 2u);
-                int rLoss = won ? 3 + int(stratRand(eco.rngSeed) % 3u) : 1;
-                bl.add(oob[bi].pools[0].unitType, bLoss);
-                rl.add(oob[ri].pools[0].unitType, rLoss);
-                applyLosses(oob[bi], bl, won, res.battles + 1);
-                applyLosses(oob[ri], rl, !won, res.battles + 1);
-                applyBattleToSector(sectors, playerFront, won, bLoss + rLoss, false);
-                if (won) eco.commandPoints = int16_t(std::min(500, int(eco.commandPoints) + 2));
-                ++res.battles;
-                generateMissionBoard(board, sectors, oob, eco, playerFront, t, difficulty);
-            }
-        }
-        auto ft = tickFormations(oob, 0, 0);
-        res.merges += ft.merged;
-        auto ai = tickStrategicAi(oob, sectors, eco, playerFront, t, difficulty, true);
-        res.offscreen += ai.offscreenBattles;
-        res.reserves  += ai.reservesCommitted;
-        res.expired   += expireMissions(board, sectors, eco, t);
-    }
-
-    countSectorControl(sectors, res.blueSectors, res.redSectors, res.contested);
-    for (const auto& f : oob) {
-        if (!f.validFormation()) res.valid = false;
-        if (f.side == uint8_t(Side::Blue)) res.blueVehicles += f.totalAlive();
-        else res.redVehicles += f.totalAlive();
-    }
-    for (const auto& s : sectors) if (!s.validSector()) res.valid = false;
-    if (!eco.validEconomy()) res.valid = false;
-    return res;
 }
 
 } // namespace m1::dynamic

@@ -2,6 +2,7 @@
 #include "../src/campaign_director.cpp"
 #include "../src/deployment.h"
 #include "../src/dynamic_campaign_state.h"
+#include "../src/campaign_simulation.h"
 #include "../src/damage_model.h"
 #include "../src/crew.h"
 #include <cassert>
@@ -285,9 +286,13 @@ static void checkFormations() {
     assert(ls.removed == 11 && ls.lostAttck && !ls.withdrew);
     assert(oob[6].pools[0].count == 3 && oob[6].pools[1].count == 3 && oob[6].posture == uint8_t(Posture::Defend));
 
-    // Heavy follow-up loss (including fallback class match on T-72B1 -> tank pool).
+    // Destroyed attachments must not erase other tank types.
     BattleLoss bl2{};
-    bl2.add(29, 6); // T-72B1 not in 11th Gds -> deducts from remaining tank pools
+    bl2.add(29, 6);
+    auto copy = oob[6];
+    assert(!applyLosses(copy, bl2, false, 2).removed && copy.totalAlive() == 12);
+    bl2.add(27, 3);
+    bl2.add(28, 3);
     auto ls2 = applyLosses(oob[6], bl2, false, 2);
     assert(ls2.removed == 6 && ls2.withdrew && oob[6].posture == uint8_t(Posture::Withdrawn));
     // Withdrawn formation skipped in favor of theater reserve!
@@ -333,7 +338,7 @@ static void checkMissionRecovery() {
     auto* s = store.sync(snap);
     assert(s);
     BattleLoss wipe{};
-    wipe.add(29, 100);
+    for (int u = 0; u < BattleLoss::kUnits; ++u) wipe.add(u, 100);
     for (int i : {6, 8, 9, 11}) applyLosses(s->formations[i], wipe, false, 7);
     auto& rifle = s->formations[7];
     auto& shock = s->formations[10];
@@ -417,6 +422,105 @@ static void checkMissionRecovery() {
     std::printf("Empty board, rearguard assignment, refit and annihilation OK\n");
 }
 
+static void checkStrategicResolution() {
+    using namespace m1::dynamic;
+    // Reproduce the callsigns and mixed sources of the Lodz encounter.
+    BattleManifest manifest{};
+    manifest.add(Side::Red, 0, 37, true);
+    manifest.add(Side::Red, 1, 43, true);
+    manifest.add(Side::Red, 2, 43, true);
+    manifest.add(Side::Red, 3, 55, true);
+    manifest.add(Side::Red, 18, 37, false);
+    for (int i = 0; i < 3; ++i) {
+        manifest.recordDeath(Side::Red, 0, 28);
+        manifest.recordDeath(Side::Red, 1, 31);
+        manifest.recordDeath(Side::Red, 2, 31);
+        manifest.recordDeath(Side::Red, 18, 28);
+        manifest.recordDeath(Side::Red, 20, 45);
+        manifest.recordDeath(Side::Red, 21, 27);
+    }
+    for (int i = 0; i < 2; ++i) manifest.recordDeath(Side::Red, 3, 40);
+    assert(manifest.redTotal.total() == 20 && manifest.redRoster.total() == 11);
+    manifest.recordDeath(Side::Red, 0, 28);
+    assert(manifest.redRoster.total() == 11);
+    manifest.add(Side::Blue, 3, 0, true, 2);
+    manifest.add(Side::Blue, 18, 1, false);
+    for (int slot : {3, 3, 3, 18}) manifest.recordDeath(Side::Blue, slot, 0);
+    assert(manifest.blueRoster.total() == 2 && manifest.blueTotal.total() == 4);
+    manifest.add(Side::Red, 4, 56, true);
+    manifest.recordDeath(Side::Red, 4, 49);
+    assert(manifest.redRoster.counts[41] == 1 && !manifest.redRoster.counts[49]);
+
+    CampaignSimulation sim{};
+    sim.lodz(20);
+    SimStep step{};
+    assert(sim.advance({2, 6, false, 1, 11, 9, 2}, Strategy::Urgent, step));
+    const auto& report = step.report;
+    assert(step.deployed == 11 && report.redBattleLosses == 20 && report.redLosses == 11);
+    assert(report.redAlive == 2 && !report.flipped && report.ctrlAfter == 68 && report.salvage == 20);
+    sim.lodz(20);
+    sim.state.formations[6].pools[0].count = 0;
+    sim.state.sectors[11].control = 12;
+    assert(sim.advance({2, 6, false, 1, 11, 9, 2}, Strategy::Urgent, step));
+    assert(report.redAlive == 0 && report.flipped && report.ctrlAfter == 72);
+    assert(sim.state.sectors[12].control == 40);
+
+    // One reserve formerly appeared in three battles for seed 20.
+    for (bool committed : {false, true}) {
+        sim.fresh(1, 1, 20);
+        auto& s = sim.state;
+        for (int i = 6; i < kMaxFormations; ++i) if (i != 10) s.formations[i] = Formation{};
+        s.economy.rngSeed = 20;
+        auto ai = tickStrategicAi(s.formations, s.sectors, s.economy, 0, 1, 1, true, committed ? formationBit(10) : 0);
+        assert(ai.offscreenBattles == (committed ? 0 : 1));
+        assert(s.formations[10].battles == ai.offscreenBattles);
+        s.formations[10].front = 0;
+        assert(availableFormation(s.formations, Side::Red, 1, 0) == -1);
+    }
+
+    // Merging with only one free slot must leave excess vehicles with the donor.
+    Formation units[kMaxFormations]{};
+    for (int i : {0, 1}) {
+        units[i] = makeFormation("Fragments", Side::Red, 0, Posture::Withdrawn, 1, FormationRole::Armor, 25, 5);
+        units[i].setPool(0, 27, 4);
+        units[i].setPool(1, 31, 12);
+        units[i].pools[0].count = 3;
+        units[i].pools[1].count = 0;
+    }
+    tickFormations(units);
+    assert(units[0].totalAlive() == 4 && units[1].totalAlive() == 2);
+
+    // A win at the deadline consumes only the played offer. The ignored
+    // neighbor's penalty and deadline survive the refresh and a save/load.
+    sim.fresh(1, 1, 100);
+    auto& s = sim.state;
+    s.economy.rngSeed = 11; // no offscreen engagements this tick
+    s.missions[0].expiresAtTick = 1;
+    s.missions[1].expiresAtTick = 2;
+    s.missions[1].expiryPenalty = 12;
+    s.missions[2].expiresAtTick = 5;
+    assert(sim.advance({0, 6, false, 1, 1, 3, 0}, Strategy::Urgent, step));
+    assert(!step.expired && s.sectors[2].control == step.report.ctrlAfter);
+    auto& ignored = s.missions[1];
+    assert(ignored.expiresAtTick == 2 && ignored.expiryPenalty == 12);
+    DynamicCampaignStore db{};
+    db.slots[0] = s;
+    assert(db.save("deadlines.bin") && db.load("deadlines.bin"));
+    auto& resumed = db.slots[0];
+    resumed.repairMissionBoard();
+    int old = resumed.sectors[ignored.sectorIdx].control;
+    assert(expireMissions(resumed.missions, resumed.sectors, resumed.economy, 2) == 1);
+    assert(resumed.sectors[ignored.sectorIdx].control == old - 12);
+    assert(expireMissions(resumed.missions, resumed.sectors, resumed.economy, 2) == 0);
+    resumed.repairMissionBoard(2);
+    assert(resumed.missions[2].expiresAtTick == 5 && resumed.missions[1].expiresAtTick > 2);
+    // Orders issued after a long operation receive a full clock.
+    sim.fresh(1, 1, 11);
+    assert(sim.advance({0, 24, false, 1, 1, 0, 0}, Strategy::Urgent, step));
+    assert(s.missions[0].front == 0 && s.missions[0].expiresAtTick >= s.clock.lastTick + 4);
+    std::printf("Lodz deployment, decisive capture, commitments, merge and saved deadlines OK\n");
+}
+
 static void checkSectorsAiAndSimulator() {
     using namespace m1::dynamic;
 
@@ -458,7 +562,7 @@ static void checkSectorsAiAndSimulator() {
     assert(eco.lastEventKind == uint8_t(EventKind::MissionExpire));
 
     // 3. Headless balance simulation: 500 Poland campaigns across Easy/Medium/Hard (10 days each).
-    int totalOffscreen = 0, totalReserves = 0;
+    int totalOffscreen = 0, totalReserves = 0, totalExpired = 0;
     for (int diff = 0; diff <= 2; ++diff) {
         int bSum = 0, rSum = 0, bVeh = 0, rVeh = 0;
         const int runs = 167;
@@ -469,9 +573,10 @@ static void checkSectorsAiAndSimulator() {
             rSum += sr.redSectors;
             bVeh += sr.blueVehicles;
             rVeh += sr.redVehicles;
-            // These seeds can field a platoon every 2 ticks, before the
-            // 3+ tick deadlines. A missed battle used to cause expiry here.
-            assert(sr.battles == 20 && sr.expired == 0);
+            assert(sr.battles > 0 && sr.battles + sr.idle <= 20 && sr.redRoster <= sr.redTotal);
+            assert(sr.outcome != TheaterOutcome::Ongoing || sr.battles + sr.idle == 20);
+            // Some seeds advance fast enough to supersede every ignored objective.
+            totalExpired += sr.expired;
             totalOffscreen += sr.offscreen;
             totalReserves += sr.reserves;
         }
@@ -512,7 +617,7 @@ static void checkSectorsAiAndSimulator() {
         for (int p = 0; p < linkOob[i].poolCount; ++p) linkOob[i].pools[p].count = 0;
     assert(evaluateTheaterOutcome(linkSec, linkOob, vb, vr) == TheaterOutcome::NatoVictory);
 
-    assert(totalOffscreen > 0 && totalReserves > 0);
+    assert(totalOffscreen > 0 && totalReserves > 0 && totalExpired > 0);
     std::printf("Sector map, front sync, theater outcome, mission expiry, strategic AI and 501-campaign headless sim OK\n");
 }
 
@@ -827,5 +932,6 @@ int main(int argc,char** argv) {
     checkDynamicCampaign(work);
     checkFormations();
     checkMissionRecovery();
+    checkStrategicResolution();
     checkSectorsAiAndSimulator();
 }

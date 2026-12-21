@@ -632,10 +632,15 @@ void Screen::details(Box b) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(c), "%s", str.c_str());
     };
     if (page == TaskForce) {
-        text(p.accent, board.useStockAllies ? "Random attachments"
-                                            : fmt("Task force     %d / %d %s     %d / 3 platoons", board.reqSpent,
-                                                  board.reqBudget, board.reqBudget == 1 ? "point" : "points",
-                                                  board.reqCount));
+        const int extra = s ? spending::extraBudget(s->economy.commandPoints) : 0;
+        const int used = std::max(0, board.reqSpent - board.reqBudget);
+        if (board.useStockAllies) text(p.accent, "Random attachments");
+        else if (s)
+            text(p.accent, fmt("Task force   %d / %d pts (%d free)   %d / 3 platoons",
+                               board.reqSpent, board.reqBudget + extra, board.reqBudget, board.reqCount));
+        else
+            text(p.accent, fmt("Task force     %d / %d %s     %d / 3 platoons", board.reqSpent,
+                               board.reqBudget, board.reqBudget == 1 ? "point" : "points", board.reqCount));
         const char* presets[] = {"Balanced", "Armor", "AA / AT", "Random"};
         for (int i = 0; i < 4; ++i) {
             if (i && ImGui::GetContentRegionAvail().x > 0 &&
@@ -645,21 +650,40 @@ void Screen::details(Box b) {
             if (ImGui::Button(presets[i], {5.4f * em, 1.9f * em})) act.preset = i;
             ImGui::PopStyleColor();
         }
+        if (s && in.damaged) {
+            bool rush = in.rushRepairs;
+            ImGui::BeginDisabled(s->economy.salvage < spending::kRepairCost);
+            if (ImGui::Checkbox(fmt("Rush repairs   /   %d salvage", spending::kRepairCost).c_str(), &rush))
+                act.toggleRepairs = true;
+            ImGui::EndDisabled();
+            text(p.muted, fmt("%dh of repairs for all tanks. No time passes.", spending::kRepairHours));
+        }
         if (board.useStockAllies)
             text(p.muted, "The game assigns up to two supporting platoons from your service branch.");
         else {
-            text(p.muted, "Click to add a platoon. Right-click to remove one.");
+            text(p.muted, s ? fmt("Up to %d extra points at %d CP each. Right-click to remove.",
+                                  spending::kMaxExtra, spending::kCpPerPoint)
+                            : "Click to add a platoon. Right-click to remove one.");
             int cols = std::max(1, int(ImGui::GetContentRegionAvail().x / (15.5f * em)));
             if (ImGui::BeginTable("catalog", cols, ImGuiTableFlags_SizingStretchSame)) {
                 for (int i = 0; i < in.units; ++i) {
                     const auto& unit = in.catalog[i];
                     int n = std::count(board.reqPids, board.reqPids + board.reqCount, unit.pid);
-                    bool add = board.reqCount < 3 && board.reqSpent + unit.cost <= board.reqBudget;
+                    const int over = std::max(0, board.reqSpent + unit.cost - board.reqBudget);
+                    const int cp = (over - used) * spending::kCpPerPoint;
+                    bool add = board.reqCount < 3 && over <= extra;
                     ImGui::TableNextColumn();
                     ImGui::PushID(unit.pid);
-                    ImGui::PushStyleColor(ImGuiCol_Text, n ? p.accent : add ? p.ink : p.muted);
+                    ImGui::PushStyleColor(ImGuiCol_Text, add && cp ? p.gold : n ? p.accent : add ? p.ink : p.muted);
                     ImGui::PushStyleColor(ImGuiCol_Button, n ? fade(p.accent, 30) : p.raised);
-                    auto name = fmt("%s   %dp%s", unit.label, unit.cost, n ? fmt("   x%d", n).c_str() : "");
+                    auto name = fmt("%s  %dp%s", unit.label, unit.cost, n ? fmt("  x%d", n).c_str() : "");
+                    if (add && cp) name = fmt("%d CP  ", cp) + name;
+                    // Keep the (2x)/(4x) platoon distinction in narrow columns.
+                    if (ImGui::CalcTextSize(name.c_str()).x + 2 * ImGui::GetStyle().FramePadding.x >
+                        ImGui::GetContentRegionAvail().x) {
+                        name = fmt("%s %dp%s", unit.label, unit.cost, n ? fmt(" x%d", n).c_str() : "");
+                        if (add && cp) name = fmt("%dCP ", cp) + name;
+                    }
                     if (ImGui::Button(name.c_str(), {-1, 1.86f * em}) && add) {
                         act.pid = unit.pid;
                         act.delta = 1;
@@ -668,8 +692,12 @@ void Screen::details(Box b) {
                         act.pid = unit.pid;
                         act.delta = -1;
                     }
-                    tooltip(fmt("%s   /   %s\n%d %s, %d attached", unit.label, unit.role, unit.cost,
-                                unit.cost == 1 ? "point" : "points", n));
+                    auto tip = fmt("%s   /   %s\n%d %s, %d attached", unit.label, unit.role, unit.cost,
+                                   unit.cost == 1 ? "point" : "points", n);
+                    if (s && board.reqCount < 3 && cp)
+                        tip += over > spending::kMaxExtra ? "\nExceeds the extra budget limit."
+                             : fmt("\nAdding costs %d CP (%d CP total).", cp, over * spending::kCpPerPoint);
+                    tooltip(tip);
                     ImGui::PopStyleColor(2);
                     ImGui::PopID();
                 }
@@ -677,6 +705,10 @@ void Screen::details(Box b) {
             }
         }
         if (s) {
+            if (!in.damaged)
+                text(p.muted, fmt("Rush repairs cost %d salvage when tanks need work.", spending::kRepairCost));
+            text(p.gold, fmt("Cost after battle   %d CP   /   %d salvage",
+                             used * spending::kCpPerPoint, in.rushRepairs ? spending::kRepairCost : 0));
             auto plural = [](int n, const char* one, const char* many) { return n == 1 ? one : many; };
             auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
             text(p.gold, fmt("Held assets: %d %s (+%d req %s, +%d CP/d)  |  %d %s (+%d%% intel)  |  %d %s",
@@ -1092,7 +1124,8 @@ void Screen::body(Box b) {
     if (selected >= 0 && b.x + left - x >= 11.5f * e)
         label({x, y, b.x + left - x, 2.17f * e},
               board.useStockAllies ? "Random allies"
-                                   : fmt("%d / %d pts    %d platoon%s", board.reqSpent, board.reqBudget,
+                                   : fmt("%d / %d pts    %d platoon%s", board.reqSpent,
+                                         board.reqBudget + (s ? spending::extraBudget(s->economy.commandPoints) : 0),
                                          board.reqCount, board.reqCount == 1 ? "" : "s"),
               p.muted, 1, false, 1);
     Box main{b.x, y + 2.7f * e, left, height - 2.7f * e};
@@ -1156,7 +1189,16 @@ void Screen::footer(Box b) {
         else page = Briefing;
     }
     if (s && selected < 0) return;
-    if (button({b.x + b.w - pad - primary, y, primary, h}, "accept", nextText, false, true) ||
+    std::string acceptText = nextText;
+    if (s && (!stepFlow || page == TaskForce)) {
+        const int cp = std::max(0, board.reqSpent - board.reqBudget) * spending::kCpPerPoint;
+        if (cp || in.rushRepairs) {
+            acceptText = cp ? fmt("%d CP", cp) : "";
+            if (in.rushRepairs) acceptText += fmt("%s%d salvage", cp ? " + " : "", spending::kRepairCost);
+            if (primary >= 12 * e) acceptText = (stepFlow ? "Launch  " : "Orders  ") + acceptText;
+        }
+    }
+    if (button({b.x + b.w - pad - primary, y, primary, h}, "accept", acceptText, false, true) ||
         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
         if (!stepFlow || page == TaskForce) act.accept = true;
         else if (page == Operations) page = Briefing;
@@ -1420,7 +1462,12 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
                   fmt("NATO control   %d%% -> %d%%   /   %s", rep->ctrlBefore, rep->ctrlAfter,
                       rep->flipped ? fmt("%s -> %s", o0, o1).c_str() : o1));
         }
-        tline(p.ink, fmt("OPFOR ground losses   %d", rep->redBattleLosses));
+        tline(p.ink, fmt("Ground losses   NATO %d   /   OPFOR %d", rep->blueBattleLosses, rep->redBattleLosses));
+        if (rep->redBattleLosses > rep->redLosses)
+            tline(p.muted, fmt("OPFOR   %d from %s   /   %d other units", rep->redLosses,
+                              rep->redName[0] ? rep->redName : "the formation", rep->redBattleLosses - rep->redLosses));
+        if (rep->spentCp || rep->spentSalvage)
+            tline(p.gold, fmt("Order cost   %d CP   /   %d salvage", rep->spentCp, rep->spentSalvage));
         if (rep->redAirLosses) tline(p.gold, fmt("OPFOR aircraft destroyed   %d", rep->redAirLosses));
         if (victory) tline(p.blue, fmt("Rewards   +%d CP   /   +%d salvage", rep->rewardCp, rep->salvage));
         ImGui::Separator();

@@ -185,7 +185,8 @@ struct SectorOutcome {
 
 // Updates control, owner, damage, and front line progression for a specific sector.
 inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int idx,
-                                              bool blueWon, int totalLosses, bool bonusAdvance) {
+                                              bool blueWon, int totalLosses, bool bonusAdvance,
+                                              bool defenderDestroyed = false) {
     SectorOutcome out{};
     if (idx < 0 || idx >= kMaxSectors || !sectors[idx].valid) return out;
     Sector& s = sectors[idx];
@@ -197,6 +198,7 @@ inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int i
     // Crossing / fortified terrain slows attackers.
     if (delta > 0 && s.fortified > 0) delta = std::max(14, delta - 4 * s.fortified);
     s.control = uint8_t(std::clamp(int(s.control) + delta, 0, 100));
+    if (blueWon && defenderDestroyed && s.control < 70) s.control = 72;
     s.battles = uint8_t(std::min(255, int(s.battles) + 1));
     s.damage  = uint8_t(std::min(100, int(s.damage) + std::clamp(totalLosses * 4 + 6, 6, 28)));
 

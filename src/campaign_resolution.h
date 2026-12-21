@@ -1,0 +1,135 @@
+#pragma once
+// Strategic rules shared by the running campaign and the standalone simulator.
+#include "dynamic_campaign.h"
+
+namespace m1::dynamic {
+
+inline ActiveMission missionAt(const DynamicCampaignSlot& s, int idx) {
+    ActiveMission out{};
+    if (idx < 0 || idx >= kMaxMissions || !s.missions[idx].valid) return out;
+    const auto& m = s.missions[idx];
+    if (m.sectorIdx >= kMaxSectors || !s.sectors[m.sectorIdx].valid) return out;
+    const auto& sec = s.sectors[m.sectorIdx];
+    out.valid         = true;
+    out.missionIdx    = uint8_t(idx);
+    out.sectorIdx     = m.sectorIdx;
+    out.sectorKind    = sec.kind;
+    out.front         = m.front;
+    out.redFormation  = m.redFormation;
+    out.blueFormation = m.blueFormation;
+    out.opKind        = m.opKind;
+    out.rewardCp      = m.rewardCp;
+    out.gx            = sec.gx;
+    out.gz            = sec.gz;
+    std::snprintf(out.title, sizeof out.title, "%s", m.title);
+    std::snprintf(out.sectorName, sizeof out.sectorName, "%s", sec.name);
+    if (m.redFormation < kMaxFormations && s.formations[m.redFormation].valid)
+        std::snprintf(out.redName, sizeof out.redName, "%s", s.formations[m.redFormation].name);
+    if (m.blueFormation < kMaxFormations && s.formations[m.blueFormation].valid)
+        std::snprintf(out.blueName, sizeof out.blueName, "%s", s.formations[m.blueFormation].name);
+    return out;
+}
+
+struct BattleResult {
+    bool won = false, kia = false, bonusAdvance = false;
+    int blueTotal = 0, redTotal = 0, airKills = 0;
+    BattleLoss blueRoster{}, redRoster{};
+};
+
+struct Resolution {
+    LastBattleReport report{};
+    Commitments busy = 0;
+};
+
+// The calling code has already advanced the clock and recorded the W/L.
+// Remove the committed offer before processing any strategic time it took.
+inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& mission, const BattleResult& battle) {
+    Resolution result{};
+    auto& rep = result.report;
+    const bool victory = battle.won && !battle.kia;
+    const int front = mission.valid ? mission.front : s.playerFront;
+    const int sector = mission.valid ? mission.sectorIdx : activeSectorForFront(s.sectors, front);
+    if (sector < 0 || sector >= kMaxSectors || !s.sectors[sector].valid) return result;
+    auto& sec = s.sectors[sector];
+    for (auto& m : s.missions)
+        if (m.valid && m.front == front && m.sectorIdx == sector) m.valid = 0;
+    rep.hasBattle = true;
+    rep.won = battle.won;
+    rep.kia = battle.kia;
+    rep.front = uint8_t(front);
+    rep.opKind = mission.opKind;
+    rep.blueBattleLosses = int16_t(battle.blueTotal);
+    rep.redBattleLosses = int16_t(battle.redTotal);
+    rep.redAirLosses = int16_t(battle.airKills);
+    rep.sectorIdx = uint8_t(sector);
+    rep.ctrlBefore = sec.control;
+    rep.ownerBefore = sec.owner;
+    std::snprintf(rep.title, sizeof rep.title, "%s", mission.valid ? mission.title : "Sector Engagement");
+    std::snprintf(rep.sectorName, sizeof rep.sectorName, "%s", sec.name);
+
+    // Never substitute another unit after a battle. Only the deployed unit
+    // can incur losses, withdraw or trigger a breakthrough.
+    auto charge = [&](Side side, int idx, const BattleLoss& losses) {
+        if (!mission.valid) idx = pickMissionFormation(s.formations, side, front);
+        if (idx < 0 || idx >= kMaxFormations) return false;
+        auto& f = s.formations[idx];
+        if (!f.valid || f.side != uint8_t(side) || !f.totalAlive()) return false;
+        result.busy |= formationBit(idx);
+        const bool blue = side == Side::Blue;
+        const auto ls = applyLosses(f, losses, blue == victory, s.lastBattles);
+        (blue ? s.lastBlueFormation : s.lastRedFormation) = uint8_t(idx);
+        (blue ? rep.blueLosses : rep.redLosses) = int16_t(ls.removed);
+        (blue ? rep.blueAlive : rep.redAlive) = int16_t(f.totalAlive());
+        (blue ? rep.blueMax : rep.redMax) = int16_t(f.totalMax());
+        std::snprintf(blue ? rep.blueName : rep.redName, sizeof rep.blueName, "%s", f.name);
+        return ls.depleted;
+    };
+    charge(Side::Blue, mission.blueFormation, battle.blueRoster);
+    const bool wiped = charge(Side::Red, mission.redFormation, battle.redRoster);
+    auto out = applyBattleToSectorIndex(s.sectors, sector, victory, battle.blueTotal + battle.redTotal,
+                                        battle.bonusAdvance || wiped, wiped);
+    rep.ctrlAfter = sec.control;
+    rep.ownerAfter = sec.owner;
+    rep.flipped = out.flipped;
+    s.lastBattleSector = rep.sectorIdx;
+    s.playerFront = front;
+    if (victory) {
+        rep.rewardCp = int16_t(std::min(500 - s.economy.commandPoints, std::max(1, int(mission.rewardCp))));
+        // Wrecks from local defenders can be recovered too.
+        rep.salvage = int16_t(std::min(500 - s.economy.salvage, battle.redTotal));
+        s.economy.commandPoints += rep.rewardCp;
+        s.economy.salvage += rep.salvage;
+    }
+    int b, r;
+    auto outcome = evaluateTheaterOutcome(s.sectors, s.formations, b, r);
+    if (outcome == TheaterOutcome::NatoVictory)
+        s.economy.setEvent(EventKind::VetRecovery, "THEATER VICTORY: NATO dominates the theater!");
+    else if (outcome == TheaterOutcome::OpforVictory)
+        s.economy.setEvent(EventKind::SectorPress, "THEATER DEFEAT: OPFOR overran the theater.");
+    return result;
+}
+
+struct TickResult {
+    FormationTickSummary formations{};
+    AiTickSummary ai{};
+    int expired = 0;
+};
+
+inline TickResult advanceStrategicTick(DynamicCampaignSlot& s, int tick, Commitments busy = 0) {
+    s.ensureWorld();
+    TickResult result{};
+    result.expired = expireMissions(s.missions, s.sectors, s.economy, tick);
+    result.formations = tickFormations(s.formations, s.theater.fuelDegradedTurns, s.theater.artyDisruptedTurns);
+    result.ai = tickStrategicAi(s.formations, s.sectors, s.economy, s.playerFront, tick, s.difficulty, true, busy);
+    // No new orders are offered mid-operation. An offscreen battle may
+    // supersede an ignored objective before its deadline, however.
+    if (busy && tick < s.clock.lastTick) {
+        for (auto& m : s.missions)
+            if (m.valid && activeSectorForFront(s.sectors, m.front) != m.sectorIdx) m.valid = 0;
+    } else {
+        s.repairMissionBoard(tick);
+    }
+    return result;
+}
+
+} // namespace m1::dynamic

@@ -1,6 +1,7 @@
 param(
     [string]$GameDir = "",
     [string]$ZigExe  = "",
+    [switch]$SimulatorOnly,
     [switch]$TestCampaign,
     [switch]$TestCampaignUI,
     [switch]$TestFoliage
@@ -35,6 +36,13 @@ if ([string]::IsNullOrWhiteSpace($ZigExe)) {
 }
 
 New-Item -ItemType Directory -Force -Path $thirdPty, $build, $stbDir | Out-Null
+
+# No game, rendering libraries or asset downloads for strategic simulation.
+if ($SimulatorOnly -or $TestCampaign) {
+    & $ZigExe c++ -target x86-windows-gnu -O2 -std=c++20 -I"$src" "$repoRoot\tools\campaign_sim.cpp" -o "$build\campaign_sim.exe"
+    if ($LASTEXITCODE) { throw "Campaign simulator build failed" }
+    if ($SimulatorOnly) { Write-Host "Built $build\campaign_sim.exe"; return }
+}
 
 # Auto-download official SDL3 MinGW dev package if not present
 if (-not (Test-Path (Join-Path $sdlRoot "lib\libSDL3.dll.a"))) {
@@ -199,6 +207,10 @@ if ($TestCampaign) {
     try {
         & "$build\campaign_test.exe"
         if ($LASTEXITCODE -ne 0) { throw "Campaign tests failed, skipping staging" }
+        & "$build\campaign_sim.exe" --lodz --trace
+        if ($LASTEXITCODE -ne 0) { throw "Lodz simulator regression failed" }
+        & "$build\campaign_sim.exe" --orders "$repoRoot\tests\campaign_orders.txt" --seed 1
+        if ($LASTEXITCODE -ne 0) { throw "Scripted campaign simulation failed" }
     } finally {
         Pop-Location
     }

@@ -178,32 +178,44 @@ struct DynamicCampaignSlot {
         worldInitialized = 1;
     }
 
-    // A saved empty board has no expiry to trigger a rebuild. Check again on
-    // entry and after rest, even when no strategic tick or deadline just passed.
-    bool repairMissionBoard() {
-        int first = -1;
-        bool stale = false;
-        for (int i = 0; i < kMaxMissions; ++i) {
-            const auto& m = missions[i];
-            if (!m.valid) continue;
-            if (first < 0) first = i;
-            if (m.redFormation >= kMaxFormations || m.blueFormation >= kMaxFormations ||
-                !canSupplyMission(formations[m.redFormation], Side::Red) ||
-                !canSupplyMission(formations[m.blueFormation], Side::Blue)) {
-                stale = true;
+    // Keep outstanding orders, including their original countdown, even if
+    // the player changes corridors. Rebuild only slots that need new orders.
+    bool repairMissionBoard(int tick = -1) {
+        if (tick < 0) tick = clock.lastTick;
+        DynamicMission next[kMaxMissions]{};
+        auto scratch = economy;
+        int n = generateMissionBoard(next, sectors, formations, scratch, playerFront, tick, difficulty);
+        bool issued = false;
+        int selection = 0;
+        for (int i = 0; i < n; ++i) {
+            auto& fresh = next[i];
+            const DynamicMission* old = nullptr;
+            for (int j = 0; j < kMaxMissions; ++j) {
+                const auto& m = missions[j];
+                if (!m.valid || m.front != fresh.front || m.sectorIdx != fresh.sectorIdx) continue;
+                old = &m;
+                if (selectedMission == j) selection = i;
                 break;
             }
+            if (!old) { issued = true; continue; }
+            // Reinforcing a threatened sector does not buy a new deadline.
+            fresh.expiresAtTick = old->expiresAtTick;
+            if (old->blueFormation == fresh.blueFormation && old->redFormation == fresh.redFormation &&
+                (old->opKind == 2) == (fresh.opKind == 2)) {
+                fresh = *old;
+            } else {
+                issued = true;
+            }
         }
-        if (first < 0 && (pickMissionFormation(formations, Side::Red, playerFront) < 0 ||
-                          pickMissionFormation(formations, Side::Blue, playerFront) < 0)) return false;
-        if (first < 0 || stale) {
-            generateMissionBoard(missions, sectors, formations, economy,
-                                 playerFront, clock.lastTick, difficulty);
-            selectedMission = 0;
-            return true;
+        if (!n && !std::any_of(missions, missions + kMaxMissions, [](auto& m){ return m.valid; }))
+            return false;
+        if (issued) {
+            economy.rngSeed = scratch.rngSeed;
+            economy.intelAccuracy = scratch.intelAccuracy;
         }
-        if (selectedMission < kMaxMissions && missions[selectedMission].valid) return false;
-        selectedMission = uint8_t(first);
+        if (selectedMission == selection && !std::memcmp(missions, next, sizeof next)) return false;
+        std::memcpy(missions, next, sizeof next);
+        selectedMission = uint8_t(selection);
         return true;
     }
 
@@ -441,7 +453,7 @@ struct DynamicCampaignStore {
         if (!s->worldInitialized) {
             s->ensureWorld();
             theaterChanged = true;
-        } else if (s->repairMissionBoard()) {
+        } else if (!elapsed && s->repairMissionBoard()) {
             theaterChanged = true;
         }
 

@@ -128,6 +128,17 @@ Choose a fighting delay, a spoiling raid against enemy air defenses or artillery
 
 **Realistic Combat AI** and **Enhanced Campaign Missions** together enable local reactions in single-player campaigns. A halted tank faces its contact. Part of a tank group can move outward while the rest support it. A BTR-90 can unload and move back after contact, and a stationary Shilka can reposition. Native platoons retain their objectives, weapon selection and firing checks. Movement depends on contact, terrain, orders and mobility. Active reactions appear under `[TACTICS]` in the game log.
 
+### Campaign simulator
+
+Run `./build.ps1 -SimulatorOnly` to build the standalone campaign simulator. It runs without a game installation or graphics interface. Use `--trace` to follow operations and `--save` to test a copy of a commander in memory. See the [simulator guide](docs/DYNAMIC_CAMPAIGN.md#510-headless-simulator) for scripted battles, batch tests and model assumptions.
+
+```powershell
+.\build\campaign_sim.exe --lodz --trace
+.\build\campaign_sim.exe --days 10 --runs 100 --seed 7 > campaigns.csv
+```
+
+In Dynamic mode, the Task Force screen lets you spend 2 CP per extra requisition point (up to three) or 4 salvage for 12 hours of immediate platoon repairs. The screen shows the cost before launch. Presets use only the free allowance.
+
 ## Proving Grounds
 
 Choose **Proving Grounds** in the launcher, set up the exercise, and click **Launch with range enabled**. In the game, open **Training** and choose the first exercise. If you skip the launcher, use **F12 → Range** at the main menu and enable the first training mission override before entering Training. It lasts for this process only. The original training file stays intact. Campaign and LAN battles are excluded.

@@ -209,13 +209,6 @@ struct FormationTickSummary {
     int merged     = 0;
 };
 
-inline bool isTankUnit(uint8_t u) {
-    return u == 0 || u == 27 || u == 28 || u == 29 || u == 30 || u == 51 || u == 53;
-}
-inline bool isIfvUnit(uint8_t u) {
-    return u == 1 || u == 2 || u == 15 || u == 31 || u == 32 || u == 33 || u == 52 || u == 54;
-}
-
 inline Formation makeFormation(const char* name, Side side, uint8_t front, Posture posture,
                                uint8_t quality, FormationRole role,
                                uint8_t readiness = 100, uint8_t supply = 100) {
@@ -294,47 +287,20 @@ inline void seedOrderOfBattle(Formation out[kMaxFormations], int theaterId, int 
     }
 }
 
-// Removes destroyed vehicles from a formation by exact unit type, falling back
-// to the same class (tank/IFV/any) if the battle spawned an unlisted unit type.
+// Only remove vehicles of the attributed type. A support vehicle is never
+// interchangeable with a tank held in reserve.
 inline FormationLossSummary applyLosses(Formation& f, const BattleLoss& losses, bool won, int battleNumber) {
     FormationLossSummary res{};
     if (!f.valid) return res;
     int beforeAlive = f.totalAlive();
     int beforeMax   = std::max(1, f.totalMax());
-
-    auto deductFallback = [&](uint8_t u, int qty) {
-        while (qty > 0) {
-            int pick = -1;
-            for (int i = 0; i < f.poolCount; ++i) {
-                if (!f.pools[i].count) continue;
-                bool match = (isTankUnit(u) && isTankUnit(f.pools[i].unitType)) ||
-                             (isIfvUnit(u) && isIfvUnit(f.pools[i].unitType));
-                if (match) { pick = i; break; }
-            }
-            if (pick < 0) {
-                for (int i = 0; i < f.poolCount; ++i) {
-                    if (f.pools[i].count) { pick = i; break; }
-                }
-            }
-            if (pick < 0) break;
-            int take = std::min(qty, int(f.pools[pick].count));
-            f.pools[pick].count = uint8_t(f.pools[pick].count - take);
-            qty -= take;
-            res.removed += take;
-        }
-    };
-
     for (int u = 0; u < BattleLoss::kUnits; ++u) {
-        int qty = losses.counts[u];
-        if (!qty) continue;
-        int idx = f.findPool(uint8_t(u));
-        if (idx >= 0 && f.pools[idx].count > 0) {
-            int take = std::min(qty, int(f.pools[idx].count));
-            f.pools[idx].count = uint8_t(f.pools[idx].count - take);
-            qty -= take;
-            res.removed += take;
-        }
-        if (qty > 0) deductFallback(uint8_t(u), qty);
+        if (!losses.counts[u]) continue;
+        int i = f.findPool(uint8_t(u));
+        if (i < 0) continue;
+        int take = std::min(int(f.pools[i].count), int(losses.counts[u]));
+        f.pools[i].count -= uint8_t(take);
+        res.removed += take;
     }
 
     f.lostTotal  = uint16_t(std::min(65535, int(f.lostTotal) + res.removed));
@@ -441,7 +407,7 @@ inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
                 if (!src.pools[p].count) continue;
                 int before = dst.totalAlive();
                 dst.addVehicle(src.pools[p].unitType, src.pools[p].count);
-                if (dst.totalAlive() > before) src.pools[p].count = 0;
+                src.pools[p].count -= uint8_t(dst.totalAlive() - before);
             }
             dst.mergedCount = uint8_t(std::min(255, int(dst.mergedCount) + 1));
             dst.readiness   = uint8_t(std::max(int(dst.readiness), int(src.readiness)));

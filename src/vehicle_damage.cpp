@@ -1,4 +1,5 @@
 #include "vehicle_damage.h"
+#include "dynamic_campaign.h"
 #include "campaign_worker.h"
 #include "crew.h"
 #include "deployment.h"
@@ -401,12 +402,8 @@ void linkPlatoon() {
         }
         // Advance repairs for any campaign hours elapsed since the last battle
         // before ranking hulls, so freshly repaired tanks do not trigger swaps.
-        for (int s=0;s<4;s++) {
-            uint8_t carry=0;
-            r.tank[s]=r.rested(s,before.elapsedHours,carry);
-            r.rest[s]=carry;
-        }
-        r.hours=before.elapsedHours;
+        dynamic::spending::advanceTo(r,before.elapsedHours);
+        dynamic::applyMissionRepairs(r);
         // The player's crew, then the others going out, take the best tanks.
         // Wear and repair time follow the tank to its new crew.
         int worn[4],hull[4];

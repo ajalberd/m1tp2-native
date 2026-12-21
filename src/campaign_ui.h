@@ -52,6 +52,7 @@ struct Input {
     unsigned crews;
     int hull[4]{0, 1, 2, 3};
     int repairHours[4]{};
+    bool damaged = false, rushRepairs = false;
     const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for Tactical Map window
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
@@ -59,7 +60,7 @@ struct Input {
 struct Action {
     int mission = -1, preset = -1, pid = -1, delta = 0, rest = 0;
     unsigned crews = 0;
-    bool accept = false, cancel = false;
+    bool accept = false, cancel = false, toggleRepairs = false;
 };
 
 Action draw(const Input& in, int& style, int& zoom);

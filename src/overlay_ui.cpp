@@ -360,6 +360,7 @@ static uint64_t g_opToastUntilMs   = 0;
 static uint64_t g_hvtToastUntilMs  = 0;
 static char     g_hvtToastText[128] = {};
 static int      g_missionModalState = 0; // 0=idle, 1=open, 2=accepted, 3=cancelled
+static bool     g_rushRepairs = false;
 static int      g_updateModalState  = 0; // 0=idle, 1=open, 2=done
 
 static void DrawSelectServiceGuide(int winW, int winH) {
@@ -453,6 +454,12 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     };
     damage::Repairs rep{};
     if (dynamicMode && damage::campaignRepairs(rep)) {
+        dynamic::spending::advanceTo(rep, slot.clock.nativeHours);
+        input.damaged = g_cfg.enhancedDamage && std::any_of(rep.tank, rep.tank + 4,
+                                                           [](const auto& w) { return w.pending(); });
+        input.rushRepairs = g_rushRepairs && input.damaged &&
+                            slot.economy.salvage >= dynamic::spending::kRepairCost;
+        if (input.rushRepairs) dynamic::spending::accelerate(rep);
         int worn[4];
         for (int c = 0; c < 4; ++c)
             worn[c] = damage::hullDamage(rep.tank[c]);
@@ -467,12 +474,26 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     int style = g_cfg.campaignStyle, zoom = g_cfg.campaignZoom;
     auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
     if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
+    if (action.cancel) {
+        g_missionModalState = 3;
+        return;
+    }
+    if (action.toggleRepairs) {
+        g_rushRepairs = !input.rushRepairs;
+        return;
+    }
     if (action.mission >= 0) {
         if (dynamicMode) {
             dynamic::selectMission(action.mission);
             if (action.mission < dynamic::kMaxMissions && slot.missions[action.mission].valid) {
                 int matched = campaign_ui::matchDirectorOffer(board, slot.missions[action.mission]);
                 if (matched >= 0) CampaignDirectorSelectOffer(matched);
+                if (action.mission != campaign_ui::selectedMission(slot)) {
+                    g_rushRepairs = false;
+                    if (matched == board.selectedIdx && board.reqSpent > board.reqBudget)
+                        CampaignDirectorApplyRequisitionPreset(0);
+                    return;
+                }
             }
         } else {
             CampaignDirectorSelectOffer(action.mission % board.offerCount);
@@ -483,19 +504,29 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     if (action.crews) deploy::request(action.crews);
     if (action.rest) {
         dynamic::restAndRefit(action.rest);
+        g_rushRepairs = false;
         SyncCommandSelection(board);
+        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+        return;
     }
+    // A simultaneous Enter must not confirm a purchase that hasn't been displayed.
+    if (action.preset >= 0 || action.delta) return;
     if (action.accept) {
         if (dynamicMode) {
             dynamic::ActiveMission am{};
             if (!dynamic::commitSelectedMission(&am)) return;
             CampaignSetPlayerFront(am.front);
             CampaignSyncNativeFronts();
-            CampaignDirectorRebuildForSelectedMission();
+            const bool built = CampaignDirectorRebuildForSelectedMission();
+            const int extra = std::max(0, board.reqSpent - board.reqBudget);
+            if ((extra || input.rushRepairs) &&
+                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs))) {
+                OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
+                return;
+            }
         }
         g_missionModalState = 2;
     }
-    if (action.cancel) g_missionModalState = 3;
 }
 
 static void DrawHvtStatusPill(int winW, const DirectorHvtStatus& hvt) {
@@ -1636,6 +1667,8 @@ void OverlayRender(int winW, int winH) {
 }
 
 bool OverlayRunMissionSelectModal() {
+    dynamic::clearMissionSpending();
+    g_rushRepairs = false;
     if (!g_inited || !VideoGetWindow()) return true;
     DirectorBoardState board{};
     CampaignDirectorGetBoard(board);

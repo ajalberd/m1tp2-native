@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "campaign_ui.h"
 #include "campaign_map.h"
+#include "campaign_spending_test.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <imgui.h>
@@ -14,6 +15,7 @@
 using namespace m1;
 
 int main(int argc, char** argv) {
+    testCampaignSpending();
     // Verify Dynamic mission -> Director offer matching by opKind (never slot index).
     DirectorBoardState mb{};
     mb.offerCount = 4;
@@ -158,12 +160,12 @@ int main(int argc, char** argv) {
         io.AddMousePosEvent(float(x), float(y));
         frame();
         io.AddMouseButtonEvent(button, true);
-        frame();
+        auto press = frame();
         io.AddMouseButtonEvent(button, false);
         auto a = frame();
         io.AddMousePosEvent(-100, -100);
         frame();
-        return a;
+        return button == ImGuiMouseButton_Right ? press : a;
     };
     click(790, 20);
     assert(style == 1);
@@ -285,6 +287,28 @@ int main(int argc, char** argv) {
     click(360, 97);
     render(1280, 720, "force");
     assert(click(175, 174).preset == 1);
+    // Extra points must be affordable and only available on the Dynamic board.
+    state.economy.commandPoints = 3;
+    assert(click(580, 240).delta == 0);
+    state.economy.commandPoints = 4;
+    assert(click(580, 240).delta == 1);
+    assert(click(580, 240, ImGuiMouseButton_Right).delta == -1);
+    assert(state.economy.commandPoints == 4);
+    input.strategic = nullptr;
+    assert(click(580, 240).delta == 0);
+    input.strategic = &state;
+    input.damaged = true;
+    state.economy.salvage = 3;
+    assert(!click(42, 210).toggleRepairs);
+    state.economy.salvage = 4;
+    assert(click(42, 210).toggleRepairs);
+    input.rushRepairs = true;
+    board.reqSpent = 7;
+    render(1280, 720, "force_rush");
+    assert(click(42, 210).toggleRepairs);
+    assert(click(1100, 685).accept);
+    assert(state.economy.commandPoints == 4 && state.economy.salvage == 4);
+    input.damaged = input.rushRepairs = false;
     board.reqSpent = 3;
     assert(click(580, 240).pid == 2);
     campaign_ui::reset();
@@ -315,6 +339,8 @@ int main(int argc, char** argv) {
     rep.rewardCp = 4;
     rep.salvage = 8;
     rep.redBattleLosses = 8;
+    rep.spentCp = 2;
+    rep.spentSalvage = 4;
     rep.blueLosses = 0;
     rep.redLosses = 5;
     rep.blueAlive = 24;

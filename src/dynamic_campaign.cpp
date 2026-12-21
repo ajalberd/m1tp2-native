@@ -1,4 +1,5 @@
 #include "dynamic_campaign.h"
+#include "campaign_resolution.h"
 #include "campaign_hud.h"
 #include "campaign_director.h"
 #include "deployment.h"
@@ -23,36 +24,12 @@ DynamicCampaignStore g_store{};
 bool          g_havePendingLosses = false;
 BattleLoss    g_pendingBlueLoss{};
 BattleLoss    g_pendingRedLoss{};
+BattleLoss    g_pendingBlueRoster{};
+BattleLoss    g_pendingRedRoster{};
 int           g_pendingAirLosses = 0;
 ActiveMission    g_committedMission{};
 LastBattleReport g_lastReport{};
 bool             g_reportUnshown = false;
-
-ActiveMission buildActiveMissionLocked(const DynamicCampaignSlot& s, int idx) {
-    ActiveMission out{};
-    if (idx < 0 || idx >= kMaxMissions || !s.missions[idx].valid) return out;
-    const auto& m = s.missions[idx];
-    if (m.sectorIdx >= kMaxSectors || !s.sectors[m.sectorIdx].valid) return out;
-    const auto& sec = s.sectors[m.sectorIdx];
-    out.valid         = true;
-    out.missionIdx    = uint8_t(idx);
-    out.sectorIdx     = m.sectorIdx;
-    out.sectorKind    = sec.kind;
-    out.front         = m.front;
-    out.redFormation  = m.redFormation;
-    out.blueFormation = m.blueFormation;
-    out.opKind        = m.opKind;
-    out.rewardCp      = m.rewardCp;
-    out.gx            = sec.gx;
-    out.gz            = sec.gz;
-    std::snprintf(out.title, sizeof out.title, "%s", m.title);
-    std::snprintf(out.sectorName, sizeof out.sectorName, "%s", sec.name);
-    if (m.redFormation < kMaxFormations && s.formations[m.redFormation].valid)
-        std::snprintf(out.redName, sizeof out.redName, "%s", s.formations[m.redFormation].name);
-    if (m.blueFormation < kMaxFormations && s.formations[m.blueFormation].valid)
-        std::snprintf(out.blueName, sizeof out.blueName, "%s", s.formations[m.blueFormation].name);
-    return out;
-}
 
 bool validPtr(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 
@@ -84,21 +61,18 @@ void logState(const char* event, const DynamicCampaignSlot& s, const DynamicCamp
               s.clock.day(), s.clock.hourOfDay(), s.clock.lastTick, t.ticksElapsed);
 }
 
-void runOneTickLocked(DynamicCampaignSlot& s, int32_t tickIndex) {
-    s.ensureWorld();
-    auto ft = tickFormations(s.formations, s.theater.fuelDegradedTurns, s.theater.artyDisruptedTurns);
-    auto ai = tickStrategicAi(s.formations, s.sectors, s.economy, s.playerFront, tickIndex, s.difficulty, true);
-    int expired = expireMissions(s.missions, s.sectors, s.economy, tickIndex);
-    if (expired > 0) {
-        generateMissionBoard(s.missions, s.sectors, s.formations, s.economy,
-                             s.playerFront, tickIndex, s.difficulty);
-    }
+int runOneTickLocked(DynamicCampaignSlot& s, int32_t tickIndex, Commitments busy = 0) {
+    const auto result = advanceStrategicTick(s, tickIndex, busy);
+    const auto& ft = result.formations;
+    const auto& ai = result.ai;
+    int expired = result.expired;
     LogPrintf("[DYNAMIC] Tick %d (key=%08X h=%d d=%d): reinf=%d ret=%d mrg=%d | aiRes=%d off=%d fort=%d exp=%d ev=%d\n",
               tickIndex, s.campaignKey, tickIndex * StrategicClock::kTickHours,
               (tickIndex * StrategicClock::kTickHours) / 24 + 1,
               ft.reinforced, ft.returned, ft.merged,
               ai.reservesCommitted, ai.offscreenBattles, ai.fortified, expired,
               ai.eventTriggered ? 1 : 0);
+    return expired;
 }
 
 ImU32 ownerColor(uint8_t owner, int alpha = 255) {
@@ -258,7 +232,7 @@ void install() {
 
 void captureBattleLosses() {
     if (!CampaignIsActive() || NetLanSessionActive()) return;
-    BattleLoss blue{}, red{};
+    auto battle = CampaignDirectorBattleManifest(deploy::count(deploy::deployed()));
     int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
     for (int i = 0; i < n; ++i) {
         uint32_t obj = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
@@ -268,18 +242,25 @@ void captureBattleLosses() {
         if (mem<uint8_t>(td + 0x30) != 0) continue; // still alive
         uint32_t side = mem<uint32_t>(td + 0x30) & 0xC000u;
         int unitType = mem<int>(obj + 0x74);
-        if (side == 0x8000u) blue.add(unitType);
-        else if (side == 0x4000u) red.add(unitType);
+        // CreatePlatoon (v1.2 0x41D8E7) copies field 9 to each vehicle.
+        int slot = mem<int>(obj + 0x17c);
+        if (side == 0x8000u) battle.recordDeath(Side::Blue, slot, unitType);
+        else if (side == 0x4000u) battle.recordDeath(Side::Red, slot, unitType);
     }
     const int confirmed = CampaignDirectorCaptureAirLosses();
     ensureLock();
     EnterCriticalSection(&g_lock);
     g_pendingAirLosses = confirmed;
-    g_pendingBlueLoss   = blue;
-    g_pendingRedLoss    = red;
+    g_pendingBlueLoss   = battle.blueTotal;
+    g_pendingRedLoss    = battle.redTotal;
+    g_pendingBlueRoster = battle.blueRoster;
+    g_pendingRedRoster  = battle.redRoster;
     g_havePendingLosses = true;
     LeaveCriticalSection(&g_lock);
-    LogPrintf("[DYNAMIC] Battle losses captured: blue=%d red=%d\n", blue.total(), red.total());
+    LogPrintf("[DYNAMIC] Battle losses captured: blue=%d red=%d roster/deployed blue=%d/%d red=%d/%d\n",
+              battle.blueTotal.total(), battle.redTotal.total(),
+              battle.blueRoster.total(), battle.deployed(Side::Blue).total(),
+              battle.redRoster.total(), battle.deployed(Side::Red).total());
 }
 
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts) {
@@ -290,6 +271,7 @@ void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary
     DynamicCampaignTick tick{};
     DynamicCampaignSlot* s = g_store.sync(snap, ts, &tick);
     if (s && tick.changed) {
+        for (int t = tick.fromTick + 1; t <= tick.toTick; ++t) runOneTickLocked(*s, t);
         std::string path = storePath();
         bool saved = g_store.save(path.c_str());
         if (tick.created) logState(saved ? "Created" : "Created(save failed)", *s, tick);
@@ -307,15 +289,13 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
     ensureLock();
     EnterCriticalSection(&g_lock);
     ensureLoadedLocked();
-    BattleLoss blueLoss{}, redLoss{};
-    bool hadLosses = g_havePendingLosses;
-    if (hadLosses) {
-        blueLoss = g_pendingBlueLoss;
-        redLoss  = g_pendingRedLoss;
-        g_pendingBlueLoss   = {};
-        g_pendingRedLoss    = {};
-        g_havePendingLosses = false;
-    }
+    const bool hadLosses = g_havePendingLosses;
+    const BattleResult battle{won, kia, bonusAdvance, g_pendingBlueLoss.total(), g_pendingRedLoss.total(),
+                              g_pendingAirLosses, g_pendingBlueRoster, g_pendingRedRoster};
+    g_havePendingLosses = false;
+    g_pendingBlueLoss = g_pendingRedLoss = {};
+    g_pendingBlueRoster = g_pendingRedRoster = {};
+    g_pendingAirLosses = 0;
 
     DynamicCampaignTick tick{};
     DynamicCampaignSlot* s = g_store.sync(snap, ts, &tick);
@@ -324,128 +304,40 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
         s->ensureWorld();
         bool changed = tick.changed;
         const std::string previousIntel = s->economy.lastEventText;
+        Commitments busy = 0;
         if (hadLosses) {
             const ActiveMission committed = g_committedMission;
+            const int cpBefore = s->economy.commandPoints, salvageBefore = s->economy.salvage;
+            settleMissionSpending(*s, committed);
+            const int cpSpent = cpBefore - s->economy.commandPoints;
+            const int salvageSpent = salvageBefore - s->economy.salvage;
             g_committedMission = {};
-            const int targetFront = committed.valid ? int(committed.front) : int(s->playerFront);
-            const int targetSector = committed.valid ? int(committed.sectorIdx) : activeSectorForFront(s->sectors, targetFront);
-            int bi = pickMissionFormation(s->formations, Side::Blue, targetFront,
-                                          committed.valid ? committed.blueFormation : -1);
-            int ri = pickMissionFormation(s->formations, Side::Red, targetFront,
-                                          committed.valid ? committed.redFormation : -1);
-            int totalLosses = blueLoss.total() + redLoss.total();
-            LastBattleReport rep{};
-            rep.hasBattle   = true;
-            rep.won         = won;
-            rep.kia         = kia;
-            rep.front       = uint8_t(targetFront);
-            rep.opKind      = committed.valid ? committed.opKind : 0;
-            rep.blueLosses  = int16_t(blueLoss.total());
-            rep.redAirLosses = int16_t(g_pendingAirLosses);
-            g_pendingAirLosses = 0;
-            rep.redBattleLosses = int16_t(redLoss.total());
-            std::snprintf(rep.title, sizeof rep.title, "%s",
-                          committed.valid && committed.title[0] ? committed.title : "Sector Engagement");
-            if (targetSector >= 0 && targetSector < kMaxSectors && s->sectors[targetSector].valid) {
-                rep.sectorIdx   = uint8_t(targetSector);
-                rep.ctrlBefore  = s->sectors[targetSector].control;
-                rep.ownerBefore = s->sectors[targetSector].owner;
-                std::snprintf(rep.sectorName, sizeof rep.sectorName, "%s", s->sectors[targetSector].name);
-            }
-            if (bi >= 0) {
-                auto& f = s->formations[bi];
-                auto ls = applyLosses(f, blueLoss, won && !kia, s->lastBattles);
-                s->lastBlueFormation = uint8_t(bi);
-                std::snprintf(rep.blueName, sizeof rep.blueName, "%s", f.name);
-                rep.blueLosses = int16_t(ls.removed);
-                rep.blueAlive  = int16_t(f.totalAlive());
-                rep.blueMax    = int16_t(f.totalMax());
-                LogPrintf("[DYNAMIC] BLUE %s: -%d (%d/%d left, rdy=%d sup=%d, %s)%s\n",
-                          f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
-                          postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
-            }
-            bool redDepleted = false;
-            if (ri >= 0) {
-                auto& f = s->formations[ri];
-                auto ls = applyLosses(f, redLoss, !won || kia, s->lastBattles);
-                redDepleted = (f.totalAlive() == 0);
-                s->lastRedFormation = uint8_t(ri);
-                std::snprintf(rep.redName, sizeof rep.redName, "%s", f.name);
-                rep.redLosses = int16_t(ls.removed);
-                rep.redAlive  = int16_t(f.totalAlive());
-                rep.redMax    = int16_t(f.totalMax());
-                LogPrintf("[DYNAMIC] RED %s: -%d (%d/%d left, rdy=%d sup=%d, %s)%s\n",
-                          f.name, ls.removed, f.totalAlive(), f.totalMax(), f.readiness, f.supply,
-                          postureName(f.posture), ls.withdrew ? " WITHDREW" : ls.depleted ? " DEPLETED" : "");
-            }
-            const bool decisive = bonusAdvance || redDepleted;
-            auto secOut = applyBattleToSectorIndex(s->sectors, targetSector, won && !kia, totalLosses, decisive);
-            if (won && !kia && redDepleted && secOut.sectorIdx >= 0 &&
-                s->sectors[secOut.sectorIdx].owner != uint8_t(SectorOwner::Blue)) {
-                // Enemy defending regiment completely annihilated (0 vehicles left) -> sector falls to NATO!
-                Sector& sec = s->sectors[secOut.sectorIdx];
-                sec.control = uint8_t(std::max<int>(sec.control, 72));
-                sec.owner   = uint8_t(SectorOwner::Blue);
-                secOut.newOwner = sec.owner;
-                secOut.flipped  = (secOut.oldOwner != secOut.newOwner);
-                if (secOut.flipped && sec.depth + 1 < kSectorsPerFront) {
-                    int next = sectorIndex(sec.front, sec.depth + 1);
-                    if (next >= 0 && s->sectors[next].owner == uint8_t(SectorOwner::Red)) {
-                        s->sectors[next].owner   = uint8_t(SectorOwner::Contested);
-                        s->sectors[next].control = 40;
-                    }
-                }
-            }
-            if (secOut.sectorIdx >= 0) {
-                s->lastBattleSector = uint8_t(secOut.sectorIdx);
-                const auto& sec = s->sectors[secOut.sectorIdx];
-                rep.sectorIdx  = uint8_t(secOut.sectorIdx);
-                rep.ctrlAfter  = sec.control;
-                rep.ownerAfter = sec.owner;
-                rep.flipped    = secOut.flipped;
-                std::snprintf(rep.sectorName, sizeof rep.sectorName, "%s", sec.name);
-                LogPrintf("[DYNAMIC] Sector %s (front %d): %s (%d%%)%s\n",
-                          sec.name, targetFront, sectorOwnerName(sec.owner), sec.control,
-                          secOut.flipped ? " FLIPPED" : "");
-            }
-            if (won && !kia) {
-                int cpGain = committed.valid ? std::max(1, int(committed.rewardCp)) : 2;
-                rep.rewardCp = int16_t(std::min(500 - s->economy.commandPoints, cpGain));
-                rep.salvage = int16_t(std::min(500 - s->economy.salvage, redLoss.total()));
-                s->economy.commandPoints += rep.rewardCp;
-                s->economy.salvage += rep.salvage;
-            }
-            rep.ticksFired = int16_t(tick.ticksElapsed);
-            s->playerFront = targetFront;
-            int blueSec = 0, redSec = 0;
-            auto outcome = evaluateTheaterOutcome(s->sectors, s->formations, blueSec, redSec);
-            if (outcome == TheaterOutcome::NatoVictory) {
-                s->economy.setEvent(EventKind::VetRecovery, "THEATER VICTORY: NATO dominates Poland!");
-                LogPrintf("[DYNAMIC] THEATER VICTORY (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
-            } else if (outcome == TheaterOutcome::OpforVictory) {
-                s->economy.setEvent(EventKind::SectorPress, "THEATER DEFEAT: OPFOR overran Poland.");
-                LogPrintf("[DYNAMIC] THEATER DEFEAT (NATO %d / OPFOR %d sectors)\n", blueSec, redSec);
-            }
-            g_lastReport = rep;
+            const auto resolution = resolveOperation(*s, committed, battle);
+            busy = resolution.busy;
+            g_lastReport = resolution.report;
+            g_lastReport.spentCp = int16_t(cpSpent);
+            g_lastReport.spentSalvage = int16_t(salvageSpent);
+            g_lastReport.ticksFired = int16_t(tick.ticksElapsed);
+            const auto& rep = g_lastReport;
+            LogPrintf("[DYNAMIC] BLUE %s: -%d (%d/%d left), battlefield=%d\n", rep.blueName,
+                      rep.blueLosses, rep.blueAlive, rep.blueMax, battle.blueTotal);
+            LogPrintf("[DYNAMIC] RED %s: -%d (%d/%d left), battlefield=%d\n", rep.redName,
+                      rep.redLosses, rep.redAlive, rep.redMax, rep.redBattleLosses);
+            LogPrintf("[DYNAMIC] Sector %s (front %d): %s (%d%%)%s\n", rep.sectorName,
+                      rep.front, sectorOwnerName(rep.ownerAfter), rep.ctrlAfter, rep.flipped ? " FLIPPED" : "");
             g_reportUnshown = true;
             changed = true;
         }
 
         elapsed = tick.ticksElapsed;
         for (int32_t t = tick.fromTick + 1; t <= tick.toTick; ++t) {
-            runOneTickLocked(*s, t);
+            runOneTickLocked(*s, t, busy);
             changed = true;
         }
         if (hadLosses && previousIntel != s->economy.lastEventText) {
             std::snprintf(g_lastReport.eventText, sizeof g_lastReport.eventText, "%s", s->economy.lastEventText);
-            g_lastReport.ticksFired = int16_t(elapsed);
         }
-        if (hadLosses) {
-            generateMissionBoard(s->missions, s->sectors, s->formations, s->economy,
-                                 s->playerFront, s->clock.lastTick, s->difficulty);
-        } else if (elapsed > 0) {
-            s->repairMissionBoard();
-        }
+        if (hadLosses && !elapsed) s->repairMissionBoard();
         if (changed) {
             if (!tick.changed) s->lastUsedSeq = g_store.nextSeq++;
             std::string path = storePath();
@@ -460,11 +352,14 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
 }
 
 void onCampaignLeave() {
+    clearMissionSpending();
     ensureLock();
     EnterCriticalSection(&g_lock);
     g_havePendingLosses = false;
     g_pendingBlueLoss   = {};
     g_pendingRedLoss    = {};
+    g_pendingBlueRoster = g_pendingRedRoster = {};
+    g_pendingAirLosses = 0;
     g_committedMission  = {};
     g_lastReport        = {};
     g_reportUnshown     = false;
@@ -511,15 +406,16 @@ int restAndRefit(int hours) {
     int ticks = 0;
     if (s) {
         s->ensureWorld();
-        int32_t from = s->clock.lastTick;
+        int32_t from = tick.fromTick;
         ticks = s->clock.addRest(hours);
         s->economy.restCount = uint16_t(std::min(65535, int(s->economy.restCount) + 1));
+        int expired = 0;
         for (int32_t t = from + 1; t <= s->clock.lastTick; ++t) {
-            runOneTickLocked(*s, t);
+            expired += runOneTickLocked(*s, t);
         }
         s->repairMissionBoard();
         char msg[96];
-        std::snprintf(msg, sizeof msg, "Rested +%dh (%d tick(s)): repairs & supply progressed.", hours, ticks);
+        std::snprintf(msg, sizeof msg, "Rested %dh. Repairs and supply progressed. Operations expired: %d.", hours, expired);
         s->economy.setEvent(EventKind::RestRefit, msg);
         s->lastUsedSeq = g_store.nextSeq++;
         std::string path = storePath();
@@ -532,6 +428,45 @@ int restAndRefit(int hours) {
     std::snprintf(toast, sizeof toast, "Rested +%dh — repairs progressed, %d strategic tick(s) elapsed", hours, ticks);
     OverlayShowToast(toast, 4500);
     return ticks;
+}
+
+static spending::Pending pendingSpending;
+
+void clearMissionSpending() {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    pendingSpending = {};
+    LeaveCriticalSection(&g_lock);
+}
+
+bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush) {
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive() || !CampaignIsActive()) return false;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    pendingSpending = {};
+    auto* live = g_store.find(slot.campaignKey);
+    const auto& m = g_committedMission;
+    spending::Pending order{slot.campaignKey, slot.lastBattles, m.missionIdx, m.sectorIdx, extraPoints, rush};
+    const bool ok = live && m.valid && live->lastBattles == slot.lastBattles &&
+                    live->selectedMission == m.missionIdx && order.affordable(live->economy);
+    if (ok) pendingSpending = order;
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
+void applyMissionRepairs(damage::Repairs& repairs) {
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive()) return;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    if (g_committedMission.valid && g_committedMission.missionIdx == pendingSpending.mission &&
+        g_committedMission.sectorIdx == pendingSpending.sector)
+        pendingSpending.apply(repairs);
+    LeaveCriticalSection(&g_lock);
+}
+
+void settleMissionSpending(DynamicCampaignSlot& slot, const ActiveMission& committed) {
+    pendingSpending.settle(slot.economy, slot.campaignKey, slot.lastBattles,
+                           committed.valid ? committed.missionIdx : -1, committed.sectorIdx);
 }
 
 void selectMission(int idx) {
@@ -573,7 +508,7 @@ bool commitSelectedMission(ActiveMission* out) {
         }
         if (idx >= 0) {
             s->selectedMission = uint8_t(idx);
-            g_committedMission = buildActiveMissionLocked(*s, idx);
+            g_committedMission = missionAt(*s, idx);
             ok = g_committedMission.valid;
             if (ok && out) *out = g_committedMission;
             if (ok) {
@@ -612,7 +547,7 @@ bool activeMission(ActiveMission& out) {
                 for (int i = 0; i < kMaxMissions; ++i)
                     if (s->missions[i].valid) { idx = i; break; }
             }
-            if (idx >= 0) out = buildActiveMissionLocked(*s, idx);
+            if (idx >= 0) out = missionAt(*s, idx);
         }
     }
     LeaveCriticalSection(&g_lock);
@@ -745,7 +680,7 @@ void draw() {
         for (int i = 0; i < kMaxMissions; ++i) {
             const auto& m = s.missions[i];
             if (!m.valid) continue;
-            int hoursLeft = std::max(0, (int(m.expiresAtTick) - s.clock.lastTick) * StrategicClock::kTickHours);
+            int hoursLeft = std::max(0, int(m.expiresAtTick) * StrategicClock::kTickHours - s.clock.totalHours());
             char label[128];
             std::snprintf(label, sizeof label, "[%s] %s  (~%d veh, %d%% intel, %dh left)##dm%d",
                           m.priority == 2 ? "CRIT" : m.priority == 1 ? "OPS" : "LOW",

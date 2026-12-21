@@ -151,6 +151,8 @@ TheaterStateStore g_theaterStore{};
 ParsedBattle      g_parsed{};
 DirectorBoardState g_board{};
 DirectorOpOffer   g_activeOffer{};
+dynamic::BattleManifest g_groundManifest{};
+int               g_playerPlatoonSlot = -1;
 EnemyFlight       g_activeFlight{};
 AirLosses         g_airLosses{};
 int               g_seenAircraft = 0;
@@ -975,7 +977,7 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
 }
 
 static std::string ShiftLineCoords(const std::string& line, int dx, int dz, int overridePid = -1,
-                                   int overrideBfX = -1, int overrideBfZ = -1) {
+                                   int overrideBfX = -1, int overrideBfZ = -1, int overrideSlot = -1) {
     char buf[256];
 
     char wname[64]{};
@@ -1005,7 +1007,8 @@ static std::string ShiftLineCoords(const std::string& line, int dx, int dz, int 
                     kw, &pid, &x, &z, &hdg, &fm, &tx, &tz, &c7, &c8) == 10 &&
         (std::strcmp(kw, "PLATOON:") == 0 || std::strcmp(kw, "SUPPORT:") == 0)) {
         int outPid = (overridePid >= 0) ? overridePid : pid;
-        if (dx == 0 && dz == 0 && outPid == pid) return line;
+        if (dx == 0 && dz == 0 && outPid == pid && overrideSlot < 0) return line;
+        if (overrideSlot >= 0) c8 = overrideSlot;
         int nx  = (x  > 0) ? ClampGrid(x  + dx) : 0;
         int nz  = (z  > 0) ? ClampGrid(z  + dz) : 0;
         int ntx = (tx > 0) ? ClampGrid(tx + dx) : 0;
@@ -1751,10 +1754,14 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     }
     int mlrsPid = (lateCampaign || !IsDesertWorld(g_parsed.world)) ? 74 : 75;
 
-    // When Weighted Task Force Requisition is active, we strip stock's random extra Blue platoons
-    // (keeping only player slot 0) so slots 6/12/18 are cleanly available for the chosen attachments!
+    // Custom requisitions replace the stock random Blue attachments.
     const bool useCustomRequisition = g_board.ready && !g_board.useStockAllies;
-    uint32_t usedBlueSlots = useCustomRequisition ? 1u : g_parsed.usedBlueSlots;
+    // The first pid 0 is the player, but its callsign isn't necessarily 0.
+    // Avoid reusing it for an attached M1A2 platoon.
+    const bool dynamicBattle = g_cfg.campaignMode == CAMPAIGN_DYNAMIC;
+    uint32_t usedBlueSlots = useCustomRequisition && !dynamicBattle ? 1u : g_parsed.usedBlueSlots;
+    dynamic::BattleManifest manifest{};
+    int playerSlot = -1;
     uint32_t usedBlueSupSlots = g_parsed.usedBlueSupSlots;
     uint32_t usedRedSupSlots = g_parsed.usedRedSupSlots;
 
@@ -1781,6 +1788,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     std::vector<std::string> injectLines;
     auto addPlt = [&](int pid, int x, int z, int hdg, int form, int tx, int tz, int c7, int c8,
                       const char* order1 = nullptr, const char* order2 = nullptr, const char* order3 = nullptr) {
+        if (dynamicBattle && IsBluePlatoonId(pid))
+            manifest.add(dynamic::Side::Blue, c8, pid, false);
         char buf[160];
         std::snprintf(buf, sizeof buf, "PLATOON: %d %d %d %d %d %d %d %d %d",
                       pid, ClampGrid(x), ClampGrid(z), hdg, form, ClampGrid(tx), ClampGrid(tz), c7, c8);
@@ -2098,6 +2107,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
         // Filter/Scale PLATOON: lines (strip stock random extra Blue platoons when requisition is active)
         int overridePid = -1;
+        int overrideSlot = -1;
         if (origLine.rfind("PLATOON:", 0) == 0) {
             int pid = 0, px = 0, pz = 0, phdg = 0, pform = 0, ptx = 0, ptz = 0, pc7 = 0, pslot = 0;
             int nRead = std::sscanf(origLine.c_str(), "PLATOON: %d %d %d %d %d %d %d %d %d",
@@ -2107,6 +2117,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                 if (useCustomRequisition && pid != 0 && pslot != 0) {
                     skippingOrderLines = true;
                     continue;
+                }
+                if (dynamicBattle && nRead == 9) {
+                    if (pid == 0 && playerSlot < 0) playerSlot = pslot;
+                    else manifest.add(dynamic::Side::Blue, pslot, pid, false);
                 }
                 if (defending && nRead==9 && pid==0) {
                     char player[128];
@@ -2124,6 +2138,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                 }
                 if (dynRedCount > 0 && keptRedPlatoons < dynRedCount) {
                     overridePid = dynRedPids[keptRedPlatoons];
+                    // Stock RED repeats callsign 0. Give OOB platoons unique
+                    // callsigns 0..6, clear of independent garrisons/reserves (16..22).
+                    if (nRead == 9) overrideSlot = keptRedPlatoons;
                     keptRedPlatoons++;
                 } else if (sel.difficulty == OP_DIFF_EASY) {
                     overridePid = LightenRedForEasy(pid);
@@ -2159,14 +2176,21 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     bool delayed=placedAttackers++>=3;
                     const char* logic=role<=42 ? "LOGIC: LOGIC_TANK_ASSAULT" :
                                       role>=58 && role<=60 ? "LOGIC: LOGIC_RECON" : "LOGIC: LOGIC_MECH_ASSAULT";
-                    if (delayed) addReserve(role,ax,az,pc7,pslot,delaySec);
-                    else addPlt(role,ax,az,attackHeading,6,finalBlueX,finalBlueZ,pc7,pslot,logic);
+                    const int slot = overrideSlot >= 0 ? overrideSlot : pslot;
+                    if (delayed) addReserve(role,ax,az,pc7,slot,delaySec);
+                    else addPlt(role,ax,az,attackHeading,6,finalBlueX,finalBlueZ,pc7,slot,logic);
+                    // Only a placed, unchanged platoon came from the OOB.
+                    // A substitute BMP assault column is independent.
+                    if (overrideSlot >= 0)
+                        manifest.add(dynamic::Side::Red, slot, role, role == overridePid, dynRedCounts[index]);
                     continue;
                 }
+                if (overrideSlot >= 0)
+                    manifest.add(dynamic::Side::Red, overrideSlot, overridePid, true, dynRedCounts[overrideSlot]);
             }
         }
 
-        std::string line = ShiftLineCoords(origLine, shiftX, shiftZ, overridePid, finalBfX, finalBfZ);
+        std::string line = ShiftLineCoords(origLine, shiftX, shiftZ, overridePid, finalBfX, finalBfZ, overrideSlot);
 
         if ((g_board.isDefense || defending) && line.rfind("ENGAGEMENT: RED",0)==0) {
             if (defending) {
@@ -2215,6 +2239,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (defending && !placedAttackers) return false;
     if (!WriteTextFile(outPath, out)) return false;
     g_hasActiveOffer = true;
+    g_groundManifest = manifest;
+    g_playerPlatoonSlot = playerSlot;
     g_activeFlight = flight;
     g_airLosses = {};
     g_seenAircraft = 0;
@@ -2312,6 +2338,8 @@ void CampaignDirectorInstallHooks() {
 void CampaignDirectorOnBattleWrite() {
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
+    g_groundManifest = {};
+    g_playerPlatoonSlot = -1;
     g_battleDirty = true;
     g_cachedRedirect.clear();
     g_parsed = ParsedBattle{};
@@ -2517,6 +2545,20 @@ static int CaptureAirLossesLocked() {
         LogPrintf("[DIRECTOR] Enemy aircraft observed: pid=%d count=%d\n", g_activeFlight.pid, present);
     }
     return g_airLosses.confirmed(g_activeFlight);
+}
+
+dynamic::BattleManifest CampaignDirectorBattleManifest(int playerTanks) {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    dynamic::BattleManifest result{};
+    if (g_hasActiveOffer) {
+        result = g_groundManifest;
+        // Deployment can change after synthesis. Use the actual spawn mask.
+        if (playerTanks > 0)
+            result.add(dynamic::Side::Blue, g_playerPlatoonSlot, 0, true, playerTanks);
+    }
+    LeaveCriticalSection(&g_dirLock);
+    return result;
 }
 
 int CampaignDirectorCaptureAirLosses() {
@@ -2876,7 +2918,12 @@ void CampaignDirectorAdjustRequisitionUnit(int pid, int delta) {
         g_board.reqPresetIdx = -1; // Custom
         int cost = RequisitionUnitCost(pid);
         if (delta > 0) {
-            if (g_board.reqCount < 3 && g_board.reqSpent + cost <= g_board.reqBudget) {
+            // Presets only use the free allowance. Only explicit additions may cost CP.
+            int limit = g_board.reqBudget;
+            dynamic::DynamicCampaignSlot slot{};
+            if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.worldInitialized)
+                limit += dynamic::spending::extraBudget(slot.economy.commandPoints);
+            if (g_board.reqCount < 3 && g_board.reqSpent + cost <= limit) {
                 g_board.reqPids[g_board.reqCount++] = pid;
                 g_board.reqSpent += cost;
                 g_battleDirty = true;
