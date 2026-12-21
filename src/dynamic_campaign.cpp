@@ -146,7 +146,7 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
     };
 
     // Draw corridor links first.
-    static const char* const kLabels[4] = {"RED", "GRN", "YEL", "BLU"};
+    static const char* const kLabels[4] = {"N", "NC", "SC", "S"};
     for (int f = 0; f < 4; ++f) {
         int i0 = sectorIndex(f, 0);
         if (i0 >= 0 && s.sectors[i0].valid) {
@@ -201,7 +201,7 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
 
 void drawFormationTable(const char* id, const char* heading, const Formation oob[kMaxFormations],
                         Side side, uint8_t lastEngaged) {
-    static const char* const kFronts[5] = {"RED", "GRN", "YEL", "BLU", "RES"};
+    static const char* const kFronts[5] = {"North", "N-Ctr", "S-Ctr", "South", "Res"};
     ImGui::TextColored(side == Side::Blue ? ImVec4(0.55f, 0.80f, 1.0f, 1.0f) : ImVec4(1.0f, 0.55f, 0.50f, 1.0f),
                        "%s", heading);
     if (!ImGui::BeginTable(id, 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |

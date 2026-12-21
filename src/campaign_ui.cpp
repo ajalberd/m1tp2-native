@@ -680,7 +680,7 @@ void Screen::details(Box b) {
             const auto& m = s->missions[selected];
             const auto& sec = s->sectors[m.sectorIdx];
             const char* posture = missionPostureLabel(m.opKind);
-            static const char* const kCorridorNames[4] = {"RED", "GRN", "YEL", "BLU"};
+            static const char* const kCorridorNames[4] = {"North", "N-Central", "S-Central", "South"};
             const int natoPct = std::clamp(int(sec.control), 0, 100);
             const int opforPct = 100 - natoPct;
 
@@ -710,7 +710,7 @@ void Screen::details(Box b) {
             cy += 1.00f * em;
 
             if (reloc) {
-                std::string relTxt = fmt("Relocates platoon: %s -> %s (%s)",
+                std::string relTxt = fmt("Moves platoon: %s -> %s (%s)",
                                          kCorridorNames[std::clamp(s->playerFront, 0, 3)],
                                          kCorridorNames[std::clamp(int(m.front), 0, 3)], sec.name);
                 fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .76f * em, p.gold, relTxt.c_str());
@@ -1320,7 +1320,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
     auto tline = [&](Color c, const std::string& str) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(c), "%s", str.c_str());
     };
-    static const char* const kCorr[4] = {"RED", "GRN", "YEL", "BLU"};
+    static const char* const kCorr[4] = {"North", "N-Central", "S-Central", "South"};
 
     if (rep) {
         bool victory = rep->won && !rep->kia;
@@ -1376,7 +1376,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
         const char* bName = (bi >= 0) ? in.strategic.formations[bi].name : "Reserve";
         const char* rName = (ri >= 0) ? in.strategic.formations[ri].name : "Reserve";
         Color fCol = (sec.owner == 0) ? p.blue : (sec.owner == 1) ? p.red : p.gold;
-        tline(fCol, fmt("%s%s  %s  /  %s %d%%  (%04d %04d)", (f == in.strategic.playerFront) ? "> " : "  ", kCorr[f],
+        tline(fCol, fmt("%s%-9s  %s  /  %s %d%%  (%04d %04d)", (f == in.strategic.playerFront) ? "> " : "  ", kCorr[f],
                         sec.name, sectorOwnerName(sec.owner), sec.control, sec.gx, sec.gz));
         if (bi >= 0 && ri >= 0) {
             const auto& bf = in.strategic.formations[bi];
