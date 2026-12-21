@@ -1260,6 +1260,23 @@ void VideoSDLInstallHooks() {
     InstallJump(addr::ddReleaseAll,       reinterpret_cast<void*>(&Hook_ddReleaseAll));
 
     InstallJump(addr::SmackerGetPixelFmt, reinterpret_cast<void*>(&Hook_SmackerGetPixelFmt));
+    // All M1TP2 .smk videos are half-height (640x240 / 640x168), and campaign 8-bit videos set
+    // pal[0]=pal[255]=(255,0,255). Stock PlaySmacker opens with SMACKYINTERLACE (0x1FE000), which
+    // skips every odd scanline and exposes bright pink horizontal stripes. Switch both SmackOpen
+    // calls to SMACKYDOUBLE (0x2FE000) so every row is filled cleanly at the exact same height.
+    {
+        static const uint32_t kSmackOpenPushSites[] = { 0x41970Du, 0x41972Au };
+        static const uint8_t  kOldPush[5] = { 0x68, 0x00, 0xE0, 0x1F, 0x00 };
+        static const uint8_t  kNewPush[5] = { 0x68, 0x00, 0xE0, 0x2F, 0x00 };
+        int smkPatched = 0;
+        for (uint32_t site : kSmackOpenPushSites) {
+            if (std::memcmp(reinterpret_cast<const void*>(static_cast<uintptr_t>(site)), kOldPush, sizeof(kOldPush)) == 0) {
+                WriteBytes(site, kNewPush, sizeof(kNewPush));
+                ++smkPatched;
+            }
+        }
+        LogPrintf("[VIDEO] Smacker Y-double patch: %d/2 sites (0x1FE000 -> 0x2FE000)\n", smkPatched);
+    }
     InstallCall(addr::IntroCallMps,       reinterpret_cast<void*>(&Hook_IntroSmacker));
     InstallCall(addr::IntroCallMain,      reinterpret_cast<void*>(&Hook_IntroSmacker));
     InstallCall(addr::IntroCallCredits,   reinterpret_cast<void*>(&Hook_IntroSmacker));
