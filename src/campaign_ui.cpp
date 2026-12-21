@@ -43,6 +43,41 @@ map::View mapView;
 enum Page { Operations, Briefing, TaskForce };
 Page page = Operations;
 bool scrollToMap = false;
+bool showTacticalRef = false;
+
+struct VehRefInfo {
+    const char* role;
+    const char* armor;
+    const char* counter;
+    const char* notes;
+};
+VehRefInfo lookupVehRef(uint8_t unitType) {
+    switch (unitType) {
+        case 0:  return {"MBT",   "Heavy Composite",   "120mm APFSDS", "Blowout ammo panels; strong frontal turret"};
+        case 1:  return {"IFV",   "Light",             "25mm / TOW-2", "Carries scouts; TOW-2 defeats heavy tanks"};
+        case 2:  return {"CFV",   "Light",             "25mm / TOW-2", "Cavalry recon; stay hull-down and spot"};
+        case 3:  return {"AD",    "Thin",              "Stinger / 25mm", "Linebacker AD; screens helos & Su-25s"};
+        case 8:  return {"AD",    "Soft (HMMWV)",      "Stinger",      "Mobile SAM; keep behind tank crest lines"};
+        case 15: return {"APC",   "Thin",              "MG / Dismount", "Soft carrier; avoid tank main-gun lines"};
+        case 16: return {"ATGM",  "Thin",              "TOW-2",        "High-value tank hunter; fragile if spotted"};
+        case 27: return {"MBT",   "Heavy + ERA",       "APFSDS (KE)",  "Top OPFOR MBT; Kontakt-5 defeats HEAT"};
+        case 28: return {"MBT",   "Heavy + ERA",       "APFSDS (KE)",  "Autoloader brew-up risk; fast flanker"};
+        case 29: return {"MBT",   "Medium-Heavy",      "APFSDS / TOW", "Improved turret; hull ammo vulnerable"};
+        case 30: return {"MBT",   "Medium Steel",      "APFSDS / HEAT","Export hull; weak vs 120mm at all ranges"};
+        case 31: return {"IFV",   "Light",             "25mm / HEAT",  "100mm ATGM + 30mm autocannon threat"};
+        case 32: return {"IFV",   "Thin",              "25mm / HEAT",  "AT-5 Spandrel ATGM + rapid 30mm gun"};
+        case 33: return {"IFV",   "Thin",              "Autocannon",   "Older carrier; dangerous in ambush close-in"};
+        case 39: return {"Recon", "Very Thin",         "COAX / 25mm",  "Spotter; kill fast before arty calls"};
+        case 40: return {"SPAAG", "Thin",              "HEAT / AP",    "2S6 Tunguska: lethal radar SAM + twin 30mm"};
+        case 41: return {"SPAAG", "Thin",              "HEAT / 25mm",  "Shilka: strips optics/tracks; high priority"};
+        case 50: return {"SAM",   "Thin",              "HEAT / HE",    "SA-15 Gauntlet; blocks friendly air cover"};
+        case 51: return {"MBT",   "Heavy Composite",   "120mm Rifled", "UK Challenger II; elite hull-down anchor"};
+        case 52: return {"IFV",   "Light",             "30mm Rarden",  "UK Warrior; reliable flank security"};
+        case 53: return {"MBT",   "Heavy Composite",   "120mm L/44",   "German Leopard 2A5; top optics & armor"};
+        case 54: return {"IFV",   "Light",             "20mm / MILAN", "German Marder; agile ATGM support"};
+        default: return {"Veh",   "Light",             "HEAT / AP",    "Standard battlefield element"};
+    }
+}
 
 std::string fmt(const char* pattern, ...) {
     char buf[512];
@@ -279,12 +314,34 @@ void Screen::header(Box b, int& style, int& zoom) {
         label({dx, b.y + 2.04f * e, sx - dx - .6f * e, 1.4f * e}, fmt("Next update in %dh", s->clock.hoursToNextTick()),
               p.muted);
     }
-    if (theme >= FieldMap && s && sx - x > 32 * e && page == Operations) {
-        label({sx - 9.7f * e, b.y + .44f * e, 9.2f * e, 1.6f * e},
-              ImGui::GetIO().DisplaySize.y < 39.75f * e ? "Ctrl + scroll to zoom" : "Scroll to zoom", p.muted, .94f,
-              false, 1);
-        label({sx - 10.2f * e, b.y + 2.04f * e, 9.7f * e, 1.4f * e}, "Right-click to measure", p.muted, .94f, false,
-              1);
+    if (s && sx - x > 22 * e) {
+        const float dx =
+            x + std::max(10.2f * e, face.title->CalcTextSizeA(1.9f * e, FLT_MAX, 0, world.c_str()).x + 1.4f * e);
+        const float midStart = dx + 8.6f * e;
+        const float midEnd = sx - .55f * e;
+        const float refW = 5.4f * e;
+        if (midEnd - midStart >= refW) {
+            const auto& th = board.theater;
+            const Color iadsCol = (th.iadsStatus == 2 && th.iadsTurns > 0) ? p.blue
+                                : (th.iadsStatus == 1 && th.iadsTurns > 0) ? p.gold : p.red;
+            std::string iadsCopy;
+            if (th.iadsStatus == 2 && th.iadsTurns > 0) iadsCopy = fmt("IADS Down (%db)", th.iadsTurns);
+            else if (th.iadsStatus == 1 && th.iadsTurns > 0) iadsCopy = fmt("IADS Degr. (%db)", th.iadsTurns);
+            else iadsCopy = "IADS Active";
+            // Always show compact "Tac Ref" + live IADS pill even at 1280x720 (mono & sans fonts).
+            if (button({midEnd - refW, b.y + .18f * e, refW, 1.78f * e}, "tacref", "Tac Ref", showTacticalRef))
+                showTacticalRef = !showTacticalRef;
+            tooltip("Open quick armor, threat & ammo guide for vehicles in this operation");
+            label({midEnd - refW, b.y + 2.12f * e, refW, 1.48f * e}, iadsCopy, iadsCol, .78f, true, .5f);
+            const float stW = midEnd - refW - midStart - .55f * e;
+            if (stW >= 8.2f * e) {
+                std::string airWing = fmt("OPFOR %dH/%dJ", board.air.wing.helicopters, board.air.wing.jets);
+                if (board.air.natoPatrols && stW >= 11.f * e) airWing += " · CAP";
+                label({midStart, b.y + .44f * e, stW, 1.55f * e}, airWing, p.muted, .84f, false, 1);
+                if (board.air.runwayShort)
+                    label({midStart, b.y + 2.02f * e, stW, 1.45f * e}, "Jets delayed", p.blue, .80f, false, 1);
+            }
+        }
     }
     for (int i = 0; i < (s ? StyleCount : FieldMap); ++i) {
         if (button({sx + (i % styleCols) * step, s ? b.y + (.15f + 1.99f * (i / styleCols)) * e : b.mid().y - .9f * e,
@@ -849,10 +906,10 @@ void Screen::details(Box b) {
             cdl->AddRectFilled({bx0, by0}, {bx1, by1}, fade(p.red, 215));
             if (natoPct > 0) cdl->AddRectFilled({bx0, by0}, {bx0 + (bx1 - bx0) * (natoPct / 100.f), by1}, fade(p.blue, 240));
             cdl->AddRect({bx0, by0}, {bx1, by1}, softLine, 0.f, 0, 1.f);
-            addGap(.28f * em);
+            addGap(.18f * em);
 
             // --- Card 2: Forces VS Grid ---
-            const float c2H = 3.65f * em;
+            const float c2H = 3.40f * em;
             ImVec2 c2 = drawCard(c2H);
             const float vsGap = 1.65f * em;
             const float boxW = (cw - sp * 2.f - vsGap) * .5f;
@@ -893,15 +950,15 @@ void Screen::details(Box b) {
                 drawTxt({r0.x + .45f * em, r0.y + .98f * em}, .86f * em, p.red, "OPFOR", face.title);
                 drawTxt({r0.x + .45f * em, r0.y + 2.02f * em}, .74f * em, p.muted, "Unknown");
             }
-            addGap(.28f * em);
+            addGap(.18f * em);
 
             // --- Card 3: Stakes (Win / Ignore) & Held Asset Tiles ---
             auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
-            const float c3H = 5.88f * em;
+            const float c3H = 5.38f * em;
             ImVec2 c3 = drawCard(c3H);
             const float stGap = .42f * em;
             const float stW = (cw - sp * 2.f - stGap) * .5f;
-            const float stH = 2.38f * em;
+            const float stH = 2.18f * em;
             ImVec2 w0{c3.x + sp, c3.y + .32f * em}, w1{w0.x + stW, w0.y + stH};
             ImVec2 m0{w1.x + stGap, w0.y}, m1{m0.x + stW, w1.y};
             cdl->AddRectFilled(w0, w1, fade(greenCol, theme == Atlas ? 22 : 24), rad);
@@ -924,8 +981,8 @@ void Screen::details(Box b) {
             // 3 Held-Asset stat tiles
             const float tileGap = .36f * em;
             const float tileW = (cw - sp * 2.f - tileGap * 2.f) / 3.f;
-            const float tileY = w1.y + .36f * em;
-            const float tileH = 2.48f * em;
+            const float tileY = w1.y + .28f * em;
+            const float tileH = 2.28f * em;
             struct Tile { std::string v, k; };
             Tile tiles[3] = {
                 {fmt("%d %s", tb.cities, plural(tb.cities, "City", "Cities")),
@@ -943,10 +1000,10 @@ void Screen::details(Box b) {
                 drawTxt({t0.x + std::max(.2f * em, (tileW - vw) * .5f), t0.y + .32f * em}, .86f * em, p.ink,
                         tiles[ti].v.c_str(), face.title);
                 float kw = txtW(.68f * em, tiles[ti].k.c_str());
-                fitTxt({t0.x + std::max(.2f * em, (tileW - kw) * .5f), t0.y + 1.42f * em}, tileW - .4f * em, .68f * em,
+                fitTxt({t0.x + std::max(.2f * em, (tileW - kw) * .5f), t0.y + 1.32f * em}, tileW - .4f * em, .68f * em,
                        p.muted, tiles[ti].k.c_str());
             }
-            addGap(.28f * em);
+            addGap(.18f * em);
         } else {
             // Non-dynamic stock director offer card
             float c1H = 6.2f * em;
@@ -971,7 +1028,7 @@ void Screen::details(Box b) {
             addGap(.38f * em);
         }
 
-        // --- Card 4: Air Support & Theater Status Events ---
+        // --- Card 4: Mission-Specific Support & Threat Factors (no global IADS / Last op dupes) ---
         struct Ev { Color col; std::string msg; };
         std::vector<Ev> events;
         const auto& air = board.air;
@@ -979,39 +1036,49 @@ void Screen::details(Box b) {
         const char* fName = flight.name();
         const bool intercepted = (std::strcmp(fName, "Intercepted") == 0);
         Color airRowCol = flight.pid ? p.red : intercepted ? greenCol : p.muted;
-        events.push_back({airRowCol, fmt("Enemy air: %s", fName)});
+        events.push_back({airRowCol, fmt("Enemy air assigned: %s", fName)});
         if (air.weather == FlightWeather::Storm)
             events.push_back({p.gold, "Storm grounds combat flights on both sides"});
         else if (air.weather == FlightWeather::Overcast)
             events.push_back({p.gold, "Low cloud grounds jets and limits enemy helicopters"});
-        if (air.runwayShort) events.push_back({p.blue, "OPFOR must fly jets from distant bases"});
-        if (air.natoPatrols) events.push_back({p.blue, "NATO patrols may intercept incoming jets"});
-        if (air.wing.helicopters < AirWing::maxHelos || air.wing.jets < AirWing::maxJets)
-            events.push_back({p.muted, fmt("OPFOR available   %d helicopters   /   %d jets", air.wing.helicopters, air.wing.jets)});
-        if (t.iadsStatus == 2 && t.iadsTurns > 0)
-            events.push_back({p.blue, fmt("Air defenses suppressed (%d %s left)", t.iadsTurns, plural(t.iadsTurns, "battle", "battles"))});
-        else if (t.iadsStatus == 1 && t.iadsTurns > 0)
-            events.push_back({p.gold, fmt("Air defenses degraded (%d %s left)", t.iadsTurns, plural(t.iadsTurns, "battle", "battles"))});
-        else
-            events.push_back({p.red, "Air defenses active - run SEAD to unlock air support on hard missions"});
+        if (s && selected >= 0 && s->missions[selected].sectorIdx < kMaxSectors) {
+            const auto& sec = s->sectors[s->missions[selected].sectorIdx];
+            if (sec.fortified > 0 || sec.damage > 0)
+                events.push_back({p.muted, fmt("Terrain: Fortified lvl %d  ·  Damage %d%%", sec.fortified, sec.damage)});
+            // Surface active OPFOR reserves poised behind the line.
+            std::string redRes;
+            int readyCnt = 0;
+            for (int r = 0; r < kMaxFormations; ++r) {
+                const auto& rf = s->formations[r];
+                if (!rf.valid || rf.side != uint8_t(Side::Red) || rf.front != kFrontReserve || rf.totalAlive() <= 0)
+                    continue;
+                if (!redRes.empty()) redRes += ", ";
+                redRes += rf.name;
+                if (rf.canAttack()) ++readyCnt;
+            }
+            if (!redRes.empty())
+                events.push_back({readyCnt ? p.gold : p.muted, fmt("OPFOR reserves behind line: %s", redRes.c_str())});
+        }
         if (t.artyDisruptedTurns)
             events.push_back({p.blue, fmt("Enemy artillery disrupted (%d %s left)", t.artyDisruptedTurns, plural(t.artyDisruptedTurns, "turn", "turns"))});
         if (t.fuelDegradedTurns)
-            events.push_back({p.blue, fmt("Enemy fuel shortage limits armor and flights (%d %s left)", t.fuelDegradedTurns, plural(t.fuelDegradedTurns, "turn", "turns"))});
+            events.push_back({p.blue, fmt("Enemy fuel shortage (%d %s left)", t.fuelDegradedTurns, plural(t.fuelDegradedTurns, "turn", "turns"))});
         if (t.airbaseControlTurns)
             events.push_back({p.blue, fmt("Airbase support bonus (%d %s left)", t.airbaseControlTurns, plural(t.airbaseControlTurns, "turn", "turns"))});
         if (t.reconIntelTurns)
             events.push_back({p.blue, fmt("Recon UAV ready (%d %s left)", t.reconIntelTurns, plural(t.reconIntelTurns, "turn", "turns"))});
-        if (t.lastAfterAction[0])
-            events.push_back({greenCol, fmt("Last op: %s", t.lastAfterAction)});
         if (s && s->economy.lastEventText[0])
-            events.push_back({p.gold, fmt("Latest intel: %s", s->economy.lastEventText)});
+            events.push_back({p.gold, fmt("Intel: %s", s->economy.lastEventText)});
 
         const bool holdFallback = (s && selected >= 0 && s->missions[selected].opKind == 2 && o.opKind != 6 && o.opKind != 9);
-        const char* supTxt = holdFallback ? "M109A6 HE" : (o.supportNote[0] ? o.supportNote : "Standard Support");
+        const char* supTxt = holdFallback ? "M109A6 HE"
+                           : (t.iadsStatus == 2 && t.iadsTurns > 0) ? "CAS / Arty Ready"
+                           : (o.difficulty == OP_DIFF_HARD) ? "Air Support Locked"
+                           : (o.supportNote[0] ? o.supportNote : "Standard Support");
         Color supCol = (t.iadsStatus == 2 && t.iadsTurns > 0) ? greenCol
                      : (t.iadsStatus == 1 && t.iadsTurns > 0) ? p.gold
-                                                              : p.ink;
+                     : (o.difficulty == OP_DIFF_HARD && !(t.iadsStatus == 2 && t.iadsTurns > 0)) ? p.red
+                                                                                                : p.ink;
         const float evRowH = 1.22f * em;
         const float evGap = .20f * em;
         const float c4H = 1.98f * em + events.size() * (evRowH + evGap);
@@ -1254,29 +1321,16 @@ void Screen::footer(Box b) {
     }
     if (room > 12 * e) {
         if (s && room >= 22 * e) {
-            const float rightW = std::min(room * .46f, 20.5f * e);
-            const char* diffLbl = (o.difficulty == 2) ? "HARD" : (o.difficulty == 1) ? "MEDIUM" : "EASY";
-            const Color diffCol = (o.difficulty == 2) ? p.red : (o.difficulty == 1) ? p.gold : p.blue;
-            auto flight = board.air.plan(o.difficulty, s->missions[selected].sectorIdx);
-            const char* iadsTxt = (board.theater.iadsStatus == 2 && board.theater.iadsTurns > 0) ? "IADS Down"
-                                : (board.theater.iadsStatus == 1 && board.theater.iadsTurns > 0) ? "IADS Degraded"
-                                                                                                  : "IADS Active";
-            const Color iadsCol = (board.theater.iadsStatus == 2 && board.theater.iadsTurns > 0) ? p.blue
-                                : (board.theater.iadsStatus == 1 && board.theater.iadsTurns > 0) ? p.gold
-                                                                                                  : p.red;
-            const float leftW = room - rightW - .8f * e;
-            // Line 1: Title (left) | Difficulty | Enemy Air (right)
+            // Clean non-duplicate footer: selected mission on left, single "Last op" readout on right.
+            const float rightW = board.theater.lastAfterAction[0] ? std::min(room * .48f, 22.f * e) : 0.f;
+            const float leftW = room - rightW - (rightW > 0.f ? .8f * e : 0.f);
             label({x, y - .12f * e, leftW, 1.38f * e}, footTitle, p.ink, 1.08f, true);
-            const float airColW = rightW * .68f;
-            label({x + room - rightW, y - .12f * e, rightW - airColW - .45f * e, 1.38f * e}, diffLbl, diffCol, .88f, true, 1);
-            label({x + room - airColW, y - .12f * e, airColW, 1.38f * e},
-                  fmt("Enemy air: %s", flight.name()), flight.pid ? p.red : p.muted, .88f, true, 1);
-            // Line 2: Posture / Support (left) | IADS + Last op (right)
-            label({x, y + 1.25f * e, leftW, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .88f);
-            std::string rightSub = board.theater.lastAfterAction[0]
-                ? fmt("%s   /   %s", iadsTxt, board.theater.lastAfterAction)
-                : std::string(iadsTxt);
-            label({x + room - rightW, y + 1.25f * e, rightW, 1.21f * e}, rightSub, iadsCol, .84f, false, 1);
+            label({x, y + 1.25f * e, leftW, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .90f);
+            if (rightW > 0.f) {
+                label({x + room - rightW, y - .12f * e, rightW, 1.28f * e}, "LAST OP", p.muted, .76f, true, 1);
+                label({x + room - rightW, y + 1.20f * e, rightW, 1.26f * e}, board.theater.lastAfterAction,
+                      (theme == Atlas) ? rgb(0x2d7a42) : rgb(0x78d980), .84f, false, 1);
+            }
         } else {
             label({x, y - .12f * e, room, 1.38f * e}, footTitle, p.ink, 1.08f, true);
             label({x, y + 1.25f * e, room, 1.21f * e}, fmt("%s   /   %s", footPosture, footSupport), p.muted, .94f);
@@ -1303,6 +1357,7 @@ void shutdown() {
 }
 void reset() {
     page = Operations;
+    showTacticalRef = false;
     mapView.fit();
 }
 
@@ -1370,6 +1425,73 @@ Action draw(const Input& in, int& style, int& zoom) {
     auto start = ImGui::GetCursorScreenPos();
     ui.body({start.x + pad, start.y + .25f * e, ImGui::GetContentRegionAvail().x - 2 * pad, h - .5f * e});
     ImGui::EndChild();
+    if (showTacticalRef) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) showTacticalRef = false;
+        const float mw = std::min(size.x - 4 * e, 48.f * e);
+        const float mh = std::min(size.y - 5 * e, 28.f * e);
+        const ImVec2 m0{(size.x - mw) * .5f, (size.y - mh) * .5f};
+        const ImVec2 m1{m0.x + mw, m0.y + mh};
+        auto* odl = ImGui::GetForegroundDrawList();
+        odl->AddRectFilled({0, 0}, size, IM_COL32(0, 0, 0, 155));
+        ImGui::SetNextWindowPos(m0);
+        ImGui::SetNextWindowSize({mw, mh});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, p.panel);
+        ImGui::PushStyleColor(ImGuiCol_Border, p.accent);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {1.f * e, .8f * e});
+        if (ImGui::Begin("##TacticalRefModal", &showTacticalRef,
+                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoTitleBar)) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.accent), "TACTICAL REFERENCE  -  ACTIVE OPERATION FORCES");
+            ImGui::SameLine(mw - 5.8f * e);
+            if (ImGui::Button("Close  Esc", {4.8f * e, 1.6f * e})) showTacticalRef = false;
+            ImGui::Separator();
+            if (ImGui::BeginChild("##TacRefScroll", {0, mh - 7.8f * e}, false)) {
+                auto showSide = [&](const char* hdr, Color col, int fIdx) {
+                    if (!in.strategic || fIdx < 0 || fIdx >= kMaxFormations || !in.strategic->formations[fIdx].valid) return;
+                    const auto& f = in.strategic->formations[fIdx];
+                    ImGui::Spacing();
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s  -  %s (%s)", hdr, f.name, qualityName(f.quality));
+                    if (ImGui::BeginTable(hdr, 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+                        ImGui::TableSetupColumn("Unit", ImGuiTableColumnFlags_WidthFixed, 7.f * e);
+                        ImGui::TableSetupColumn("Role / Armor", ImGuiTableColumnFlags_WidthFixed, 10.5f * e);
+                        ImGui::TableSetupColumn("Best Counter", ImGuiTableColumnFlags_WidthFixed, 8.5f * e);
+                        ImGui::TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableHeadersRow();
+                        for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
+                            const auto& pl = f.pools[i];
+                            if (pl.unitType == kUnitUnused || pl.count == 0) continue;
+                            auto ref = lookupVehRef(pl.unitType);
+                            ImGui::TableNextRow();
+                            ImGui::TableNextColumn();
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s", unitShortName(pl.unitType));
+                            ImGui::TableNextColumn();
+                            ImGui::Text("%s / %s", ref.role, ref.armor);
+                            ImGui::TableNextColumn();
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.gold), "%s", ref.counter);
+                            ImGui::TableNextColumn();
+                            ImGui::TextWrapped("%s", ref.notes);
+                        }
+                        ImGui::EndTable();
+                    }
+                };
+                if (in.strategic && ui.selected >= 0) {
+                    const auto& m = in.strategic->missions[ui.selected];
+                    showSide("OPFOR", p.red, m.redFormation);
+                    showSide("NATO", p.blue, m.blueFormation);
+                } else {
+                    ImGui::TextWrapped("Select an operation to inspect active vehicle armor, threats and counters.");
+                }
+            }
+            ImGui::EndChild();
+            ImGui::Separator();
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.muted),
+                               "Ammo guide:  APFSDS (KE) beats ERA & heavy composite  |  HEAT / TOW-2 defeats steel tanks & bunkers  |  MPAT (Air mode) hits helos");
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+    }
     ImGui::End();
     ImGui::PopStyleVar(5);
     ImGui::PopStyleColor(8);

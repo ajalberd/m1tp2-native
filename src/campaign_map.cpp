@@ -48,6 +48,18 @@ std::string shortUnitTag(const char* name) {
     if (std::strstr(name, "7th Recon")) return "7REC";
     if (std::strstr(name, "19th Shock")) return "19ST";
     if (std::strstr(name, "33rd Res")) return "33MR";
+    if (std::strstr(name, "1st Armd Div US")) return "1ADUS";
+    if (std::strstr(name, "2nd ACR")) return "2ACR";
+    if (std::strstr(name, "3rd Armd Div US")) return "3ADUS";
+    if (std::strstr(name, "1st Armd Div UK")) return "1ADUK";
+    if (std::strstr(name, "24th Mech")) return "24ID";
+    if (std::strstr(name, "1st Cav Div")) return "1CD";
+    if (std::strstr(name, "Hammurabi")) return "HRG";
+    if (std::strstr(name, "Tawakalna")) return "TRG";
+    if (std::strstr(name, "Medina")) return "MRG";
+    if (std::strstr(name, "3rd Armd Iraq")) return "3AI";
+    if (std::strstr(name, "Nebuchadnezzar")) return "NEB";
+    if (std::strstr(name, "12th Armd")) return "12AI";
     std::string out;
     for (const char* p = name; *p && out.size() < 5; ++p)
         if ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z')) out += *p;
