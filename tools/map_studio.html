@@ -872,26 +872,29 @@
     // Stylized theater country borders & region labels
     if (state.filters.sectors && state.data.borders && state.data.borders.lines && state.data.borders.lines.length) {
       ctx.save();
-      ctx.setLineDash([8, 5]);
-      ctx.lineWidth = 2.0;
-      ctx.strokeStyle = 'rgba(232, 210, 130, 0.72)';
-      for (const poly of state.data.borders.lines) {
-        ctx.beginPath();
-        poly.forEach(([kx, kz], i) => {
-          const [px, py] = w2s(kx * 1000, kz * 1000);
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        });
-        ctx.stroke();
+      ctx.setLineDash([10, 6]);
+      for (const pass of [0, 1]) {
+        ctx.lineWidth = pass === 0 ? 3.8 : 2.0;
+        ctx.strokeStyle = pass === 0 ? 'rgba(20, 18, 12, 0.55)' : 'rgba(255, 224, 122, 0.90)';
+        for (const poly of state.data.borders.lines) {
+          ctx.beginPath();
+          poly.forEach(([kx, kz], i) => {
+            const [px, py] = w2s(kx * 1000, kz * 1000);
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        }
       }
       ctx.setLineDash([]);
-      ctx.font = 'bold 12px monospace';
+      ctx.font = 'bold 15px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const lbl of (state.data.borders.labels || [])) {
         const [px, py] = w2s(lbl.kmX * 1000, lbl.kmZ * 1000);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-        ctx.fillText(lbl.name, px + 1, py + 1);
-        ctx.fillStyle = 'rgba(240, 226, 168, 0.78)';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+        ctx.strokeText(lbl.name, px, py);
+        ctx.fillStyle = 'rgba(255, 236, 168, 0.92)';
         ctx.fillText(lbl.name, px, py);
       }
       ctx.restore();
@@ -916,7 +919,20 @@
         const [px, py] = w2s(s.gx * 100, s.gz * 100);
         const col = s.owner === 'blue' ? '#46a0ff' : s.owner === 'red' ? '#e8544c' : '#ffd24c';
         ctx.fillStyle = col; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Crisp sector label pill
+        ctx.font = 'bold 10px sans-serif';
+        const tw = ctx.measureText(s.name).width;
+        const lx = px - tw / 2 - 4, ly = py + 8;
+        ctx.fillStyle = 'rgba(15, 17, 20, 0.78)';
+        ctx.fillRect(lx, ly, tw + 8, 14);
+        ctx.strokeStyle = col + 'aa';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(lx, ly, tw + 8, 14);
+        ctx.fillStyle = '#f2f4f8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(s.name, px, ly + 7);
       }
     }
 
