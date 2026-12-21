@@ -111,11 +111,12 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
     if (sideControlsAirfield(sectors, Side::Blue)) baseIntel += 10;
     eco.intelAccuracy = uint8_t(std::clamp(baseIntel, 30, 98));
 
-    // Order fronts: player's front first, then contested/threatened fronts.
+    // Order fronts: player's front first for UI continuity, never to bias stakes.
     int frontOrder[4] = {0, 1, 2, 3};
     int pf = std::clamp(playerFront, 0, 3);
     std::swap(frontOrder[0], frontOrder[pf]);
 
+    int raidsOnBoard = 0;
     int count = 0;
     for (int oi = 0; oi < 4 && count < kMaxMissions; ++oi) {
         int f = frontOrder[oi];
@@ -127,6 +128,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
 
         const Sector& sec = sectors[sIdx];
         const Formation& redF = oob[ri];
+        const Formation& blueF = oob[bi];
 
         DynamicMission& m = out[count++];
         m.valid           = 1;
@@ -134,37 +136,64 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         m.front           = uint8_t(f);
         m.redFormation    = uint8_t(ri);
         m.blueFormation   = uint8_t(bi);
-        m.intelConfidence = uint8_t(std::clamp(int(eco.intelAccuracy) + (oi == 0 ? 8 : -5), 25, 98));
+        m.intelConfidence = uint8_t(std::clamp(int(eco.intelAccuracy) + (f == pf ? 8 : -4), 25, 98));
         m.estimatedEnemy  = int16_t(estimateForce(redF.totalAlive(), m.intelConfidence, eco.rngSeed));
 
-        // A fully captured corridor can be defended, never seized again.
+        // Score true sector crisis independently of which front the player just left.
         bool redAttacking = sec.owner == uint8_t(SectorOwner::Blue) ||
                             (sec.owner != uint8_t(SectorOwner::Red) &&
                              static_cast<Posture>(redF.posture) == Posture::Attack && redF.canAttack());
         bool isMajorCity = (sec.kind == uint8_t(SectorKind::City) && sec.value >= 2);
+        bool isHub = (sec.kind == uint8_t(SectorKind::Depot) || sec.kind == uint8_t(SectorKind::Airfield));
+        int redPower = redF.totalAlive();
+        int bluePower = blueF.totalAlive();
+        bool outnumbered = redPower >= bluePower + 3;
+        bool bleeding = (sec.owner == uint8_t(SectorOwner::Contested) && sec.control <= 52) ||
+                        (sec.owner == uint8_t(SectorOwner::Blue) && sec.control <= 85);
+
+        // Distinct mission archetypes create real tradeoffs between urgency, ignore risk,
+        // CP payoff, and theater-wide strategic effects (no single dominant option).
+        //  - Defense:  urgent + steep control loss if ignored, modest CP (firefighting).
+        //  - Raid:     long window + low ignore risk, high CP + theater debuff (opportunity).
+        //  - Hub:      medium window + moderate risk, high CP + permanent bonus (objective).
+        //  - Maneuver: medium window + balanced stakes (steady momentum).
+        bool allowRaid = !redAttacking && !isHub && raidsOnBoard == 0 &&
+                         (redPower >= 10 || (stratRand(eco.rngSeed) % 100u) < 40u);
         if (redAttacking) {
-            m.opKind        = 2; // Defense
-            m.priority      = (sec.value >= 2 || oi == 0) ? 2 : 1;
-            m.expiresAtTick = uint16_t(currentTick + (oi == 0 ? 4 : 3));
-            m.rewardCp      = int16_t(2 + sec.value + (isMajorCity ? 1 : 0));
-            m.expiryPenalty = int16_t(oi == 0 ? (10 + 2 * sec.value) : 6);
+            m.opKind        = 2; // Defense (crisis prevention)
+            bool critical   = isMajorCity || bleeding || outnumbered;
+            m.priority      = critical ? 2 : 1;
+            m.expiresAtTick = uint16_t(currentTick + (bleeding || outnumbered ? 3 : 4));
+            m.rewardCp      = int16_t(sec.value >= 2 ? 3 : 2);
+            m.expiryPenalty = int16_t(std::clamp(8 + 2 * sec.value + (outnumbered ? 2 : 0) + (bleeding ? 2 : 0), 8, 16));
             std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl (%s probes)", m.expiryPenalty, redF.name);
-        } else if (sec.kind == uint8_t(SectorKind::Depot) || sec.kind == uint8_t(SectorKind::Airfield)) {
-            m.opKind        = 3; // High-value objective
+        } else if (isHub) {
+            m.opKind        = 3; // High-value supply hub / airfield
             m.priority      = 2;
-            m.expiresAtTick = uint16_t(currentTick + 5);
-            m.rewardCp      = 4;
-            m.expiryPenalty = int16_t(oi == 0 ? 8 : 4);
+            m.expiresAtTick = uint16_t(currentTick + (sec.control <= 40 ? 5 : 4));
+            m.rewardCp      = int16_t(sec.kind == uint8_t(SectorKind::Airfield) ? 5 : 4);
+            m.expiryPenalty = int16_t(sec.control >= 40 ? 6 : 4);
             std::snprintf(m.title, sizeof m.title, "Seize %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl at supply hub", m.expiryPenalty);
+        } else if (allowRaid) {
+            m.opKind        = 1; // Spoiling Raid (high payoff, low urgency, optional)
+            ++raidsOnBoard;
+            m.priority      = 1;
+            m.expiresAtTick = uint16_t(currentTick + 5 + int(stratRand(eco.rngSeed) % 2u));
+            m.rewardCp      = int16_t(isMajorCity ? 5 : 4);
+            m.expiryPenalty = int16_t(bleeding ? 3 : 0);
+            std::snprintf(m.title, sizeof m.title, "Raid %s", sec.name);
+            std::snprintf(m.consequence, sizeof m.consequence,
+                          m.expiryPenalty > 0 ? "Optional strike (-%d%% ctrl if skipped)" : "Opportunity raid: safe to defer",
+                          m.expiryPenalty);
         } else {
-            m.opKind        = (oi == 2) ? 1 : 0; // Raid/SEAD or Maneuver
-            m.priority      = isMajorCity ? 2 : (oi == 0 ? 1 : 0);
-            m.expiresAtTick = uint16_t(currentTick + 4 + (oi % 2));
-            m.rewardCp      = int16_t(1 + sec.value + (isMajorCity ? 1 : 0));
-            m.expiryPenalty = int16_t(oi == 0 ? 6 : 0);
-            std::snprintf(m.title, sizeof m.title, "%s %s", m.opKind == 1 ? "Raid" : "Push", sec.name);
+            m.opKind        = 0; // Maneuver / Push
+            m.priority      = (isMajorCity && bleeding) ? 2 : 1;
+            m.expiresAtTick = uint16_t(currentTick + (bleeding ? 4 : 5));
+            m.rewardCp      = int16_t(2 + sec.value + (isMajorCity ? 1 : 0));
+            m.expiryPenalty = int16_t(bleeding ? 7 : (sec.owner == uint8_t(SectorOwner::Contested) ? 4 : 0));
+            std::snprintf(m.title, sizeof m.title, "Push %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
                           m.expiryPenalty > 0 ? "Ignore: -%d%% ctrl" : "Quiet sector: allied units hold",
                           m.expiryPenalty);

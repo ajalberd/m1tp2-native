@@ -517,7 +517,7 @@ static void checkStrategicResolution() {
     // Orders issued after a long operation receive a full clock.
     sim.fresh(1, 1, 11);
     assert(sim.advance({0, 24, false, 1, 1, 0, 0}, Strategy::Urgent, step));
-    assert(s.missions[0].front == 0 && s.missions[0].expiresAtTick >= s.clock.lastTick + 4);
+    assert(s.missions[0].front == 0 && s.missions[0].expiresAtTick >= s.clock.lastTick + 3);
     std::printf("Lodz deployment, decisive capture, commitments, merge and saved deadlines OK\n");
 }
 
