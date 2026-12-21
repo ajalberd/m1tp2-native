@@ -673,7 +673,7 @@ void draw() {
                         s.campaignKey, s.lastWins, s.lastLosses,
                         DynamicCampaignStore::kFileName, DynamicCampaignStore::kVersion);
 
-    if (s.worldInitialized && ImGui::CollapsingHeader("Strategic Map (Poland corridors)")) {
+    if (s.worldInitialized && ImGui::CollapsingHeader("Strategic Map (Theater corridors)")) {
         drawStrategicMapCanvas(s, 175.0f);
     }
     if (s.worldInitialized && ImGui::CollapsingHeader("Dynamic Mission Board")) {

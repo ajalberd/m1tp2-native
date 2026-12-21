@@ -141,9 +141,9 @@ struct DynamicCampaignSlot {
         if (worldInitialized) {
             // Auto-migrate older Poland saves to real-geography sector coordinates & names
             // while preserving 100% of live owner, control, damage, fortified, and battle stats.
-            if (theaterId == 1) {
+            if (theaterId == 1 || theaterId == 4) {
                 Sector canon[kMaxSectors]{};
-                seedSectors(canon, 1);
+                seedSectors(canon, theaterId);
                 bool migrated = false;
                 for (int i = 0; i < kMaxSectors; ++i) {
                     if (!sectors[i].valid || !canon[i].valid) continue;

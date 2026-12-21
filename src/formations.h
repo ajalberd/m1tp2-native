@@ -274,6 +274,47 @@ inline void seedOrderOfBattle(Formation out[kMaxFormations], int theaterId, int 
         return;
     }
 
+    if (theaterId == 4) {
+        // BLUE — Coalition VII Corps & UK (Operation Desert Storm)
+        auto& b0 = out[0] = makeFormation("1st Armd Div US", Side::Blue, 0, Posture::Defend, 2, FormationRole::Armor);
+        b0.setPool(0, 0, 14); b0.setPool(1, 1, 6);  b0.setPool(2, 2, 3);  b0.setPool(3, 8, 2);
+
+        auto& b1 = out[1] = makeFormation("2nd ACR", Side::Blue, 1, Posture::Defend, 2, FormationRole::Recon);
+        b1.setPool(0, 2, 10); b1.setPool(1, 0, 6);  b1.setPool(2, 15, 6); b1.setPool(3, 8, 2);
+
+        auto& b2 = out[2] = makeFormation("3rd Armd Div US", Side::Blue, 2, Posture::Defend, 2, FormationRole::Armor);
+        b2.setPool(0, 0, 12); b2.setPool(1, 1, 8);  b2.setPool(2, 16, 4); b2.setPool(3, 3, 2);
+
+        auto& b3 = out[3] = makeFormation("1st Armd Div UK", Side::Blue, 3, Posture::Defend, 2, FormationRole::Coalition);
+        b3.setPool(0, 51, 12); b3.setPool(1, 52, 8); b3.setPool(2, 8, 2);
+
+        auto& b4 = out[4] = makeFormation("24th Mech Inf", Side::Blue, kFrontReserve, Posture::Reserve, 2, FormationRole::Mech, 90, 95);
+        b4.setPool(0, 1, 12); b4.setPool(1, 0, 6);  b4.setPool(2, 16, 4); b4.setPool(3, 3, 2);
+
+        auto& b5 = out[5] = makeFormation("1st Cav Div", Side::Blue, kFrontReserve, Posture::Reserve, 1, FormationRole::Reserve, 88, 95);
+        b5.setPool(0, 0, 10); b5.setPool(1, 1, 8);  b5.setPool(2, 2, 4);  b5.setPool(3, 3, 2);
+
+        // RED — Iraqi Army & Republican Guard
+        auto& r0 = out[6] = makeFormation("Hammurabi RG", Side::Red, 0, Posture::Attack, 2, FormationRole::Armor, redReady, redSupply);
+        r0.setPool(0, 28, 10); r0.setPool(1, 29, 8); r0.setPool(2, 32, 6); r0.setPool(3, 40, 2);
+
+        auto& r1 = out[7] = makeFormation("Tawakalna RG", Side::Red, 1, Posture::Defend, 2, FormationRole::Mech, redReady, redSupply);
+        r1.setPool(0, 29, 12); r1.setPool(1, 32, 10); r1.setPool(2, 39, 4); r1.setPool(3, 41, 2);
+
+        auto& r2 = out[8] = makeFormation("Medina RG Div", Side::Red, 2, Posture::Attack, 2, FormationRole::Armor, redReady, redSupply);
+        r2.setPool(0, 28, 9); r2.setPool(1, 29, 9); r2.setPool(2, 32, 6); r2.setPool(3, 40, 2);
+
+        auto& r3 = out[9] = makeFormation("3rd Armd Iraq", Side::Red, 3, Posture::Defend, 1, FormationRole::Armor, redReady, redSupply);
+        r3.setPool(0, 30, 10); r3.setPool(1, 33, 10); r3.setPool(2, 39, 4); r3.setPool(3, 41, 2);
+
+        auto& r4 = out[10] = makeFormation("Nebuchadnezzar", Side::Red, kFrontReserve, Posture::Reserve, 2, FormationRole::Reserve, redReady, redSupply);
+        r4.setPool(0, 29, 10); r4.setPool(1, 32, 8); r4.setPool(2, 39, 4); r4.setPool(3, 50, 2);
+
+        auto& r5 = out[11] = makeFormation("12th Armd Iraq", Side::Red, kFrontReserve, Posture::Reserve, 0, FormationRole::Reserve, uint8_t(redReady > 10 ? redReady - 10 : redReady), redSupply);
+        r5.setPool(0, 30, 12); r5.setPool(1, 33, 12); r5.setPool(2, 39, 4); r5.setPool(3, 41, 2);
+        return;
+    }
+
     // Generic fallback OOB for non-Poland theaters.
     const char* blueNames[6] = {"1st Armor Bn", "2nd Mech Bn", "3rd Cav Sqn", "4th Armor Bn", "1st Coal. Rgt", "Corps Reserve"};
     const char* redNames[6]  = {"1st Tank Rgt", "2nd Mot Rifle", "3rd Tank Rgt", "4th Recon Bn", "Shock Reserve", "2nd Ech. Rgt"};

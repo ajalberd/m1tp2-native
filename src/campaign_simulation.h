@@ -152,7 +152,7 @@ struct CampaignSimulation {
         air.seed = s.campaignKey ^ (uint32_t(s.lastBattles) * 0x27d4eb2du);
         air.fuelShort = s.theater.fuelDegradedTurns > 0;
         air.natoPatrols = sideControlsAirfield(s.sectors, Side::Blue);
-        air.runwayShort = s.theaterId == 1 && !sideControlsAirfield(s.sectors, Side::Red);
+        air.runwayShort = (s.theaterId == 1 || s.theaterId == 4) && !sideControlsAirfield(s.sectors, Side::Red);
         step.flight = air.plan(raid ? 1 : 2, mission.sectorIdx);
         result.flights += step.flight.pid != 0;
 

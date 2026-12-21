@@ -400,7 +400,7 @@ void Screen::map(Box b) {
             float maxw = b.w * .131f;
             float size = (theme == 2 ? 1.f : 1.08f) * e;
             auto width = [&] { return face.body->CalcTextSizeA(size, FLT_MAX, 0, name.c_str()).x; };
-            if (width() > maxw && s->theaterId == 1) name = name.substr(0, name.find(' '));
+            if (width() > maxw && (s->theaterId == 1 || s->theaterId == 4)) name = name.substr(0, name.find(' '));
             float w = std::min(width() + .48f * e, maxw + .48f * e);
             Box tag{at.x - w * .5f, at.y + r + .21f * e, w, 1.17f * e};
             fill(tag, active ? p.accent : fade(p.panel, 226), .09f);

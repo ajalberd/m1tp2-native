@@ -140,6 +140,36 @@ inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
         return;
     }
 
+    if (theaterId == 4) {
+        // Iraq (Operation Desert Storm) — compressed, fun landmark corridors anchored
+        // to populated World/Iraq/objects.txt airbases, SAM belts, depots, refineries & oases.
+        // Front 0 (North — Euphrates / Left Hook)
+        out[0]  = makeSector("Al-Salman FOB",  0, 0, SectorKind::Depot,    498,  481,  2); // oasis staging FOB
+        out[1]  = makeSector("Talil Approach", 0, 1, SectorKind::Airfield, 728,  141,  2); // real T4 airbase + T7 depot
+        out[2]  = makeSector("Rumaila North",  0, 2, SectorKind::Depot,    1248, 445,  2); // real T7 depot / oilfield hub
+        out[3]  = makeSector("Tallil Airbase", 0, 3, SectorKind::Airfield, 1305, 480,  2); // real T4 airbase + desert town
+        out[4]  = makeSector("Basra Refinery", 0, 4, SectorKind::City,     1749, 190,  2); // real T8 industrial + T6 SAM
+        // Front 1 (North-Central — 73 Easting & Airbase Belt)
+        out[5]  = makeSector("KKMC Staging",   1, 0, SectorKind::Depot,    446,  949,  2); // real T8 logistics hub
+        out[6]  = makeSector("Al-Batin Ridge", 1, 1, SectorKind::Airfield, 485,  764,  2); // real T4 forward airbase
+        out[7]  = makeSector("73 Easting",     1, 2, SectorKind::Crossing, 762,  1079, 2); // iconic desert tank clash
+        out[8]  = makeSector("Ali Al-Salem",   1, 3, SectorKind::Airfield, 1019, 938,  2); // real T4 airbase + T7 depot
+        out[9]  = makeSector("Safwan Depot",   1, 4, SectorKind::Depot,    1619, 611,  2); // real T7 supply depot
+        // Front 2 (South-Central — Highway of Death & Burning Oilfields)
+        out[10] = makeSector("Hafar Staging",  2, 0, SectorKind::Depot,    443,  1274, 2); // real T6 fortified base
+        out[11] = makeSector("Al-Jaber Base",  2, 1, SectorKind::Airfield, 572,  1399, 2); // real T4 airbase + T8 refinery
+        out[12] = makeSector("Mutla Ridge",    2, 2, SectorKind::Ridge,    719,  1328, 2); // Highway of Death chokepoint
+        out[13] = makeSector("Highway 80",     2, 3, SectorKind::Crossing, 1437, 1463, 2); // real T6 SAM ambush corridor
+        out[14] = makeSector("Burgan Oilfield",2, 4, SectorKind::City,     1471, 1252, 2); // real T8 burning oilfield hub
+        // Front 3 (South — SAM Belt & Coastal Kuwait)
+        out[15] = makeSector("Khafji Base",    3, 0, SectorKind::Town,     334,  1586, 1); // real T9 coastal checkpoint
+        out[16] = makeSector("SAM Belt West",  3, 1, SectorKind::Ridge,    541,  1621, 2); // real T6 fortified SAM line
+        out[17] = makeSector("Al-Wafra Field", 3, 2, SectorKind::Airfield, 934,  1602, 2); // real T4 desert airbase
+        out[18] = makeSector("Mina Depot",     3, 3, SectorKind::Depot,    1352, 1609, 2); // real T9 oasis supply depot
+        out[19] = makeSector("Kuwait City",    3, 4, SectorKind::City,     1680, 1593, 2); // real T6 coastal SAM + HQ
+        return;
+    }
+
     static const char* const kFrontTag[4] = {"N", "NC", "SC", "S"};
     for (int f = 0; f < 4; ++f) {
         for (int d = 0; d < kSectorsPerFront; ++d) {
