@@ -680,7 +680,6 @@ void Screen::details(Box b) {
             const auto& m = s->missions[selected];
             const auto& sec = s->sectors[m.sectorIdx];
             const char* posture = missionPostureLabel(m.opKind);
-            static const char* const kCorridorNames[4] = {"North", "N-Central", "S-Central", "South"};
             const int natoPct = std::clamp(int(sec.control), 0, 100);
             const int opforPct = 100 - natoPct;
 
@@ -710,9 +709,16 @@ void Screen::details(Box b) {
             cy += 1.00f * em;
 
             if (reloc) {
-                std::string relTxt = fmt("Moves platoon: %s -> %s (%s)",
-                                         kCorridorNames[std::clamp(s->playerFront, 0, 3)],
-                                         kCorridorNames[std::clamp(int(m.front), 0, 3)], sec.name);
+                int fromIdx = activeSectorForFront(s->sectors, s->playerFront);
+                const char* fromName = (fromIdx >= 0 && s->sectors[fromIdx].valid) ? s->sectors[fromIdx].name : nullptr;
+                const char* unitName = (m.blueFormation < kMaxFormations && s->formations[m.blueFormation].valid)
+                                           ? s->formations[m.blueFormation].name
+                                           : nullptr;
+                std::string relTxt = fromName
+                    ? (unitName ? fmt("Redeploys your platoon: %s -> %s (with %s)", fromName, sec.name, unitName)
+                                : fmt("Redeploys your platoon: %s -> %s", fromName, sec.name))
+                    : (unitName ? fmt("Redeploys your platoon to %s (with %s)", sec.name, unitName)
+                                : fmt("Redeploys your platoon to %s", sec.name));
                 fitTxt({c1.x + sp, cy}, cw - sp * 2.f, .76f * em, p.gold, relTxt.c_str());
                 cy += 1.04f * em;
             }
