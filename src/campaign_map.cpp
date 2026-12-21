@@ -369,6 +369,48 @@ void Map::base() {
                 dl->AddRectFilled({c.x - r, c.y - r}, {c.x + r, c.y + r}, alpha(p.town, 198));
             }
         }
+        // Stylized theater borders & region labels (non-historical compressed ODS framing).
+        if (s.theaterId == 4) {
+            auto dashedSeg = [&](ImVec2 a, ImVec2 b, Color col, float dash, float gap, float th) {
+                float dx = b.x - a.x, dy = b.y - a.y;
+                float len = std::hypot(dx, dy);
+                if (len < 1.f) return;
+                float ux = dx / len, uy = dy / len;
+                for (float t = 0.f; t < len; t += dash + gap) {
+                    float t2 = std::min(t + dash, len);
+                    dl->AddLine({a.x + ux * t, a.y + uy * t}, {a.x + ux * t2, a.y + uy * t2}, col, th);
+                }
+            };
+            static const ImVec2 kSaudiIraq[]   = {{62, 0}, {60, 42}, {62, 68}, {68, 92}, {66, 118}};
+            static const ImVec2 kSaudiKuwait[] = {{66, 118}, {62, 146}, {74, 174}, {112, 178}, {192, 176}};
+            static const ImVec2 kIraqKuwait[]  = {{66, 118}, {94, 116}, {122, 108}, {150, 96}, {192, 92}};
+            const Color bCol = alpha(classic ? rgb(0xe8d58a) : (paper ? rgb(0x5a4632) : rgb(0xd9c27a)), 150);
+            const Color bOut = alpha(backing(), 120);
+            const float th = std::max(1.2f, .14f * e);
+            auto drawBorder = [&](const ImVec2* pts, int n) {
+                for (int i = 0; i + 1 < n; ++i) {
+                    ImVec2 a = project(pts[i]), b = project(pts[i + 1]);
+                    dashedSeg(a, b, bOut, .72f * e, .44f * e, th + 1.2f);
+                    dashedSeg(a, b, bCol, .72f * e, .44f * e, th);
+                }
+            };
+            drawBorder(kSaudiIraq, 5);
+            drawBorder(kSaudiKuwait, 5);
+            drawBorder(kIraqKuwait, 5);
+            struct RegionLbl { float x, z; const char* name; };
+            static const RegionLbl kRegions[] = {
+                {26.f,  80.f,  "SAUDI ARABIA"},
+                {120.f, 60.f,  "IRAQ"},
+                {120.f, 134.f, "KUWAIT"},
+            };
+            const Color lCol = alpha(classic ? rgb(0xede2b0) : p.ink, paper ? 140 : 120);
+            const float lSz = std::max(9.f, 1.05f * e);
+            for (const auto& rl : kRegions) {
+                ImVec2 c = project({rl.x, rl.z});
+                if (!visible(c)) continue;
+                text(c, rl.name, lSz, lCol);
+            }
+        }
         // Subtle interconnected theater corridor grid linking adjacent strategic sectors.
         for (int f = 0; f < 4; ++f) {
             ImVec2 prev{};

@@ -869,6 +869,34 @@
       }
     }
 
+    // Stylized theater country borders & region labels
+    if (state.filters.sectors && state.data.borders && state.data.borders.lines && state.data.borders.lines.length) {
+      ctx.save();
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = 'rgba(232, 210, 130, 0.72)';
+      for (const poly of state.data.borders.lines) {
+        ctx.beginPath();
+        poly.forEach(([kx, kz], i) => {
+          const [px, py] = w2s(kx * 1000, kz * 1000);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const lbl of (state.data.borders.labels || [])) {
+        const [px, py] = w2s(lbl.kmX * 1000, lbl.kmZ * 1000);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.fillText(lbl.name, px + 1, py + 1);
+        ctx.fillStyle = 'rgba(240, 226, 168, 0.78)';
+        ctx.fillText(lbl.name, px, py);
+      }
+      ctx.restore();
+    }
+
     // Connected campaign sectors network
     if (state.filters.sectors && state.data.sectors.length) {
       const byF = {};

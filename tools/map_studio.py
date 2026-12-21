@@ -339,6 +339,24 @@ THEATER_SECTORS = {
     "iraq": IRAQ_SECTORS,
 }
 
+# Stylized theater borders & region labels (matching src/campaign_map.cpp, km coords 0..192).
+IRAQ_BORDERS = {
+    "lines": [
+        [[62, 0], [60, 42], [62, 68], [68, 92], [66, 118]],
+        [[66, 118], [62, 146], [74, 174], [112, 178], [192, 176]],
+        [[66, 118], [94, 116], [122, 108], [150, 96], [192, 92]],
+    ],
+    "labels": [
+        {"name": "SAUDI ARABIA", "kmX": 26,  "kmZ": 80},
+        {"name": "IRAQ",         "kmX": 120, "kmZ": 60},
+        {"name": "KUWAIT",       "kmX": 120, "kmZ": 134},
+    ],
+}
+
+THEATER_BORDERS = {
+    "iraq": IRAQ_BORDERS,
+}
+
 
 def find_ci_child(parent: Path, name: str) -> Path | None:
     if not parent.is_dir():
@@ -1190,6 +1208,7 @@ def make_handler(cache: WorldCache, html_path: Path):
                         lms, lm_src = cache.load_landmarks(world)
                         frontlines = cache.load_frontlines(world)
                         sectors = THEATER_SECTORS.get(world.lower(), [])
+                        borders = THEATER_BORDERS.get(world.lower(), {"lines": [], "labels": []})
                         hedges = cache.get_hedgerows(world)
                         self.send_json({
                             "world": raw["name"],
@@ -1197,6 +1216,7 @@ def make_handler(cache: WorldCache, html_path: Path):
                             "extentM": WORLD_MAX_M,
                             "hMin": raw["h_min"],
                             "hMax": raw["h_max"],
+                            "borders": borders,
                             "objectsSource": obj_src,
                             "landmarksSource": lm_src,
                             "towns": towns,
