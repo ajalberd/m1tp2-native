@@ -221,7 +221,7 @@ if ($TestCampaignUI) {
     & $ZigExe c++ -target x86-windows-gnu -O2 -UNDEBUG -std=c++20 `
         -I"$src" -I"$sdlRoot\include" -I"$imguiDir" -I"$imguiDir\backends" `
         "$repoRoot\tests\campaign_ui_test.cpp" "$src\campaign_ui.cpp" "$src\campaign_map.cpp" $imguiObjs `
-        "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -o "$build\campaign_ui_test.exe"
+        "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -lshell32 -o "$build\campaign_ui_test.exe"
     if ($LASTEXITCODE -ne 0) { throw "Campaign UI test compilation failed" }
     $world = if ($GameDir) { Join-Path $GameDir "World" } else { "World" }
     & "$build\campaign_ui_test.exe" $world

@@ -2,12 +2,14 @@
 #define NOMINMAX
 #include "campaign_ui.h"
 #include "campaign_map.h"
+#include "launcher_desk.h"
 #include "imgui.h"
 #include <SDL3/SDL_opengl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -44,39 +46,28 @@ enum Page { Operations, Briefing, TaskForce };
 Page page = Operations;
 bool scrollToMap = false;
 bool showTacticalRef = false;
+launcher::Desk tacDesk{};
+std::string tacDeskDir;
 
-struct VehRefInfo {
-    const char* role;
-    const char* armor;
-    const char* counter;
-    const char* notes;
-};
-VehRefInfo lookupVehRef(uint8_t unitType) {
-    switch (unitType) {
-        case 0:  return {"MBT",   "Heavy Composite",   "120mm APFSDS", "Blowout ammo panels; strong frontal turret"};
-        case 1:  return {"IFV",   "Light",             "25mm / TOW-2", "Carries scouts; TOW-2 defeats heavy tanks"};
-        case 2:  return {"CFV",   "Light",             "25mm / TOW-2", "Cavalry recon; stay hull-down and spot"};
-        case 3:  return {"AD",    "Thin",              "Stinger / 25mm", "Linebacker AD; screens helos & Su-25s"};
-        case 8:  return {"AD",    "Soft (HMMWV)",      "Stinger",      "Mobile SAM; keep behind tank crest lines"};
-        case 15: return {"APC",   "Thin",              "MG / Dismount", "Soft carrier; avoid tank main-gun lines"};
-        case 16: return {"ATGM",  "Thin",              "TOW-2",        "High-value tank hunter; fragile if spotted"};
-        case 27: return {"MBT",   "Heavy + ERA",       "APFSDS (KE)",  "Top OPFOR MBT; Kontakt-5 defeats HEAT"};
-        case 28: return {"MBT",   "Heavy + ERA",       "APFSDS (KE)",  "Autoloader brew-up risk; fast flanker"};
-        case 29: return {"MBT",   "Medium-Heavy",      "APFSDS / TOW", "Improved turret; hull ammo vulnerable"};
-        case 30: return {"MBT",   "Medium Steel",      "APFSDS / HEAT","Export hull; weak vs 120mm at all ranges"};
-        case 31: return {"IFV",   "Light",             "25mm / HEAT",  "100mm ATGM + 30mm autocannon threat"};
-        case 32: return {"IFV",   "Thin",              "25mm / HEAT",  "AT-5 Spandrel ATGM + rapid 30mm gun"};
-        case 33: return {"IFV",   "Thin",              "Autocannon",   "Older carrier; dangerous in ambush close-in"};
-        case 39: return {"Recon", "Very Thin",         "COAX / 25mm",  "Spotter; kill fast before arty calls"};
-        case 40: return {"SPAAG", "Thin",              "HEAT / AP",    "2S6 Tunguska: lethal radar SAM + twin 30mm"};
-        case 41: return {"SPAAG", "Thin",              "HEAT / 25mm",  "Shilka: strips optics/tracks; high priority"};
-        case 50: return {"SAM",   "Thin",              "HEAT / HE",    "SA-15 Gauntlet; blocks friendly air cover"};
-        case 51: return {"MBT",   "Heavy Composite",   "120mm Rifled", "UK Challenger II; elite hull-down anchor"};
-        case 52: return {"IFV",   "Light",             "30mm Rarden",  "UK Warrior; reliable flank security"};
-        case 53: return {"MBT",   "Heavy Composite",   "120mm L/44",   "German Leopard 2A5; top optics & armor"};
-        case 54: return {"IFV",   "Light",             "20mm / MILAN", "German Marder; agile ATGM support"};
-        default: return {"Veh",   "Light",             "HEAT / AP",    "Standard battlefield element"};
+std::string findGameRoot(const char* worldDir) {
+    auto hasExe = [](const std::filesystem::path& p) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(p / "M1TP2_bin.exe", ec) ||
+               std::filesystem::is_regular_file(p / "Game" / "3dz.cat", ec);
+    };
+    if (worldDir && worldDir[0]) {
+        std::error_code ec;
+        std::filesystem::path cur(worldDir);
+        for (int i = 0; i < 5 && !cur.empty(); ++i) {
+            if (hasExe(cur)) return cur.string();
+            auto parent = cur.parent_path();
+            if (parent == cur) break;
+            cur = parent;
+        }
     }
+    char cwd[MAX_PATH]{};
+    if (GetCurrentDirectoryA(MAX_PATH, cwd) && hasExe(cwd)) return cwd;
+    return "";
 }
 
 std::string fmt(const char* pattern, ...) {
@@ -1359,6 +1350,8 @@ void init() {
     faces[Classic1998] = faces[Terminal];
 }
 void shutdown() {
+    tacDesk.shutdown();
+    tacDeskDir.clear();
     map::shutdown();
     if (relief.texture) glDeleteTextures(1, &relief.texture);
     relief = {};
@@ -1435,7 +1428,7 @@ Action draw(const Input& in, int& style, int& zoom) {
     ImGui::EndChild();
     if (showTacticalRef) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) showTacticalRef = false;
-        // Full-screen dim backdrop window rendered strictly BEHIND the modal (never GetForegroundDrawList!).
+        // Full-screen dim backdrop rendered strictly BEHIND the modal.
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize(size);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 165));
@@ -1449,70 +1442,59 @@ Action draw(const Input& in, int& style, int& zoom) {
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
 
-        const float mw = std::min(size.x - 3 * e, 56.f * e);
-        const float mh = std::min(size.y - 4 * e, 31.f * e);
+        // Lazy-load the full launcher Tactical Reference database from the game directory.
+        std::string gdir = findGameRoot(in.worldDir);
+        if (!gdir.empty() && gdir != tacDeskDir) {
+            tacDesk.load(gdir);
+            tacDeskDir = gdir;
+        }
+
+        const float mw = std::clamp(size.x - 2.f * e, 360.f, 1380.f * std::max(1.f, size.x / 1280.f));
+        const float mh = std::clamp(size.y - 2.f * e, 300.f, 840.f * std::max(1.f, size.y / 720.f));
         const ImVec2 m0{(size.x - mw) * .5f, (size.y - mh) * .5f};
+        const float sRef = std::clamp(std::min(mw / 1120.f, mh / 680.f), 0.72f, 1.85f);
+
+        // Temporarily switch to the launcher's clean sans-serif font scale so Desk::reference() matches 1:1.
+        ImFont* refFont = faces[NightOps].body;
+        const float prevRefScale = refFont->Scale;
+        refFont->Scale = (15.0f * sRef) / refFont->FontSize;
+        ImGui::PushFont(refFont);
         ImGui::SetNextWindowPos(m0);
         ImGui::SetNextWindowSize({mw, mh});
         ImGui::SetNextWindowFocus();
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, p.panel);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.055f, 0.082f, 0.095f, 0.99f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.075f, 0.105f, 0.115f, 0.98f));
         ImGui::PushStyleColor(ImGuiCol_Border, p.blue);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.89f, 0.84f, 1.f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.21f, 0.22f, 1.f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.34f, 0.32f, 1.f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.26f, 0.42f, 0.34f, 1.f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {1.f * e, .8f * e});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12.f * sRef, 10.f * sRef});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6.f * sRef, 5.f * sRef});
         if (ImGui::Begin("##TacticalRefModal", &showTacticalRef,
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.blue), "TACTICAL REFERENCE  -  ACTIVE OPERATION FORCES");
-            ImGui::SameLine(mw - 8.2f * e);
-            if (ImGui::Button("Close  Esc", {7.2f * e, 1.75f * e})) showTacticalRef = false;
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            const float innerW = mw - 24.f * sRef;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ImVec4(0.48f, 0.80f, 1.00f, 1.0f), "TACTICAL REFERENCE");
+            ImGui::SameLine();
+            ImGui::TextDisabled("  |  3D Vehicle Viewer, Armor, Weapons & Damage Model");
+            const float closeW = 148.f * sRef;
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10.f * sRef, innerW - closeW + 12.f * sRef));
+            if (ImGui::Button("Close  (Esc)", {closeW, 28.f * sRef})) showTacticalRef = false;
             ImGui::Separator();
-            if (ImGui::BeginChild("##TacRefScroll", {0, mh - 7.8f * e}, false)) {
-                auto showSide = [&](const char* hdr, Color col, int fIdx) {
-                    if (!in.strategic || fIdx < 0 || fIdx >= kMaxFormations || !in.strategic->formations[fIdx].valid) return;
-                    const auto& f = in.strategic->formations[fIdx];
-                    ImGui::Spacing();
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s  -  %s (%s)", hdr, f.name, qualityName(f.quality));
-                    if (ImGui::BeginTable(hdr, 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-                        ImGui::TableSetupColumn("Unit", ImGuiTableColumnFlags_WidthFixed, 6.8f * e);
-                        ImGui::TableSetupColumn("Role / Armor", ImGuiTableColumnFlags_WidthFixed, 13.5f * e);
-                        ImGui::TableSetupColumn("Best Counter", ImGuiTableColumnFlags_WidthFixed, 9.8f * e);
-                        ImGui::TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthStretch);
-                        ImGui::TableHeadersRow();
-                        for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
-                            const auto& pl = f.pools[i];
-                            if (pl.unitType == kUnitUnused || pl.count == 0) continue;
-                            auto ref = lookupVehRef(pl.unitType);
-                            ImGui::TableNextRow();
-                            ImGui::TableNextColumn();
-                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s", unitShortName(pl.unitType));
-                            ImGui::TableNextColumn();
-                            ImGui::Text("%s / %s", ref.role, ref.armor);
-                            ImGui::TableNextColumn();
-                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.gold), "%s", ref.counter);
-                            ImGui::TableNextColumn();
-                            ImGui::TextWrapped("%s", ref.notes);
-                        }
-                        ImGui::EndTable();
-                    }
-                };
-                if (in.strategic && ui.selected >= 0) {
-                    const auto& m = in.strategic->missions[ui.selected];
-                    showSide("OPFOR", p.red, m.redFormation);
-                    showSide("NATO", p.blue, m.blueFormation);
-                } else {
-                    ImGui::TextWrapped("Select an operation to inspect active vehicle armor, threats and counters.");
-                }
-            }
+            ImGui::BeginChild("##TacDeskHost", {innerW, std::max(200.f, ImGui::GetContentRegionAvail().y - 2.f)},
+                              ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            tacDesk.reference(innerW - 14.f * sRef, sRef, 0);
             ImGui::EndChild();
-            ImGui::Separator();
-            ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
-            ImGui::TextWrapped(
-                "Ammo guide:  APFSDS (KE) beats ERA & heavy composite   |   HEAT / TOW-2 defeats steel tanks & bunkers   |   MPAT (Air mode) hits helos");
-            ImGui::PopStyleColor();
         }
         ImGui::End();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(7);
+        ImGui::PopFont();
+        refFont->Scale = prevRefScale;
     }
     ImGui::End();
     ImGui::PopStyleVar(5);
