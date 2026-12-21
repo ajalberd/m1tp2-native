@@ -328,10 +328,18 @@ void Screen::header(Box b, int& style, int& zoom) {
             if (th.iadsStatus == 2 && th.iadsTurns > 0) iadsCopy = fmt("IADS Down (%db)", th.iadsTurns);
             else if (th.iadsStatus == 1 && th.iadsTurns > 0) iadsCopy = fmt("IADS Degr. (%db)", th.iadsTurns);
             else iadsCopy = "IADS Active";
-            // Always show compact "Tac Ref" + live IADS pill even at 1280x720 (mono & sans fonts).
-            if (button({midEnd - refW, b.y + .18f * e, refW, 1.78f * e}, "tacref", "Tac Ref", showTacticalRef))
-                showTacticalRef = !showTacticalRef;
-            tooltip("Open quick armor, threat & ammo guide for vehicles in this operation");
+            // Distinct blue-slate utility button for "Tac Ref" + live IADS pill below it.
+            {
+                const Color refFill = showTacticalRef ? fade(p.blue, 90) : fade(p.blue, 34);
+                const Color refLine = showTacticalRef ? p.blue : fade(p.blue, 175);
+                Box rb{midEnd - refW, b.y + .18f * e, refW, 1.78f * e};
+                if (hit(rb, "tacref")) showTacticalRef = !showTacticalRef;
+                bool rHov = ImGui::IsItemHovered();
+                fill(rb, rHov ? fade(p.blue, 68) : refFill, theme == Classic1998 ? 0.f : .14f);
+                outline(rb, rHov ? p.ink : refLine, showTacticalRef ? .09f * e : 1.f);
+                label(rb, "Tac Ref", rHov || showTacticalRef ? p.ink : p.blue, .86f, true, .5f);
+                tooltip("Open quick armor, threat & ammo guide for vehicles in this operation");
+            }
             label({midEnd - refW, b.y + 2.12f * e, refW, 1.48f * e}, iadsCopy, iadsCol, .78f, true, .5f);
             const float stW = midEnd - refW - midStart - .55f * e;
             if (stW >= 8.2f * e) {
@@ -1427,24 +1435,36 @@ Action draw(const Input& in, int& style, int& zoom) {
     ImGui::EndChild();
     if (showTacticalRef) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) showTacticalRef = false;
-        const float mw = std::min(size.x - 4 * e, 48.f * e);
-        const float mh = std::min(size.y - 5 * e, 28.f * e);
+        // Full-screen dim backdrop window rendered strictly BEHIND the modal (never GetForegroundDrawList!).
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(size);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 165));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::Begin("##TacRefBackdrop", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) showTacticalRef = false;
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+
+        const float mw = std::min(size.x - 3 * e, 56.f * e);
+        const float mh = std::min(size.y - 4 * e, 31.f * e);
         const ImVec2 m0{(size.x - mw) * .5f, (size.y - mh) * .5f};
-        const ImVec2 m1{m0.x + mw, m0.y + mh};
-        auto* odl = ImGui::GetForegroundDrawList();
-        odl->AddRectFilled({0, 0}, size, IM_COL32(0, 0, 0, 155));
         ImGui::SetNextWindowPos(m0);
         ImGui::SetNextWindowSize({mw, mh});
+        ImGui::SetNextWindowFocus();
         ImGui::PushStyleColor(ImGuiCol_WindowBg, p.panel);
-        ImGui::PushStyleColor(ImGuiCol_Border, p.accent);
+        ImGui::PushStyleColor(ImGuiCol_Border, p.blue);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {1.f * e, .8f * e});
         if (ImGui::Begin("##TacticalRefModal", &showTacticalRef,
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoTitleBar)) {
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.accent), "TACTICAL REFERENCE  -  ACTIVE OPERATION FORCES");
-            ImGui::SameLine(mw - 5.8f * e);
-            if (ImGui::Button("Close  Esc", {4.8f * e, 1.6f * e})) showTacticalRef = false;
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings)) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.blue), "TACTICAL REFERENCE  -  ACTIVE OPERATION FORCES");
+            ImGui::SameLine(mw - 8.2f * e);
+            if (ImGui::Button("Close  Esc", {7.2f * e, 1.75f * e})) showTacticalRef = false;
             ImGui::Separator();
             if (ImGui::BeginChild("##TacRefScroll", {0, mh - 7.8f * e}, false)) {
                 auto showSide = [&](const char* hdr, Color col, int fIdx) {
@@ -1453,9 +1473,9 @@ Action draw(const Input& in, int& style, int& zoom) {
                     ImGui::Spacing();
                     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s  -  %s (%s)", hdr, f.name, qualityName(f.quality));
                     if (ImGui::BeginTable(hdr, 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-                        ImGui::TableSetupColumn("Unit", ImGuiTableColumnFlags_WidthFixed, 7.f * e);
-                        ImGui::TableSetupColumn("Role / Armor", ImGuiTableColumnFlags_WidthFixed, 10.5f * e);
-                        ImGui::TableSetupColumn("Best Counter", ImGuiTableColumnFlags_WidthFixed, 8.5f * e);
+                        ImGui::TableSetupColumn("Unit", ImGuiTableColumnFlags_WidthFixed, 6.8f * e);
+                        ImGui::TableSetupColumn("Role / Armor", ImGuiTableColumnFlags_WidthFixed, 13.5f * e);
+                        ImGui::TableSetupColumn("Best Counter", ImGuiTableColumnFlags_WidthFixed, 9.8f * e);
                         ImGui::TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthStretch);
                         ImGui::TableHeadersRow();
                         for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
@@ -1485,8 +1505,10 @@ Action draw(const Input& in, int& style, int& zoom) {
             }
             ImGui::EndChild();
             ImGui::Separator();
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(p.muted),
-                               "Ammo guide:  APFSDS (KE) beats ERA & heavy composite  |  HEAT / TOW-2 defeats steel tanks & bunkers  |  MPAT (Air mode) hits helos");
+            ImGui::PushStyleColor(ImGuiCol_Text, p.muted);
+            ImGui::TextWrapped(
+                "Ammo guide:  APFSDS (KE) beats ERA & heavy composite   |   HEAT / TOW-2 defeats steel tanks & bunkers   |   MPAT (Air mode) hits helos");
+            ImGui::PopStyleColor();
         }
         ImGui::End();
         ImGui::PopStyleVar(2);
