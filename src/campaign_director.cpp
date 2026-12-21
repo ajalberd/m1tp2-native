@@ -1961,6 +1961,48 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (!g_parsed.hasBlueArty) addOffMapSupport(85, 2);
     }
 
+    // Garrison nearby villages, towns, depots, oases and urban blocks inside the 10 km battle box
+    // with dispersed RED infantry platoons (PID 98) so built-up terrain feels alive and contested.
+    // Uses dedicated slots 12..15 (clear of Dynamic OOB 0..6 and op-specific attachments 16..22).
+    // Never drains undeployed tanks from the enemy regiment (counted as battlefield/garrison totals).
+    if (effectiveOpKind != 8) { // skip extra static garrisons on pure moving convoy ambush
+        const int maxInf = (sel.difficulty == OP_DIFF_HARD) ? 4 : (sel.difficulty == OP_DIFF_MEDIUM ? 3 : 2);
+        const auto boxTowns = LoadWorldTowns(gameRoot, g_parsed.world);
+        std::vector<std::pair<int, int>> placedInf;
+        // Prefer villages/towns closer to the objective (and inside the 10 km box), never on top of player start.
+        struct InfCand { int distObj, gx, gz, type; };
+        std::vector<InfCand> cands;
+        for (const auto& tw : boxTowns) {
+            if (tw.type == 6) continue; // SAM sites already have dedicated defenders
+            if (std::abs(tw.gx - finalBfX) > 36 || std::abs(tw.gz - finalBfZ) > 36) continue;
+            const int dBlue2 = (tw.gx - finalBlueX) * (tw.gx - finalBlueX) + (tw.gz - finalBlueZ) * (tw.gz - finalBlueZ);
+            if (dBlue2 < 12 * 12) continue; // keep >= 1.2 km clear of player spawn
+            const int dObj2 = (tw.gx - finalObjX) * (tw.gx - finalObjX) + (tw.gz - finalObjZ) * (tw.gz - finalObjZ);
+            if (dObj2 < 3 * 3) continue; // objective center already has its own primary garrison
+            cands.push_back({dObj2, tw.gx, tw.gz, tw.type});
+        }
+        std::sort(cands.begin(), cands.end(), [](const InfCand& a, const InfCand& b) { return a.distObj < b.distObj; });
+        int infAdded = 0;
+        for (const auto& c : cands) {
+            if (infAdded >= maxInf) break;
+            bool tooClose = false;
+            for (const auto& p : placedInf) {
+                int dx = c.gx - p.first, dz = c.gz - p.second;
+                if (dx * dx + dz * dz < 4 * 4) { tooClose = true; break; } // >= 400m spacing across multi-block cities
+            }
+            if (tooClose) continue;
+            const int slot = 12 + infAdded;
+            addPlt(98, c.gx, c.gz, attackHeading, 9, c.gx, c.gz,
+                   sel.difficulty == OP_DIFF_HARD ? 2 : 1, slot, "LOGIC: LOGIC_MAIN_DEFENSE");
+            placedInf.emplace_back(c.gx, c.gz);
+            ++infAdded;
+        }
+        if (infAdded > 0) {
+            LogPrintf("[DIRECTOR] Garrisoned %d village/town sector(s) with RED infantry (PID 98, slots 12..%d)\n",
+                      infAdded, 11 + infAdded);
+        }
+    }
+
     // Inject Weighted Requisition Blue Attachments (replacing stock's random Blue platoon rolls cleanly!)
     if (useCustomRequisition && g_board.reqCount > 0) {
         static constexpr int kFlankOff[3][2] = {{4, -2}, {-4, -2}, {0, -4}};
