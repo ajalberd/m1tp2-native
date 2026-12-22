@@ -322,7 +322,10 @@ void Rock(const uint8_t* player, int32_t dx, int32_t dy, int32_t dz, int32_t mag
 }
 
 void __cdecl Hook_Impact(uint8_t* round, int32_t hitVehicleId) {
-    if (ValidPtr(round)) HitFeedbackOnImpact(round, hitVehicleId, false);
+    if (ValidPtr(round)) {
+        HitFeedbackOnImpact(round, hitVehicleId, false);
+        TcSpotterOnImpact(round, hitVehicleId);
+    }
     g_diagImpact = true;
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
     g_diagImpact = false;

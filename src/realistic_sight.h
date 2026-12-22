@@ -35,4 +35,8 @@ void RealisticSightKickEye(float vx, float vy); // direct brow-pad impulse from 
 void RealisticSightInstallHooks();                 // GPS camera zoom (0x435B72 -> 0x43F6F0)
 void RealisticSightDrawOverlay(int winW, int winH); // GPS data line (inside an ImGui frame)
 
+// TC spotter: watch the player's main-gun rounds so a line miss gets "Over!" / "Short!".
+void TcSpotterOnShot(int32_t shellId, int32_t shooterId, int32_t weapon);
+void TcSpotterOnImpact(const uint8_t* round, int32_t hitVehicleId); // before the impact resolves
+
 } // namespace m1

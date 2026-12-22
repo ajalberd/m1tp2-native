@@ -69,6 +69,7 @@ struct LauncherCfg {
     int   ammoLoad[4]           = {20, 12, 4, 4};
     int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct
     float gunnerMouseSens       = 1.0f;
+    bool  commanderVoice        = true;
     bool  radioSubtitles        = true;
     bool  disableJoystick       = true;
     std::string joyDeviceName   = "Auto";
@@ -1333,6 +1334,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         percent("Engines", cfg.audioEngineVol);
                         percent("Crew and radio", cfg.audioVoiceVol);
                         ImGui::EndDisabled();
+                        ImGui::Checkbox("Commander's gunnery calls", &cfg.commanderVoice);
+                        tip("Your commander calls targets and turret corrections, and where your misses land.");
                         ImGui::Checkbox("Radio subtitles", &cfg.radioSubtitles);
                         tip("Shows the last five radio calls in the top left corner.");
                         ImGui::EndGroup();

@@ -6,6 +6,7 @@
 #include "patch.h"
 #include "glide_gl.h"
 #include "hit_feedback.h"
+#include "radio_chatter.h"
 #include "video_sdl.h"
 #include <imgui.h>
 #include <SDL3/SDL.h>
@@ -167,6 +168,50 @@ void RealisticSightInstallHooks() {
 
 // GPS data line along the bottom of the field, red LED style: ammo, 4-digit range, ready.
 // GAS (view 4, F5) is a pure mechanical optical backup telescope and has no electronic LED line.
+namespace {
+tc_spotter::Tracker s_spotter{};
+uint32_t s_layTargetId = 0, s_layTick = 0;  // enemy last under the reticle
+struct WatchedShot { int32_t shell = 0; uint32_t target = 0; };
+WatchedShot s_shots[8]{};
+int s_shotNext = 0;
+tc_spotter::Cue s_missCue = tc_spotter::Cue::None;
+uint32_t s_missTick = 0;
+} // namespace
+
+void TcSpotterOnShot(int32_t shellId, int32_t shooterId, int32_t weapon) {
+    if (!shellId || shooterId != mem<int32_t>(addr::g_PlayerVehicleId)) return;
+    if (tc_spotter::roundOf(weapon) == tc_spotter::Round::None) return;
+    uint32_t now = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+    if (!s_layTargetId || now - s_layTick > 50u) return; // not firing at anything the TC sees
+    s_shots[s_shotNext] = { shellId, s_layTargetId };
+    s_shotNext = (s_shotNext + 1) & 7;
+}
+
+void TcSpotterOnImpact(const uint8_t* round, int32_t hitVehicleId) {
+    int32_t shell = *reinterpret_cast<const int32_t*>(round);
+    for (auto& w : s_shots) {
+        if (!shell || w.shell != shell) continue;
+        uint32_t targetId = w.target;
+        w = {};
+        if (hitVehicleId > 0) return;
+        const uint8_t* player = PlayerObject();
+        const uint8_t* target = reinterpret_cast<FindObjFn>(addr::FindObjectById)(static_cast<int32_t>(targetId));
+        if (!player || !ValidPtr(target)) return;
+        const uint8_t* ttd = *reinterpret_cast<const uint8_t* const*>(target + 0x288);
+        if (!ValidPtr(ttd) || !ttd[0x30]) return;
+        auto rel = [&](const uint8_t* o, uint32_t off) {
+            return (*reinterpret_cast<const int32_t*>(o + off) - *reinterpret_cast<const int32_t*>(player + off)) / 256.f;
+        };
+        float ix = rel(round, 0x40), iz = rel(round, 0x48), tx = rel(target, 0x40), tz = rel(target, 0x48);
+        s_missCue  = tc_spotter::observeMiss(ix, iz, tx, tz);
+        s_missTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+        LogPrintf("[SPOTTER] round landed at %.0fm, target at %.0fm: %s\n", std::sqrt(ix * ix + iz * iz),
+                  std::sqrt(tx * tx + tz * tz),
+                  s_missCue == tc_spotter::Cue::None ? "no call" : tc_spotter::cueLabel(s_missCue));
+        return;
+    }
+}
+
 void RealisticSightDrawOverlay(int winW, int winH) {
     int32_t curView = mem<int32_t>(addr::g_CurrentView);
     if (!RealisticSightActive() || (curView != 3 && curView != 4) || RealisticSightBlankState() == 1) return;
@@ -189,7 +234,6 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     // Safe from pre-start F3 map spotting because this overlay only executes in GPS (3) / GAS (4) when unpaused.
     // An enemy is eligible if EITHER the game spotted it (obj+0x148 within 20 s) OR the TC's independent CITV scan
     // maintains real line-of-sight (terrain, buildings, forests, groves, treelines) for a short dwell window.
-    static tc_spotter::Tracker s_spotter{};
     static uint32_t s_lastMissionTick = 0;
     struct LosCacheEntry { uint32_t id = 0; uint32_t tick = 0; bool visible = false; };
     static LosCacheEntry s_losCache[32]{};
@@ -246,11 +290,14 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
     if (nowTick < s_lastMissionTick) {
         s_spotter.reset();
+        s_layTargetId = 0;
+        s_missCue = tc_spotter::Cue::None;
+        for (auto& w : s_shots) w = {};
         for (auto& e : s_losCache) e = {};
         for (auto& e : s_citv) e = {};
     }
     s_lastMissionTick = nowTick;
-    if (!mem<int32_t>(addr::g_GamePaused) && nowTick > 100u) {
+    if (g_cfg.commanderVoice && !mem<int32_t>(addr::g_GamePaused) && nowTick > 100u) {
         // Use the live GPS/GAS camera matrix directly (same basis as hit_feedback.cpp ScreenAngle):
         // right=(c[0],c[3],c[6]), up=(c[1],c[4],c[7]), forward=(c[2],c[5],c[8]).
         // Guarantees 0 deg = dead center of reticle, +yaw = RIGHT, -yaw = LEFT, +pitch = UP.
@@ -343,14 +390,28 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             int bestIdx = tc_spotter::chooseTargetIndex(cands, candCount, s_spotter.targetId, bestScore);
             tc_spotter::Candidate best = (bestIdx >= 0) ? cands[bestIdx] : tc_spotter::Candidate{};
             bool aligned = false;
-            bool busy = SpatialAudioIsVoicePlaying();
-            auto cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, best.pitchErrDeg, aligned, busy);
+            auto voice = SpeechCrewTalking(30) ? tc_spotter::Voice::Crew
+                       : SpatialAudioVoiceTicksLeft() > 0 ? tc_spotter::Voice::Own : tc_spotter::Voice::Idle;
+            auto cue = tc_spotter::Cue::None;
+            if (nowTick - s_missTick > 250u) s_missCue = tc_spotter::Cue::None;
+            if (s_missCue != tc_spotter::Cue::None && voice == tc_spotter::Voice::Idle && nowTick - s_missTick >= 25u) {
+                LogPrintf("[SPOTTER] %s\n", tc_spotter::cueLabel(s_missCue));
+                SpatialAudioPlayVoiceFile(tc_spotter::cueClip(s_missCue).c_str());
+                s_spotter.noteSpoken(nowTick, s_missCue);
+                s_missCue = tc_spotter::Cue::None;
+            } else {
+                cue = s_spotter.update(nowTick, best.id != 0, best.id, best.yawErrDeg, aligned, voice);
+            }
+            if (best.id && std::fabs(best.yawErrDeg) <= tc_spotter::Tracker::kOnExitDeg) {
+                s_layTargetId = best.id;
+                s_layTick = nowTick;
+            }
             if (cue != tc_spotter::Cue::None) {
                 auto cls = tc_spotter::classifyUnit(best.unitType, best.objType);
-                LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f pitchErr=%.1f tgtP=%d tgtF=%d score=%.1f\n",
+                LogPrintf("[SPOTTER] %s %s id=%u unit=%d dist=%dm yawErr=%.1f closing=%.0fdeg/s tgtP=%d tgtF=%d score=%.1f\n",
                           tc_spotter::cueLabel(cue), tc_spotter::classLabel(cls),
                           best.id, best.unitType, int(std::lround(best.distM)),
-                          best.yawErrDeg, best.pitchErrDeg,
+                          best.yawErrDeg, s_spotter.closingDps,
                           best.targetingPlayer ? 1 : 0, best.targetingFriendly ? 1 : 0, bestScore);
                 if (cue == tc_spotter::Cue::Remind) {
                     // Use M1TP2's native crew callout (phrase 15: "<type>, <clock dir>") when speech slots are idle.
@@ -372,8 +433,19 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                             reinterpret_cast<PhraseFn>(0x456D30u)(myId, 15, typeTok, dirTok);
                         }
                     }
-                } else if (const char* wav = tc_spotter::cueFile(cue)) {
-                    SpatialAudioPlayVoiceFile(wav);
+                } else {
+                    int32_t type = reinterpret_cast<int32_t(__cdecl*)(uint32_t)>(0x416A60u)(best.id);
+                    uint32_t carried = 0;
+                    for (int i = 0; i < 6; ++i) { // rack: ammoType[6] at +0x34 (-1 ends it), rounds[6] at +0x4C
+                        int32_t weapon = *reinterpret_cast<const int32_t*>(td + 0x34 + i * 4);
+                        if (weapon == -1) break;
+                        auto r = tc_spotter::roundOf(weapon);
+                        if (r != tc_spotter::Round::None && *reinterpret_cast<const int32_t*>(td + 0x4C + i * 4) > 0)
+                            carried |= 1u << static_cast<int>(r);
+                    }
+                    auto selected = tc_spotter::roundOf(*reinterpret_cast<const int32_t*>(td + 0x80));
+                    auto round = tc_spotter::pickRound(type, selected, carried);
+                    SpatialAudioPlayVoiceFile(tc_spotter::cueClip(cue, type, round).c_str());
                 }
             }
         }

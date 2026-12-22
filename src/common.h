@@ -429,6 +429,7 @@ struct Config {
     bool keepAmmoAfterAiFire   = true;  // Keep a round selected after the AI gunner fires your tank's gun
     bool reservePoolForShells  = true;  // Keep the last 48 of 512 object slots free of smoke/dust effects
     bool radioChatter          = true;  // Friendly units make platoon-net radio calls (unused V5 phrases)
+    bool commanderVoice        = true;  // TC calls targets, traverse, steady/on and over/short in the gunner's sight
     bool radioSubtitles        = true;  // Show the last 5 radio calls as text, top-left
     bool disableJoystick       = true;  // Ignore joysticks/HOTAS/gamepads unless enabled
     char  joyDeviceName[128]   = "Auto"; // "Auto" or exact SDL3 joystick hardware name

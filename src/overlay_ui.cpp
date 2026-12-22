@@ -845,6 +845,8 @@ static void DrawSettingsWindow() {
             percent("Engines", g_cfg.audioEngineVol);
             percent("Crew and radio", g_cfg.audioVoiceVol);
             ImGui::EndDisabled();
+            changed |= ImGui::Checkbox("Commander's gunnery calls", &g_cfg.commanderVoice);
+            tip("Your commander calls targets and turret corrections, and where your misses land.");
             changed |= ImGui::Checkbox("Radio subtitles", &g_cfg.radioSubtitles);
             tip("Shows the last five radio calls in the top left corner.");
             if (audio) {

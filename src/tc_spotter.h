@@ -2,54 +2,105 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace m1::tc_spotter {
 
-// Drop-in WAV filenames under <gameRoot>\Sound\tc_spotter\ (or <gameRoot>\tc_spotter\).
-// When a file is absent, the hook still runs cleanly (sight cue + log line, no crash/silence hitch).
+// Commander (TC) spotter lines. PHRASE.txt documents the game's own crew clips: V2 loader, V3 gunner, V4 TC.
+// Whatever the TC really recorded is spliced from Game\speech at load time ("V4017+V4019"); only words he
+// never said ("Steady", "On", "Over", "Short") are drop-in files under <gameRoot>\Sound\tc_spotter\.
+// Missing files are silent: the state machine and the log carry on.
 enum class Cue : uint8_t {
     None = 0,
-    Target,
+    Target,        // fire command: "Gunner, sabot, tank!"
     TraverseLeft,
     TraverseRight,
     Steady,
     On,
-    Identified,
-    Up,
-    Down,
+    Identified,    // gunner: "Identified tank!"
     Over,
-    Remind, // native M1TP2 crew clock-direction reminder ("Tank, 2 o'clock!")
+    Short,
+    Remind,        // native M1TP2 crew clock-direction reminder ("Tank, right front!")
 };
-
-inline const char* cueFile(Cue c) {
-    switch (c) {
-        case Cue::Target:        return "target.wav";
-        case Cue::TraverseLeft:  return "traverse_left.wav";
-        case Cue::TraverseRight: return "traverse_right.wav";
-        case Cue::Steady:        return "steady.wav";
-        case Cue::On:            return "on.wav";
-        case Cue::Identified:    return "identified.wav";
-        case Cue::Up:            return "elevate_up.wav";
-        case Cue::Down:          return "depress_down.wav";
-        case Cue::Over:          return "over.wav";
-        default:                 return nullptr;
-    }
-}
 
 inline const char* cueLabel(Cue c) {
     switch (c) {
-        case Cue::Target:        return "TARGET";
+        case Cue::Target:        return "FIRE COMMAND";
         case Cue::TraverseLeft:  return "TRAVERSE LEFT";
         case Cue::TraverseRight: return "TRAVERSE RIGHT";
         case Cue::Steady:        return "STEADY";
         case Cue::On:            return "ON!";
         case Cue::Identified:    return "IDENTIFIED!";
-        case Cue::Up:            return "UP";
-        case Cue::Down:          return "DOWN";
         case Cue::Over:          return "OVER";
+        case Cue::Short:         return "SHORT";
         case Cue::Remind:        return "REMIND";
         default:                 return "";
     }
+}
+
+// Main-gun natures the TC can name, in the order of his clips V4002..V4005.
+enum class Round : int8_t { None = -1, Sabot = 0, Heat, Mpat, Staff };
+
+inline Round roundOf(int32_t weapon) { // rows of the weapon table at 0x46AE38
+    switch (weapon) {
+        case 22: case 26: return Round::Sabot;
+        case 23: case 27: return Round::Heat;
+        case 24:          return Round::Mpat;
+        case 25:          return Round::Staff;
+        default:          return Round::None;
+    }
+}
+
+// The round to call for a target: what is selected when it suits, else the best one still carried.
+// type is TGTTYPE from 0x416A60: 0 troops, 1 tank, 2 BMP, 3 vehicle, 4 aircraft, 5 helo.
+inline Round pickRound(int32_t type, Round selected, uint32_t carriedMask) {
+    static constexpr Round kTank[4]  = { Round::Sabot, Round::Staff, Round::Heat, Round::Mpat };
+    static constexpr Round kLight[4] = { Round::Heat, Round::Mpat, Round::Sabot, Round::Staff };
+    static constexpr Round kAir[4]   = { Round::Mpat, Round::Heat, Round::Sabot, Round::Staff };
+    const Round* order = type == 1 ? kTank : type >= 4 ? kAir : kLight;
+    int suitable = type >= 4 ? 1 : 2;
+    for (int i = 0; i < suitable; ++i)
+        if (selected != Round::None && order[i] == selected) return selected;
+    for (int i = 0; i < 4; ++i)
+        if (carriedMask & (1u << static_cast<int>(order[i]))) return order[i];
+    return Round::None;
+}
+
+// Clip spec for SpatialAudioPlayVoiceFile: "a+b+c" names stock Game\speech clips, "x.wav" a drop-in file.
+inline std::string cueClip(Cue c, int32_t type = -1, Round round = Round::None) {
+    static constexpr const char* kTcRound[4]    = { "V4002", "V4003", "V4004", "V4005" };
+    static constexpr const char* kTcType[6]     = { "V4010", "V4007", "V4008", "V4009", "V4011B", "V4011" };
+    static constexpr const char* kGunnerType[6] = { "V3002", "V3003", "V3004", "V3005A", "V3005B", "V3005C" };
+    int t = type >= 0 && type < 6 ? type : 3;
+    switch (c) {
+        case Cue::Target: {
+            std::string s = "V4001"; // "Gunner"
+            if (round != Round::None) s += std::string("+") + kTcRound[static_cast<int>(round)];
+            return s + "+" + kTcType[t];
+        }
+        case Cue::TraverseLeft:  return "V4017+V4019";
+        case Cue::TraverseRight: return "V4017+V4018";
+        case Cue::Steady:        return "steady.wav";
+        case Cue::On:            return "on.wav";
+        case Cue::Identified:    return std::string("V3001+") + kGunnerType[t];
+        case Cue::Over:          return "over.wav";
+        case Cue::Short:         return "short.wav";
+        default:                 return {};
+    }
+}
+
+// Where a missed main-gun round landed, seen from the tank: x/z metres relative to the player.
+// Only line misses are called; one that went wide to either side is not an elevation error.
+inline Cue observeMiss(float impactX, float impactZ, float targetX, float targetZ) {
+    float reach = std::sqrt(impactX * impactX + impactZ * impactZ);
+    float range = std::sqrt(targetX * targetX + targetZ * targetZ);
+    if (reach < 1.f || range < 50.f) return Cue::None;
+    float along   = (impactX * targetX + impactZ * targetZ) / range - range;
+    float lateral = std::fabs(impactX * targetZ - impactZ * targetX) / reach; // target to line of fire
+    if (lateral > std::max(8.f, range * 0.01f)) return Cue::None;
+    if (along > 8.f)  return Cue::Over;
+    if (along < -8.f) return Cue::Short;
+    return Cue::None;
 }
 
 inline float wrapDeg180(float deg) {
@@ -220,177 +271,190 @@ inline int chooseTargetIndex(const Candidate* cands, int count, uint32_t current
     return bestIdx;
 }
 
+// Who is on the intercom right now.
+enum class Voice : uint8_t { Idle, Own, Crew }; // nobody / one of the spotter lines / the game's crew or radio
+
 // Pure GHPC-style commander/spotter state machine (ticks at 100 Hz).
 // Positive yawErrDeg = target is clockwise (RIGHT) of gun; negative = LEFT.
-// Positive pitchErrDeg = target is ABOVE gun elevation; negative = BELOW.
+// "Steady" and "On" are timed from how fast the sight is closing on the target, and may cut "Traverse" short.
 struct Tracker {
     uint32_t targetId       = 0;
     uint32_t lastCallTick   = 0;
     uint32_t lastTargetTick = 0;
+    uint32_t switchTick     = 0;
     uint32_t onSinceTick    = 0;
     uint32_t offSinceTick   = 0;
+    uint32_t lostSinceTick  = 0;
+    uint32_t prevTick       = 0;
+    float    prevYaw        = 0.f;
+    float    closingDps     = 0.f;       // smoothed, + = sight is moving toward the target
     Cue      lastSpoken     = Cue::None;
-    Cue      traverseDir    = Cue::None; // sticky direction across rear ±180° seam
+    Cue      traverseDir    = Cue::None; // sticky direction across rear +-180 deg seam
+    bool     announcePending = false;
     bool     saidSteady     = false;
     bool     saidOn         = false;
-    bool     everOn         = false;     // true once gunner laid onto targetId
+    bool     everOn         = false;     // true once gunner has settled on targetId
     bool     saidIdentified = false;
     bool     remindedOff    = false;
 
-    static constexpr float    kMaxCalloutRangeM         = 2500.0f; // visual TC identification range
-    static constexpr float    kSteadyDeg                = 12.0f;
-    static constexpr float    kSteadyExitDeg            = 16.0f;   // deadband against knife-edge jitter
-    static constexpr float    kOnDeg                    = 3.5f;
-    static constexpr float    kOnExitDeg                = 6.0f;    // deadband against knife-edge jitter
-    static constexpr float    kRearLockDeg              = 150.0f;  // keep same traverse direction past ±150°
-    static constexpr float    kFarOffDeg                = 45.0f;   // past ±45° shortens off-target grace
-    static constexpr float    kPitchCallDeg             = 6.0f;
-    static constexpr uint32_t kMinCallGapTicks          = 250u;    // 2.5 s min gap between ANY two calls
-    static constexpr uint32_t kTargetToTraverseGapTicks = 95u;     // 0.95 s breath after "Target!" -> "Traverse!"
-    static constexpr uint32_t kIdentifiedDelayTicks     = 90u;     // 0.90 s after "On!" -> gunner "Identified!"
-    static constexpr uint32_t kOffTargetGraceTicks      = 600u;    // 6.0 s quiet grace when briefly slewing off
-    static constexpr uint32_t kFarOffGraceTicks         = 300u;    // 3.0 s grace when looking > 45 deg away
-    static constexpr uint32_t kRepeatTicks              = 450u;    // 4.5 s between repeated traverse calls
-    static constexpr uint32_t kTargetGapTicks           = 500u;    // 5.0 s min between new "Target!" calls
+    static constexpr float    kMaxCalloutRangeM    = 2500.0f; // visual TC identification range
+    static constexpr float    kOnDeg               = 3.5f;
+    static constexpr float    kOnMaxDeg            = 7.0f;    // widest "On!" lead at full traverse speed
+    static constexpr float    kOnExitDeg           = 6.0f;    // deadband against knife-edge jitter
+    static constexpr float    kOnLeadSec           = 0.12f;
+    static constexpr float    kSteadyDeg           = 8.0f;
+    static constexpr float    kSteadyMaxDeg        = 40.0f;
+    static constexpr float    kSteadyLeadSec       = 0.8f;    // word + reaction before reaching the target
+    static constexpr float    kMovingDps           = 4.0f;
+    static constexpr float    kRearLockDeg         = 150.0f;  // keep same traverse direction past +-150 deg
+    static constexpr float    kFarOffDeg           = 45.0f;   // past +-45 deg shortens off-target grace
+    static constexpr uint32_t kLostMemoryTicks     = 300u;    // target ducks behind cover: same engagement
+    static constexpr uint32_t kSettleTicks         = 50u;     // on target this long = laid, not passing through
+    static constexpr uint32_t kCutTraverseTicks    = 25u;
+    static constexpr uint32_t kSteadyWordTicks     = 40u;     // let "Steady" finish before "On!"
+    static constexpr uint32_t kBreathTicks         = 10u;
+    static constexpr uint32_t kCallGapTicks        = 60u;
+    static constexpr uint32_t kFlipGapTicks        = 120u;
+    static constexpr uint32_t kIdentifiedDelayTicks = 90u;
+    static constexpr uint32_t kStaleTicks          = 150u;    // a cue the crew talked over is dropped
+    static constexpr uint32_t kOffTargetGraceTicks = 600u;
+    static constexpr uint32_t kFarOffGraceTicks    = 300u;
+    static constexpr uint32_t kRepeatTicks         = 450u;    // repeated traverse calls while not turning
+    static constexpr uint32_t kTargetGapTicks      = 500u;    // min between fire commands
 
     void reset() { *this = {}; }
 
-    Cue update(uint32_t now, bool hasTarget, uint32_t id,
-               float yawErrDeg, float pitchErrDeg, bool& outAligned,
-               bool voiceBusy = false) {
+    Cue update(uint32_t now, bool hasTarget, uint32_t id, float yawErrDeg, bool& outAligned,
+               Voice voice = Voice::Idle) {
         outAligned = false;
         if (!hasTarget || !id) {
-            targetId    = 0;
-            onSinceTick = offSinceTick = 0;
-            lastSpoken  = Cue::None;
-            traverseDir = Cue::None;
-            saidSteady  = saidOn = everOn = saidIdentified = remindedOff = false;
+            if (!targetId) return Cue::None;
+            if (!lostSinceTick) lostSinceTick = now;
+            prevTick = 0;
+            if (now - lostSinceTick >= kLostMemoryTicks) startTarget(0, now);
             return Cue::None;
         }
-        float absYaw = std::fabs(yawErrDeg);
-        bool switched = (id != targetId);
-        if (switched) {
-            targetId       = id;
-            onSinceTick    = offSinceTick = 0;
-            traverseDir    = Cue::None;
-            saidSteady     = saidOn = everOn = saidIdentified = remindedOff = false;
-            lastSpoken     = Cue::None;
-            // Already aiming right at the newly prioritized threat: stay quiet and let the gunner engage!
-            if (absYaw <= kOnExitDeg) {
-                saidOn      = true;
-                everOn      = true;
-                saidSteady  = true;
-                onSinceTick = now;
-                outAligned  = true;
-                return Cue::None;
-            }
-            if (!voiceBusy &&
-                (lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks) &&
-                (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
-                lastTargetTick = now;
-                lastCallTick   = now;
-                lastSpoken     = Cue::Target;
-                return Cue::Target;
+        lostSinceTick = 0;
+        const float absYaw = std::fabs(yawErrDeg);
+        if (id != targetId) {
+            startTarget(id, now);
+            if (absYaw <= kOnExitDeg) { // already aiming at it: let the gunner engage
+                saidOn = everOn = saidSteady = true;
+            } else {
+                announcePending = lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks;
             }
         }
+        trackRate(now, yawErrDeg);
 
-        float onThresh     = saidOn     ? kOnExitDeg     : kOnDeg;
-        float steadyThresh = saidSteady ? kSteadyExitDeg : kSteadyDeg;
-
-        if (absYaw <= onThresh) {
-            outAligned   = true;
-            offSinceTick = 0;
-            remindedOff  = false;
-            traverseDir  = Cue::None;
-            if (!onSinceTick) onSinceTick = now;
-            if (voiceBusy) return Cue::None;
-            if (!everOn && !saidOn && (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
-                saidOn       = true;
-                everOn       = true;
-                saidSteady   = true;
-                onSinceTick  = now;
-                lastCallTick = now;
-                lastSpoken   = Cue::On;
-                return Cue::On;
-            }
-            // Gunner confirms "Identified!" once per target after briefly holding on-target.
-            if (everOn && !saidIdentified &&
-                now - onSinceTick >= kIdentifiedDelayTicks &&
-                (lastCallTick == 0 || now - lastCallTick >= kTargetToTraverseGapTicks)) {
-                saidIdentified = true;
-                lastCallTick   = now;
-                lastSpoken     = Cue::Identified;
-                return Cue::Identified;
-            }
-            if (saidOn && std::fabs(pitchErrDeg) >= kPitchCallDeg &&
-                (lastCallTick == 0 || now - lastCallTick >= kRepeatTicks)) {
-                lastCallTick = now;
-                lastSpoken   = (pitchErrDeg > 0.f) ? Cue::Up : Cue::Down;
-                return lastSpoken;
-            }
-            return Cue::None;
-        }
-
+        const float onDeg = saidOn ? std::max(kOnExitDeg, onLead()) : onLead();
+        if (absYaw <= onDeg) return onTarget(now, voice, outAligned);
         onSinceTick = 0;
+        if (everOn) return strayed(now, absYaw, voice);
+        if (saidOn) saidOn = saidSteady = false; // swung straight past it: guide them back
 
-        // If the gunner ALREADY laid onto this target, stay quiet during a brief slew-off;
-        // only give one calm clock-direction reminder if they stay away past the grace period.
-        if (everOn) {
-            if (!offSinceTick) offSinceTick = now;
-            uint32_t grace = (absYaw > kFarOffDeg) ? kFarOffGraceTicks : kOffTargetGraceTicks;
-            if (now - offSinceTick < grace) return Cue::None;
-            if (voiceBusy || remindedOff)   return Cue::None;
-            if (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks) {
-                remindedOff  = true;
-                lastCallTick = now;
-                lastSpoken   = Cue::Remind;
-                return Cue::Remind;
+        if (announcePending) {
+            if (voice == Voice::Idle && gap(now, kCallGapTicks)) {
+                announcePending = false;
+                lastTargetTick  = now;
+                return speak(now, Cue::Target);
+            }
+            if (now - switchTick < kStaleTicks) return Cue::None;
+            announcePending = false;
+        }
+
+        const bool closing = closingDps > kMovingDps;
+        if (closing && absYaw <= std::clamp(closingDps * kSteadyLeadSec, kSteadyDeg, kSteadyMaxDeg)) {
+            if (!saidSteady && canCutIn(now, voice)) {
+                saidSteady = true;
+                return speak(now, Cue::Steady);
             }
             return Cue::None;
         }
+        if (absYaw < kOnExitDeg) return Cue::None;
 
-        if (absYaw <= steadyThresh) {
-            saidOn = false;
-            traverseDir = Cue::None;
-            if (!voiceBusy && !saidSteady &&
-                (lastCallTick == 0 || now - lastCallTick >= kMinCallGapTicks)) {
-                saidSteady   = true;
-                lastCallTick = now;
-                lastSpoken   = Cue::Steady;
-                return Cue::Steady;
-            }
-            return Cue::None;
-        }
-
-        // Far off-axis: issue traverse left/right cue with rear-seam hysteresis and strict pacing.
-        saidSteady = saidOn = false;
         Cue dir = (yawErrDeg > 0.f) ? Cue::TraverseRight : Cue::TraverseLeft;
-        if (absYaw >= kRearLockDeg &&
-            (traverseDir == Cue::TraverseLeft || traverseDir == Cue::TraverseRight)) {
-            dir = traverseDir; // stay committed across ±180° instead of flipping left/right
-        }
+        if (absYaw >= kRearLockDeg && traverseDir != Cue::None) dir = traverseDir;
+        const bool newDir = dir != traverseDir;
+        if (!newDir && closing) return Cue::None; // turning the right way already
+        const uint32_t need = !newDir ? kRepeatTicks
+                            : lastSpoken == Cue::Target ? kBreathTicks
+                            : traverseDir != Cue::None ? kFlipGapTicks : kCallGapTicks;
+        if (voice != Voice::Idle || !gap(now, need)) return Cue::None;
         traverseDir = dir;
+        saidSteady  = false;
+        return speak(now, dir);
+    }
 
-        if (voiceBusy) return Cue::None;
-        // Let "Target!" flow cleanly into "Traverse left/right!" after a brief breath;
-        // keep full global gap on direction flips and full repeat gap on repeated calls.
-        uint32_t neededGap = (lastSpoken == dir) ? kRepeatTicks
-                           : (lastSpoken == Cue::Target) ? kTargetToTraverseGapTicks
-                           : kMinCallGapTicks;
-        if (lastCallTick == 0 || now - lastCallTick >= neededGap) {
-            lastCallTick = now;
-            lastSpoken   = dir;
-            return dir;
+    // A line spoken outside update() ("Over", "Short") still counts for pacing.
+    void noteSpoken(uint32_t now, Cue c) { speak(now, c); }
+
+private:
+    bool gap(uint32_t now, uint32_t ticks) const { return lastCallTick == 0 || now - lastCallTick >= ticks; }
+    Cue speak(uint32_t now, Cue c) { lastCallTick = now; lastSpoken = c; return c; }
+    float onLead() const { return std::clamp(closingDps * kOnLeadSec, kOnDeg, kOnMaxDeg); }
+
+    // Short time-critical words talk over our own "Traverse", never over the crew or a fire command.
+    bool canCutIn(uint32_t now, Voice voice) const {
+        if (voice == Voice::Crew) return false;
+        if (lastSpoken == Cue::Steady) return gap(now, kSteadyWordTicks);
+        bool traverse = lastSpoken == Cue::TraverseLeft || lastSpoken == Cue::TraverseRight;
+        return voice == Voice::Idle ? gap(now, kBreathTicks) : traverse && gap(now, kCutTraverseTicks);
+    }
+
+    void startTarget(uint32_t id, uint32_t now) {
+        targetId    = id;
+        switchTick  = now;
+        onSinceTick = offSinceTick = lostSinceTick = prevTick = 0;
+        closingDps  = 0.f;
+        traverseDir = Cue::None;
+        announcePending = saidSteady = saidOn = everOn = saidIdentified = remindedOff = false;
+    }
+
+    void trackRate(uint32_t now, float yaw) {
+        uint32_t dt = now - prevTick;
+        if (prevTick && dt == 0) return;
+        if (prevTick && dt <= 50u) {
+            float rate = wrapDeg180(yaw - prevYaw) * 100.f / static_cast<float>(dt);
+            float toward = prevYaw > 0.f ? -rate : rate;
+            closingDps += (toward - closingDps) * (static_cast<float>(dt) / (static_cast<float>(dt) + 6.f));
+        } else {
+            closingDps = 0.f;
+        }
+        prevTick = now;
+        prevYaw  = yaw;
+    }
+
+    Cue onTarget(uint32_t now, Voice voice, bool& outAligned) {
+        outAligned      = true;
+        offSinceTick    = 0;
+        remindedOff     = false;
+        announcePending = false;
+        if (!onSinceTick) onSinceTick = now;
+        const uint32_t held = now - onSinceTick;
+        if (!saidOn) {
+            if (canCutIn(now, voice)) {
+                saidOn = saidSteady = true;
+                return speak(now, Cue::On);
+            }
+            if (held >= kStaleTicks) saidOn = true;
+        }
+        if (saidOn && held >= kSettleTicks) everOn = true;
+        if (everOn && !saidIdentified && held >= kIdentifiedDelayTicks && voice == Voice::Idle &&
+            gap(now, kCallGapTicks)) {
+            saidIdentified = true;
+            return speak(now, Cue::Identified);
         }
         return Cue::None;
     }
 
-    // Hook for post-shot observation callouts (e.g. "Over!").
-    Cue onRoundFired(uint32_t now) {
-        if (!targetId || (lastCallTick != 0 && now - lastCallTick < 120u)) return Cue::None;
-        lastCallTick = now;
-        lastSpoken   = Cue::Over;
-        return Cue::Over;
+    // Laid once, now looking elsewhere: stay quiet, then one calm clock-direction reminder.
+    Cue strayed(uint32_t now, float absYaw, Voice voice) {
+        if (!offSinceTick) offSinceTick = now;
+        uint32_t grace = (absYaw > kFarOffDeg) ? kFarOffGraceTicks : kOffTargetGraceTicks;
+        if (now - offSinceTick < grace || remindedOff || voice != Voice::Idle || !gap(now, kCallGapTicks))
+            return Cue::None;
+        remindedOff = true;
+        return speak(now, Cue::Remind);
     }
 };
 

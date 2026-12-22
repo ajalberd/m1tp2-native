@@ -6,6 +6,8 @@
 #include "radio_chatter.h"
 #include "forest_cover.h"
 #include "vehicle_shape.h"
+#include "spatial_audio.h"
+#include "realistic_sight.h"
 #include "crew.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
@@ -176,7 +178,7 @@ bool SpeechIdle() {
     for (int i = 0; i < 8; ++i) {
         if (mem<int32_t>(addr::g_SpeechSlots + i * 200) != 0) return false;
     }
-    return true;
+    return SpatialAudioVoiceTicksLeft() == 0;
 }
 
 const char* CsName(int32_t cs) { return (cs >= 0 && cs < 24) ? kCallsign[cs] : "?"; }
@@ -577,6 +579,8 @@ int32_t SpeechTail(int except, bool startedOnly) {
         if (startedOnly && TokenTick(i, 0) > now) continue;
         tail = std::max(tail, SlotEnd(i));
     }
+    // The TC's spotter lines go through our own mixer, not a speech slot.
+    if (int32_t left = SpatialAudioVoiceTicksLeft()) tail = std::max(tail, now + left);
     return tail;
 }
 
@@ -1315,6 +1319,7 @@ void RadioNoteProjectile(void* obj) {
     if (range::active()) range::shot(g_currentShooter, Rd<uint32_t>(static_cast<const uint8_t*>(obj),0), g_currentAmmo);
     g_projOwners[g_projHead] = ProjOwner{ Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter };
     g_projHead = (g_projHead + 1) & 255;
+    TcSpotterOnShot(Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter, g_currentAmmo);
     if (g_currentAmmo == 24) {
         damage::noteMpatShell(Rd<uint32_t>(static_cast<const uint8_t*>(obj), 0x00),
                               static_cast<uint32_t>(g_currentShooter));
@@ -1462,6 +1467,12 @@ void RadioObjectiveComplete(bool won) {
     // A slot's sounds are cut off at its end tick.
     if (slot >= 0) SlotEnd(slot) = TokenTick(slot, won ? 6 : 7) + (won ? 105 : 75);
     LogPrintf("[RADIO] objective call (phrase %d) in %d ms: %s\n", phrase, delay * 10, text);
+}
+
+bool SpeechCrewTalking(int32_t aheadTicks) {
+    for (int i = 0; i < 8; ++i)
+        if (SlotActive(i) && TokenTick(i, 0) <= RealNow() + aheadTicks) return true;
+    return false;
 }
 
 int32_t g_pausedAt = 0;

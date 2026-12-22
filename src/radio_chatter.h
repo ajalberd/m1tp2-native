@@ -41,6 +41,9 @@ int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, i
 // Command congratulates the company on an objective; won: battalion, on the one that wins the mission.
 void RadioObjectiveComplete(bool won);
 
+// True while the crew or radio is talking, or is about to within aheadTicks (1/100 s).
+bool SpeechCrewTalking(int32_t aheadTicks);
+
 // Game pause (0x4810F0) entered/left: queued speech and subtitles wait out the pause.
 void RadioOnPauseChanged(bool paused);
 
