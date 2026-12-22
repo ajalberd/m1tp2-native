@@ -363,8 +363,7 @@ enum BallisticLeadOpt : int {
 
 enum CampaignModeOpt : int {
     CAMPAIGN_ORIGINAL = 0, // Stock 1998 campaign battles
-    CAMPAIGN_ENHANCED = 1, // Campaign Director v2
-    CAMPAIGN_DYNAMIC  = 2, // Dynamic Campaign: formations, sectors, mission board, rest/refit & AI
+    CAMPAIGN_DYNAMIC  = 2, // Formations, sectors, mission board and enemy AI. 1 was Enhanced, dropped in v2.0
 };
 
 // Players change the fields listed in settings.h. The rest keep these values in every game;
@@ -416,9 +415,8 @@ struct Config {
     bool enableMods            = true;  // Enable native mods/ VFS override loader
     bool fixCampaignFrontBug   = true;  // Fix 1998 AI-front /10 bug at 0x42A395
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
-    bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
     bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
-    int  campaignMode          = CAMPAIGN_DYNAMIC; // 0=Original, 1=Enhanced, 2=Dynamic
+    int  campaignMode          = CAMPAIGN_DYNAMIC; // 0=Original, 2=Dynamic
     int  campaignStyle = 0; // See campaign_ui::Style
     int  campaignZoom = 100;
     int  ammoLoad[4] = {20, 12, 4, 4}; // sabot, HEAT, MPAT, STAFF per tank, see loadout.h

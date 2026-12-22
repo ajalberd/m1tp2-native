@@ -63,7 +63,7 @@ struct LauncherCfg {
     bool  showLauncherOnStartup = true;
     bool  checkForUpdates       = true;
     bool  enableMods            = true;
-    int   campaignMode          = 2;    // 0=Original, 1=Enhanced, 2=Dynamic
+    int   campaignMode          = 2;    // 0=Original, 2=Dynamic
     int   campaignStyle         = 0;
     int   campaignZoom          = 100;
     int   ammoLoad[4]           = {20, 12, 4, 4};
@@ -1332,9 +1332,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::BeginGroup();
                         heading("CAMPAIGN");
                         ImGui::SetNextItemWidth(w);
-                        ImGui::Combo("Mode", &cfg.campaignMode, "Original 1998\0Enhanced\0Dynamic\0");
+                        int mode = cfg.campaignMode ? 0 : 1;
+                        if (ImGui::Combo("Mode", &mode, "Dynamic\0Original 1998\0")) cfg.campaignMode = mode ? 0 : 2;
                         tip("Original 1998: the stock campaign.\n"
-                            "Enhanced: new missions on the stock campaign.\n"
                             "Dynamic: a sector map with battalions, supply and intel that carry over between battles.");
                         ImGui::Spacing();
                         heading("CONTROLS");

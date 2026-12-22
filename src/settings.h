@@ -48,7 +48,7 @@ template <class C> void read(C& c, const char* key, const char* val) {
     on("ShowLauncherOnStartup", c.showLauncherOnStartup);
     on("CheckForUpdates", c.checkForUpdates);
     on("EnableMods", c.enableMods);
-    number("CampaignMode", c.campaignMode, 0, 2);
+    if (is("CampaignMode")) c.campaignMode = std::atoi(val) ? 2 : 0; // 1 was Enhanced
     number("CampaignStyle", c.campaignStyle, 0, campaign_ui::StyleCount - 1);
     number("CampaignZoom", c.campaignZoom, 80, 150);
     if (loadout::Load load; is("AmmoLoad") && loadout::parse(val, load)) std::copy_n(load.n, 4, c.ammoLoad);
@@ -122,7 +122,7 @@ template <class C> void write(FILE* f, const C& c) {
     num("JoyBtn2", c.joyBtn2);
     num("JoyBtn3", c.joyBtn3);
     num("JoyBtn4", c.joyBtn4);
-    note("Campaign. CampaignMode: 0 = Original 1998, 1 = Enhanced, 2 = Dynamic");
+    note("Campaign. CampaignMode: 0 = Original 1998, 2 = Dynamic");
     num("CampaignMode", c.campaignMode);
     num("CampaignStyle", c.campaignStyle);
     num("CampaignZoom", c.campaignZoom);

@@ -662,7 +662,7 @@ static void __cdecl Hook_PostObjectsLoad() {
     g_pendingSite = DynamicSiteReq{};
     LeaveCriticalSection(&g_dirLock);
 
-    if (req.valid && ((g_cfg.enhancedCampaignMissions && CampaignIsActive()) || !g_lanOrders.empty())) {
+    if (req.valid && ((g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive()) || !g_lanOrders.empty())) {
         // Safety belt: if a live custom objective site (SAM/FOB/Depot/Berm) touches a dense-forest triangle
         // in the active 64x64 grid, clear that triangle to open meadow before PostObjectsLoad builds decals & trees!
         const int tileSz = *reinterpret_cast<const int*>(addr::g_WorldTileSize);
@@ -2901,7 +2901,7 @@ static char g_customOpsOrdersBuf[4096] = {};
 
 static void* __cdecl Hook_RenderOpsOrdersSurface(const char* stockText) {
     const char* textToUse = stockText;
-    if (!g_lanOrders.empty() || (g_cfg.enhancedCampaignMissions && CampaignIsActive() && !NetLanSessionActive())) {
+    if (!g_lanOrders.empty() || (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive() && !NetLanSessionActive())) {
         const char* custom = g_lanOrders.empty() ? CampaignDirectorBuildOpsOrdersText(stockText) : g_lanOrders.c_str();
         if (custom && custom[0]) {
             size_t len = std::strlen(custom) + 1;
@@ -2960,7 +2960,7 @@ void CampaignDirectorOnBattleWrite() {
 }
 
 void CampaignDirectorOnBriefingEnter() {
-    if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive()) return;
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     const std::string& root = GetGameRoot();
@@ -2972,7 +2972,7 @@ void CampaignDirectorOnBriefingEnter() {
 
 std::string CampaignDirectorMaybeRedirectRead(const std::string& origPath, const std::string& gameRoot) {
     if (NetLanSessionActive()) return g_lanOrders.empty() ? std::string{} : g_cachedRedirect;
-    if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return {};
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive()) return {};
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     std::string res;
@@ -2991,7 +2991,7 @@ int CampaignDirectorFuelBurned() { return std::exchange(g_fuelBurned, 0); }
 
 int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
     g_fuelBurned = 0;
-    if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return 0;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive()) return 0;
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     EnsureTheaterLoadedLocked();
@@ -3198,7 +3198,7 @@ int CampaignDirectorCaptureAirLosses() {
 }
 
 void CampaignDirectorTick3D() {
-    if (!g_cfg.enhancedCampaignMissions || !g_stats.inGlide3D || !CampaignIsActive()) return;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !g_stats.inGlide3D || !CampaignIsActive()) return;
     uint32_t nowMs = GetTickCount();
     if (nowMs - g_lastHvtTickMs < 500u) return;
     g_lastHvtTickMs = nowMs;

@@ -122,7 +122,7 @@ In single player, direct speed keys and vehicle stop take manual control like th
 
 ## Campaign counterattacks
 
-With **Enhanced Campaign Missions** enabled, native defense turns always take priority. After two completed operations, an enemy breakthrough or a flank pulling back can trigger a defense board. After three, an advance on your own front can provoke a counterattack. Fuel and artillery raids suppress those early triggers. After four operations without a defensive response, enemy reserves regroup regardless. The briefing shows the reason. Opening the briefing again does not consume the turn.
+Native defense turns always take priority. After two completed operations, an enemy breakthrough or a flank pulling back can trigger a defense board. After three, an advance on your own front can provoke a counterattack. Fuel and artillery raids suppress those early triggers. After four operations without a defensive response, enemy reserves regroup regardless. The briefing shows the reason. Opening the briefing again does not consume the turn.
 
 Choose a fighting delay, a spoiling raid against enemy air defenses or artillery, or a fortified position. Both defenses mark the same 1 km objective for both sides. Reserves stage before moving up. Completing either defense or winning the spoiling raid resets the counter. Version 3 of `m1tp2_theater_state.bin` reads version 1 and 2 records and tracks aviation strength by commander. The native campaign save format is unchanged.
 

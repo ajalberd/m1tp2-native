@@ -1224,6 +1224,9 @@ static void checkSettings(const std::filesystem::path& work) {
     feed(again,text.c_str());
     assert(again.msaaSamples==2 && again.campaignMode==2 && again.gamma==1.6f && !std::strcmp(again.netPlayerName,"Red One"));
 
+    for (auto old:{"CampaignMode = 1","CampaignMode = 2"}) { m1::Config u{}; u.campaignMode=0; feed(u,old); assert(u.campaignMode==m1::CAMPAIGN_DYNAMIC); }
+    { m1::Config u{}; feed(u,"CampaignMode = 0"); assert(u.campaignMode==m1::CAMPAIGN_ORIGINAL); }
+
     // game.cfg: music is the player's, the renderer is not, and the names behind them stay.
     int v[4]={0,0,0,0}; char names[18]="HOSTNAME";
     f=std::fopen(cfg.c_str(),"wb"); assert(f); std::fwrite(v,4,4,f); std::fwrite(names,1,18,f); std::fclose(f);

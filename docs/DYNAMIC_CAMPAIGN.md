@@ -13,7 +13,7 @@ This is a living document. Every system lists its status, what has been verified
 1. **One continuous war.** Losses, wrecks, captured towns and depleted enemy formations carry forward.
 2. **Choices with costs.** You can't take every mission. Resting, waiting for a tank and pushing on short-handed are all real options with real consequences.
 3. **Stay a tank sim.** The strategic layer frames battles. It never replaces them.
-4. **Don't break what works.** Lives behind a launcher option: *Original*, *Enhanced* (current director) and *Dynamic*. Native saves stay loadable.
+4. **Don't break what works.** Lives behind a launcher option: *Original* or *Dynamic*. The interim *Enhanced* mode was dropped in v2.0. Native saves stay loadable.
 5. **Testable headless.** The strategic engine runs without the renderer so thousands of campaigns can be auto-simulated for balance.
 
 ## 2. The core loop (first playable target)
@@ -183,13 +183,13 @@ Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 →
 
 ### 5.4 Mission board & Dynamic mode — ✅ (Phase 4, 2026-12-19)
 
-- **Launcher & F12 mode switch:** `CampaignMode` in `m1tp2_recomp.ini` (`0 = Original`, `1 = Enhanced`, `2 = Dynamic`, the default).
+- **Launcher & F12 mode switch:** `CampaignMode` in `m1tp2_recomp.ini` (`0 = Original`, `2 = Dynamic`, the default). `1` was Enhanced and now means Dynamic.
 - **Dynamic Mission Board** (`src/dynamic_engine.h`, persisted in v3 save): 3–4 missions emerge from active frontline sectors and real formations, showing **intel confidence %** with fuzzy enemy counts, **expiration timers** in hours, **CP rewards**, and **stated consequences**. Ignored urgent missions expire on the 6-hour clock and drop sector control; quiet secondary sectors leave allied units to hold them via offscreen resolution.
 - **Live battle integration:** in *Dynamic* mode, `campaign_director.cpp` calls `dynamic::planEnemyPlatoons()` so generated `m1tp2_director_battle.txt` files spawn real platoons from the engaged RED formation's remaining inventory.
 
 #### Full-window command screen
 
-With the interactive ops board enabled, Enhanced and Dynamic open a full-window planning screen before the native briefing. Press **A** for Night ops, **B** for Atlas or **C** for Terminal. Dynamic also offers **D** for a paper Field map, **E** for Night map, **F** for shaded Relief, and **G** for **Classic 98** (1998 M1TP2-inspired olive/yellow-amber topo style with hypsometric elevation, stippled pine forests, `treerun.dat` hedgerows, steel-blue/tan roads, white town markers, and rectangular NATO/OPFOR counters with echelon pips). The header buttons switch styles. Use **+** or **-** to adjust text between 80% and 150% of the automatic size. Click the percentage to reset it. The game and launcher preserve `CampaignStyle` (0 through 6) and `CampaignZoom` in the INI. The main gun mix picked under **Main gun ammo** is kept as `AmmoLoad` (sabot, HEAT, MPAT, STAFF, 40 in all, at least 4 sabot and at most 8 STAFF). Small windows stack the panels and scroll between the fixed header and footer. On ultrawide displays, the detailed maps can show the briefing beside the operations list.
+Dynamic opens a full-window planning screen before the native briefing. Press **A** for Night ops, **B** for Atlas or **C** for Terminal. Dynamic also offers **D** for a paper Field map, **E** for Night map, **F** for shaded Relief, and **G** for **Classic 98** (1998 M1TP2-inspired olive/yellow-amber topo style with hypsometric elevation, stippled pine forests, `treerun.dat` hedgerows, steel-blue/tan roads, white town markers, and rectangular NATO/OPFOR counters with echelon pips). The header buttons switch styles. Use **+** or **-** to adjust text between 80% and 150% of the automatic size. Click the percentage to reset it. The game and launcher preserve `CampaignStyle` (0 through 6) and `CampaignZoom` in the INI. The main gun mix picked under **Main gun ammo** is kept as `AmmoLoad` (sabot, HEAT, MPAT, STAFF, 40 in all, at least 4 sabot and at most 8 STAFF). Small windows stack the panels and scroll between the fixed header and footer. On ultrawide displays, the detailed maps can show the briefing beside the operations list.
 
 Use **1–4** or click an operation to select it. In Dynamic, click a sector to choose that corridor's operation. Hover for full names, formations and sector status. **Briefing** shows the tactical objective, support, air defenses and campaign events. **Task force** has presets and custom attachments. Right-click a unit to remove it. **Enter** or a double-click on an operation opens orders. **Esc** goes back.
 
@@ -333,6 +333,7 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-22 | Fuel stocks and the Intel page (`src/war_ledger.h`). Save version 4 appends a 904-byte `WarLedger` to each slot (1,984 to 2,888 bytes); v1 to v3 files still load and start at 75% fuel. Income comes from depots, refineries (Iraq sectors 4, 5, 14) and, outside Iraq, rear railheads, scaled to what a side held at the start. `DynamicCampaignSlot::fuelShort` is true below 30%, or while a raid's `fuelDegradedTurns` lasts. The record keeps 64 samples and doubles its spacing when full. `estimate()` always contains the true value. In 2,000-run simulations Iraq win rates move by under 3 points; in Poland NATO wins 2 to 7 points more often. |
 | 2026-12-22 | The final battle always has artillery and, unless a storm grounds them, attack helicopters even with SAMs active. A stock mortar section (platoon 106) no longer blocks the howitzers or MLRS a mission brings. OPFOR night scatter starts at 200 m instead of 350 m and is wider between 600 and 1,300 m. |
 | 2026-12-22 | Player settings cut to one list in `src/settings.h`, shared by the launcher and F12. World, damage, AI and sight options are fixed; `M1TP2_DEV=1` still reads them from the INI for tests. The launcher's front page and Campaign Report show the Dynamic war from the save (`src/war_status.h`, read only). |
+| 2026-12-22 | Enhanced mode and its planning board removed. The Director stays as the battle builder under Dynamic. `CampaignMode = 1` in an older INI loads as Dynamic. |
 
 ## Recorded Follow-Ups / Backlog (2026-12-20)
 

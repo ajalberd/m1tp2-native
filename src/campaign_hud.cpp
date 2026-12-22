@@ -242,7 +242,7 @@ static void SyncDynamicEnter() {
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid) return;
-    if (g_cfg.enhancedCampaignMissions) {
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
         DirectorTheaterSummary th{};
         CampaignDirectorGetTheaterSummary(th);
         if (th.valid) {
@@ -287,7 +287,7 @@ int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && dynamic::hasUnshownReport()) {
         OverlayRunCampaignUpdateModal();
     }
-    if (g_cfg.enhancedCampaignMissions && g_cfg.interactiveOpsBoard) {
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && g_cfg.interactiveOpsBoard) {
         if (!OverlayRunMissionSelectModal()) {
             return 0;
         }
@@ -352,7 +352,7 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
     CampaignSnapshot after{};
     CampaignGetSnapshot(after);
     if (after.valid) {
-        if (g_cfg.enhancedCampaignMissions) {
+        if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
             DirectorTheaterSummary th{};
             CampaignDirectorGetTheaterSummary(th);
             if (th.valid) {

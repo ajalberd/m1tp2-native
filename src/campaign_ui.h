@@ -55,7 +55,7 @@ struct CoopSeatView {
 
 struct Input {
     const DirectorBoardState& board;
-    const dynamic::DynamicCampaignSlot* strategic; // null on the Enhanced board
+    const dynamic::DynamicCampaignSlot* strategic; // required
     const char* worldDir;
     const RequisitionUnit* catalog;
     int units;

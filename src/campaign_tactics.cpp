@@ -228,7 +228,7 @@ void enableWorker() { worker=true; }
 void start() {
     count=nextScan=0;
     active=installed && !NetLanSessionActive() &&
-           (worker || (g_cfg.realisticCombatAI && g_cfg.enhancedCampaignMissions && CampaignIsActive()));
+           (worker || (g_cfg.realisticCombatAI && g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive()));
     if (active) LogPrintf("[TACTICS] Local platoon maneuvers enabled\n");
 }
 void end() { active=false; }

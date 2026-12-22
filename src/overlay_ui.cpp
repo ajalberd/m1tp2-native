@@ -295,7 +295,7 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         ImGui::Separator();
         DirectorTheaterSummary th{};
         CampaignDirectorGetTheaterSummary(th);
-        if (th.valid && g_cfg.enhancedCampaignMissions) {
+        if (th.valid && g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
             ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater");
             if (th.iadsStatus == 2 && th.iadsTurns > 0) {
                 ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "SAMs suppressed for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
@@ -336,22 +336,12 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             if (op.hvts[0])        ImGui::TextWrapped("Targets: %s", op.hvts);
             if (op.allies[0])      ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
             if (op.rewardNote[0]) {
-                if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
-                    dynamic::ActiveMission am{};
-                    if (dynamic::activeMission(am))
-                        ImGui::TextWrapped("Reward: +%d CP (%s)", am.rewardCp, am.sectorName);
-                } else {
-                    ImGui::TextWrapped("Reward: %s", op.rewardNote);
-                }
+                dynamic::ActiveMission am{};
+                if (dynamic::activeMission(am))
+                    ImGui::TextWrapped("Reward: +%d CP (%s)", am.rewardCp, am.sectorName);
             }
             ImGui::Separator();
         }
-        ImGui::TextColored(g_cfg.fixCampaignFrontBug ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
-                                                     : ImVec4(0.98f, 0.72f, 0.26f, 1.0f),
-                           g_cfg.fixCampaignFrontBug ? "AI Fronts: Balanced (/10)" : "AI Fronts: 1998 Stock Bug");
-        ImGui::TextColored(g_cfg.enhancedCampaignMissions ? ImVec4(0.42f, 0.95f, 0.55f, 1.0f)
-                                                          : ImVec4(0.62f, 0.68f, 0.64f, 1.0f),
-                           g_cfg.enhancedCampaignMissions ? "Campaign Director: Active" : "Campaign Director: Stock");
         dynamic::drawSidebarSummary();
         ImGui::TextDisabled("F12 for settings");
     }
@@ -438,7 +428,10 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return;
     }
     dynamic::DynamicCampaignSlot slot{};
-    bool dynamicMode = g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.worldInitialized;
+    if (!dynamic::current(slot) || !slot.worldInitialized) {
+        g_missionModalState = lanSession ? 3 : 2;
+        return;
+    }
     const auto& offer = board.offers[board.selectedIdx];
     RequisitionUnit catalog[20]{};
     int count =
@@ -446,7 +439,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     auto dir = damage::gameFile("World\\") + board.world + "\\";
     BattleLayoutPreview battlePreview{};
     bool hasPreview = CampaignDirectorGetBattlePreview(battlePreview);
-    if (hasPreview && dynamicMode) {
+    if (hasPreview) {
         int mi = campaign_ui::selectedMission(slot);
         if (mi >= 0 && mi < dynamic::kMaxMissions && slot.missions[mi].valid) {
             const auto& dm = slot.missions[mi];
@@ -457,7 +450,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
                               slot.formations[dm.redFormation].name);
         }
     }
-    campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count,
+    campaign_ui::Input input{board, &slot, dir.c_str(), catalog, count,
                              lanCoop ? 15u : deploy::requested()};
     input.coopLan = lanCoop;
     if (lanCoop) {
@@ -485,7 +478,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         }
     }
     dynamic::LastBattleReport lastRep{};
-    if (dynamicMode && dynamic::lastReport(lastRep)) input.lastReport = &lastRep;
+    if (dynamic::lastReport(lastRep)) input.lastReport = &lastRep;
     if (hasPreview) input.preview = &battlePreview;
     input.resolveWorldFile = [](const char* dir, const char* world, const char* name) {
         std::string path;
@@ -493,7 +486,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return std::string(dir) + name;
     };
     damage::Repairs rep{};
-    if (dynamicMode && !lanCoop && damage::campaignRepairs(rep)) {
+    if (!lanCoop && damage::campaignRepairs(rep)) {
         dynamic::spending::advanceTo(rep, slot.clock.nativeHours);
         input.damaged = g_cfg.enhancedDamage && std::any_of(rep.tank, rep.tank + 4,
                                                            [](const auto& w) { return w.pending(); });
@@ -545,21 +538,17 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return;
     }
     if (action.mission >= 0) {
-        if (dynamicMode) {
-            dynamic::selectMission(action.mission);
-            if (action.mission < dynamic::kMaxMissions && slot.missions[action.mission].valid) {
-                int matched = campaign_ui::matchDirectorOffer(board, slot.missions[action.mission]);
-                if (matched >= 0) CampaignDirectorSelectOffer(matched);
-                if (action.mission != campaign_ui::selectedMission(slot)) {
-                    g_rushRepairs = false;
-                    CampaignDirectorSetSupport(0);
-                    if (matched == board.selectedIdx && board.reqSpent > board.reqBudget)
-                        CampaignDirectorApplyRequisitionPreset(0);
-                    return;
-                }
+        dynamic::selectMission(action.mission);
+        if (action.mission < dynamic::kMaxMissions && slot.missions[action.mission].valid) {
+            int matched = campaign_ui::matchDirectorOffer(board, slot.missions[action.mission]);
+            if (matched >= 0) CampaignDirectorSelectOffer(matched);
+            if (action.mission != campaign_ui::selectedMission(slot)) {
+                g_rushRepairs = false;
+                CampaignDirectorSetSupport(0);
+                if (matched == board.selectedIdx && board.reqSpent > board.reqBudget)
+                    CampaignDirectorApplyRequisitionPreset(0);
+                return;
             }
-        } else {
-            CampaignDirectorSelectOffer(action.mission % board.offerCount);
         }
     }
     if (action.preset >= 0) CampaignDirectorApplyRequisitionPreset(action.preset);
@@ -600,31 +589,24 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
             OverlayShowToast("Task force clamped to included LAN co-op budget. Review and launch again.", 4500);
             return;
         }
-        if (dynamicMode) {
-            dynamic::ActiveMission am{};
-            if (!dynamic::commitSelectedMission(&am)) {
-                if (lanCoop) OverlayShowToast("Unable to commit selected operation.", 4500);
+        dynamic::ActiveMission am{};
+        if (!dynamic::commitSelectedMission(&am)) {
+            if (lanCoop) OverlayShowToast("Unable to commit selected operation.", 4500);
+            return;
+        }
+        CampaignSetPlayerFront(am.front);
+        CampaignSyncNativeFronts();
+        const bool built = CampaignDirectorRebuildForSelectedMission();
+        if (lanCoop) {
+            if (!built) {
+                OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
                 return;
             }
-            CampaignSetPlayerFront(am.front);
-            CampaignSyncNativeFronts();
-            const bool built = CampaignDirectorRebuildForSelectedMission();
-            if (lanCoop) {
-                if (!built) {
-                    OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
-                    return;
-                }
-            } else {
-                const int extra = std::max(0, board.reqSpent - board.reqBudget);
-                if ((extra || input.rushRepairs || board.support) &&
-                    (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
-                    OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
-                    return;
-                }
-            }
-        } else if (lanCoop) {
-            if (!CampaignDirectorRebuildForSelectedMission()) {
-                OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
+        } else {
+            const int extra = std::max(0, board.reqSpent - board.reqBudget);
+            if ((extra || input.rushRepairs || board.support) &&
+                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
+                OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
                 return;
             }
         }
@@ -893,12 +875,12 @@ static void DrawSettingsWindow() {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Game")) {
-            if (ImGui::Combo("Campaign", &g_cfg.campaignMode, "Original 1998\0Enhanced\0Dynamic\0")) {
-                g_cfg.enhancedCampaignMissions = g_cfg.campaignMode != CAMPAIGN_ORIGINAL;
+            int mode = g_cfg.campaignMode == CAMPAIGN_ORIGINAL;
+            if (ImGui::Combo("Campaign", &mode, "Dynamic\0Original 1998\0")) {
+                g_cfg.campaignMode = mode ? CAMPAIGN_ORIGINAL : CAMPAIGN_DYNAMIC;
                 changed = true;
             }
             tip("Original 1998: the stock campaign.\n"
-                "Enhanced: new missions on the stock campaign.\n"
                 "Dynamic: a sector map with battalions, supply and intel that carry over between battles.\n"
                 "Takes effect at the next campaign screen.");
             changed |= ImGui::Checkbox("Skip the intro videos", &g_cfg.skipIntro);

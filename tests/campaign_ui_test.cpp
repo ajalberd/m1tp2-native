@@ -293,9 +293,6 @@ int main(int argc, char** argv) {
     assert(click(580, 240).delta == 1);
     assert(click(580, 240, ImGuiMouseButton_Right).delta == -1);
     assert(state.economy.commandPoints == 4);
-    input.strategic = nullptr;
-    assert(click(580, 240).delta == 0);
-    input.strategic = &state;
     input.damaged = true;
     state.economy.salvage = 3;
     assert(!click(42, 210).toggleRepairs);
@@ -749,12 +746,6 @@ int main(int argc, char** argv) {
     assert(key(ImGuiKey_KeypadEnter).accept);
     state = original;
     style = 0;
-    input.strategic = nullptr;
-    render(1280, 720, "enhanced");
-    key(ImGuiKey_D);
-    assert(style == 0);
-    assert(key(ImGuiKey_3).mission == 2);
-    assert(key(ImGuiKey_4).mission == -1);
     // Native LAN co-op host planning: standard mission choice, included requisition budget,
     // all 4 tanks locked, host rest & recon enabled; paid extra req, support, rush repairs,
     // custom ammo loadout and short-handed deployment disabled/hidden.

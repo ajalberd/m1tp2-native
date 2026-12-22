@@ -423,8 +423,8 @@ int __cdecl start(void* camp,void* data) {
         !camp || static_cast<int*>(camp)[8]!=2) return distribute(camp,data);
     NetLanCancelMission();
     reset();
-    if (!installed || !g_cfg.enhancedCampaignMissions)
-        return cancel("Dynamic co-op requires the Campaign Director and matching game version.");
+    if (!installed)
+        return cancel("Dynamic co-op could not start on this game version.");
     NetLanStatus players{};
     NetLanGetStatus(players);
     if (players.numPlayers<1 || players.numPlayers>4)

@@ -260,7 +260,6 @@ void LoadConfig() {
             if (settings::split(line, key, val) && val[0]) ReadFixedSetting(key, val);
     }
     std::fclose(f);
-    g_cfg.enhancedCampaignMissions = g_cfg.campaignMode != CAMPAIGN_ORIGINAL;
     LogPrintf("[CFG] Loaded m1tp2_recomp.ini (%dx%d fs=%d msaa=%dx light=%d campaign=%d skipIntro=%d%s)\n",
               g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.msaaSamples,
               g_cfg.lightGraphics, g_cfg.campaignMode, g_cfg.skipIntro, fixed ? ", dev" : "");

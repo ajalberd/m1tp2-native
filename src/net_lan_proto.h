@@ -50,7 +50,7 @@ struct SeatAdvert {
 };
 
 struct CampaignAdvert {
-    uint8_t    campaignMode; // 0=Classic, 1=Enhanced, 2=Dynamic
+    uint8_t    campaignMode; // 0=Classic, 2=Dynamic
     uint8_t    theater;      // 0=unknown, 1=Poland, ...
     uint8_t    allowDamaged; // 0=healthy only, 1=damaged allowed
     uint8_t    inBattle;     // 0=lobby/menu, 1=in battle
@@ -110,7 +110,6 @@ inline const char* SeatStatusLabel(uint8_t st) {
 inline const char* CampaignModeLabel(uint8_t mode) {
     switch (mode) {
         case 2:  return "Dynamic";
-        case 1:  return "Enhanced";
         default: return "Classic";
     }
 }
