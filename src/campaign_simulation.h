@@ -84,7 +84,10 @@ struct CampaignSimulation {
     }
 
     void measure() {
-        result.outcome = evaluateTheaterOutcome(state.sectors, state.formations, result.blueSectors, result.redSectors);
+        evaluateTheaterOutcome(state.sectors, state.formations, result.blueSectors, result.redSectors);
+        const War war = state.war();
+        result.outcome = war == War::Won ? TheaterOutcome::NatoVictory : war == War::Lost ? TheaterOutcome::OpforVictory
+                                                                                          : TheaterOutcome::Ongoing;
         result.contested = kMaxSectors - result.blueSectors - result.redSectors;
         result.blueVehicles = result.redVehicles = 0;
         for (const auto& f : state.formations) {
@@ -171,6 +174,18 @@ struct CampaignSimulation {
             attached = battle.won ? 3 + draw(9) : draw(5);
             battle.blueTotal = battle.won ? draw(3) : 1 + draw(4);
             battle.bonusAdvance = battle.won && !raid;
+            // Attacks have a second site. Three in four players push on, and it falls three times in
+            // five. A third of the failures cost the whole platoon.
+            if (mission.opKind != 2) {
+                battle.goals.count = 2;
+                battle.goals.goals[1].kind = objectives::Kind::Site;
+                battle.goals.goals[1].type = objectives::Village;
+                battle.progress.done[0] = battle.progress.banked = battle.won;
+                if (battle.won && draw(100) < 75) {
+                    if (draw(100) < 60) battle.progress.done[1] = true;
+                    else if (draw(100) < 33) { battle.progress.platoonLost = true; battle.blueTotal = 4; }
+                }
+            }
         } else {
             battle.won = order.win != 0;
             battle.blueTotal = order.blueKills;

@@ -6,8 +6,11 @@
 #include "../src/campaign_simulation.h"
 #include "../src/damage_model.h"
 #include "../src/crew.h"
+#include "../src/vehicle_shape.h"
+#include "../src/loadout.h"
 #include <cassert>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <cstdarg>
 namespace m1::dynamic {
@@ -29,6 +32,7 @@ void WorldDynamicSetTheater(WorldTheater) {}
 void WorldDynamicBuildRoadSpurs(TerrainQuery) {}
 void WorldDynamicPopulateLandmarks(bool,TerrainQuery) {}
 void WorldInfraOnWorldLoaded(bool,TerrainQuery) {}
+namespace installations { void beginWorld() {} void endWorld() {} const Site* place(Kind,float,float,int) { return nullptr; } }
 void FoliageWorldLoaded(bool,TerrainQuery) {}
 bool NetLanSessionActive() { return false; }
 Config g_cfg{};
@@ -53,6 +57,15 @@ static void checkBattlefieldLayout() {
     g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
     dynamic::enemyPlatoons=6;
     int bearings=0;
+    // Places in every direction, so each attack finds its extra objectives.
+    const auto places=std::filesystem::path("World")/g_parsed.world;
+    std::filesystem::create_directories(places);
+    {
+        std::ofstream marks(places/"landmarks.txt");
+        static constexpr const char* kinds[]={"depot","industrial","airbase","town"};
+        for (int i=0;i<12;++i) marks << "1|" << kinds[i%4] << '|' << 700+std::lround(25*std::cos(i*.5236)) << '|'
+                                     << 900+std::lround(25*std::sin(i*.5236)) << "|Place " << i << "|Test\n";
+    }
     double last=99;
     for (int turn=0;turn<16;++turn) for (int hold=0;hold<2;++hold) for (int fort=0;fort<4;fort+=3) {
         const double a=turn*.3926991;
@@ -83,6 +96,34 @@ static void checkBattlefieldLayout() {
         const auto objective="OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS 700 900";
         assert(text.find(objective)!=std::string::npos);
         if (holding) assert(text.find("OBJECTIVE: RED OBJECTIVE_ONEKRADIUS 700 900")!=std::string::npos);
+        // Every attack has two objectives, a hard one three. The battle file holds a garrison for each site.
+        const auto& goals=L.goals;
+        const bool hard=sel.difficulty==OP_DIFF_HARD;
+        assert(goals.count==(holding || L.effectiveOpKind==8 ? 0 : hard ? 3 : 2));
+        assert(objectives::planned.count==goals.count);
+        if (goals.count) {
+            assert(goals.goals[goals.main()].gx==700 && goals.goals[goals.main()].gz==900);
+            assert((goals.goals[0].kind==objectives::Kind::Bunkers)==(hard && L.line.count>0));
+            int site=0;
+            for (int i=0;i<goals.count;++i) if (goals.goals[i].kind==objectives::Kind::Site) {
+                const auto& g=goals.goals[i];
+                assert(i>goals.main() && std::max(std::abs(g.gx-L.bfGridX),std::abs(g.gz-L.bfGridZ))<=40);
+                assert(std::hypot(g.gx-700,g.gz-900)>=19 && std::hypot(g.gx-L.blueGridX,g.gz-L.blueGridZ)>=24);
+                int garrison=0;
+                for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
+                    int pid,x,z,h,f,tx,tz,skill,slot;
+                    std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&h,&f,&tx,&tz,&skill,&slot);
+                    const int first=objectives::callsign+objectives::perSite*site;
+                    if (slot<first || slot>=first+objectives::perSite) continue;
+                    const double away=std::hypot(x-g.gx,z-g.gz);
+                    assert(slot==first+2 ? away>objectives::radius : away<objectives::radius);
+                    garrison+=slot<first+2;
+                }
+                assert(garrison>=1);
+                ++site;
+            }
+            assert(site==goals.sites() && site>=1);
+        }
         int red=0,dug=0,player=0,flanking=0,extra=0;
         for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
             int pid,x,z,heading,form,tx,tz,skill,slot;
@@ -93,7 +134,7 @@ static void checkBattlefieldLayout() {
                 ++player;
             } else if (!IsBluePlatoonId(pid)) {
                 assert(ahead>(holding ? 14 : 5));
-                assert(heading!=L.blueHdgDeg);
+                assert(slot>=objectives::callsign || heading!=L.blueHdgDeg);
                 ++red;
                 const double across=std::abs((x-L.blueGridX)*fz-(z-L.blueGridZ)*fx);
                 flanking+=slot<=19 && pid>=35 && pid<=60 && across>ahead*.7;
@@ -143,9 +184,130 @@ static void checkBattlefieldLayout() {
     const auto result=dynamic::resolveOperation(*slot,op,battle);
     assert(result.report.fortBefore==2 && result.report.fortAfter==1 && sector.fortified==1);
 
+    // The main objective wins. An extra site adds ground and CP even when the platoon dies there.
+    {
+        using namespace objectives;
+        Request r;
+        r.blueX=100; r.blueZ=140; r.objX=100; r.objZ=100; r.boxX=100; r.boxZ=110; r.mainName="Town";
+        const std::vector<Candidate> sites{{Sam,125,95,"Battery"},{Village,100,75,"Hamlet"},{Sam,100,20,"Too far"},{Depot,100,118,"Too near"}};
+        auto p=objectives::plan(r,sites);
+        assert(p.count==2 && p.main()==0 && p.goals[1].type==Sam && !std::strcmp(p.goals[1].name,"Battery"));
+        r.avoid=1u<<Sam;
+        assert(objectives::plan(r,sites).goals[1].type!=Sam);
+        // The only place in reach shares its vehicles with the main targets, so other troops hold it.
+        p=objectives::plan(r,{sites[0]});
+        assert(p.count==2 && p.goals[1].type==Sam && p.goals[1].plain);
+        r.avoid=0; r.bunkers=true; r.bunkerX=100; r.bunkerZ=120;
+        p=objectives::plan(r,sites);
+        assert(p.count==3 && p.goals[0].kind==Kind::Bunkers && p.main()==1 && p.goals[2].kind==Kind::Site);
+        r.bunkers=false; r.extras=2;
+        p=objectives::plan(r,sites);
+        assert(p.count==3 && p.goals[1].type==Sam && p.goals[2].type!=Sam);
+        assert(!objectives::plan(r,{}).count); // no place on the map in reach: the stock battle
+        assert(!std::strcmp(compass(1,-1),"NE") && !std::strcmp(compass(0,1),"S") && !std::strcmp(compass(-1,0),"W"));
+        assert(mainTaken(0,5,10) && !mainTaken(1,9,10) && !mainTaken(0,4,10) && !mainTaken(0,0,0));
+        Progress done;
+        assert(done.next(p)==0 && !done.all(p));
+        done.done[0]=done.banked=true;
+        assert(done.next(p)==1 && done.completed()==1);
+
+        assert(share(p,0)+share(p,1)+share(p,2)==100 && share(p,0)==mainShare);
+        auto fight=[&](bool won,bool second,bool dead=false) {
+            auto s=std::make_unique<dynamic::DynamicCampaignSlot>();
+            s->ensureWorld();
+            s->sectors[2].control=40;
+            s->economy.commandPoints=10;
+            dynamic::BattleResult b{};
+            b.won=won;
+            b.goals.count=2;
+            b.goals.goals[1].kind=Kind::Site;
+            b.goals.goals[1].type=Village;
+            b.progress.done[0]=won; b.progress.done[1]=second; b.progress.platoonLost=dead;
+            const auto r=dynamic::resolveOperation(*s,op,b).report;
+            assert(r.goalCount==2 && r.goalCp==(second ? rewardCp : 0));
+            return std::pair<int,int>(r.ctrlAfter,s->economy.commandPoints);
+        };
+        // The last objective brings the larger part of the ground. A lost platoon can't hold any of it.
+        const int part=fight(true,false).first-40, all=fight(true,true).first-40;
+        assert(part>0 && all-part>part && 40+part<70);
+        {
+            auto s=std::make_unique<dynamic::DynamicCampaignSlot>();
+            s->ensureWorld();
+            s->sectors[2].control=65;
+            dynamic::BattleResult b{};
+            b.won=true; b.goals.count=2; b.goals.goals[1].kind=Kind::Site;
+            b.progress.done[0]=b.progress.done[1]=true; b.progress.platoonLost=true;
+            const auto r=dynamic::resolveOperation(*s,op,b).report;
+            assert(r.won && r.platoonLost && r.ctrlAfter==69 && r.ownerAfter==uint8_t(dynamic::SectorOwner::Contested));
+        }
+        assert(fight(true,true).second==fight(true,false).second+rewardCp);
+        assert(fight(false,true).first==fight(false,false).first+dynamic::siteControl);
+    }
+
     chosen={};
     dynamic::enemyPlatoons=0;
     g_cfg.campaignMode=mode;
+}
+
+// Fifteen sectors open one battle for the capital. Only winning that ends the war.
+static void checkFinalBattle() {
+    // Ten steps fill any rack, an empty one included, and never overfill it.
+    for (int full : {1200,20,12,4,1,0}) for (int start : {0,full/5,full}) {
+        int n=start;
+        for (int i=0;i<m1::resupply::steps;++i) n+=m1::resupply::refill(n,full);
+        assert(n==full);
+    }
+    assert(!m1::resupply::refill(5,4));
+    {
+        using namespace m1::dynamic::spending;
+        Pending order{9,3,0,2};
+        order.support=Barrage|Resupply;
+        m1::dynamic::DynamicEconomy eco{};
+        eco.commandPoints=kBarrageCp+kResupplyCp-1;
+        assert(!order.affordable(eco));
+        eco.commandPoints=8;
+        assert(order.settle(eco,9,4,0,2) && eco.commandPoints==8-kBarrageCp-kResupplyCp);
+    }
+    using namespace m1::dynamic;
+    auto open=[](bool capitalBlue) {
+        auto s=std::make_unique<DynamicCampaignSlot>();
+        s->valid=1; s->campaignKey=7; s->theaterId=4;
+        s->ensureWorld();
+        for (int i=0;i<kMaxSectors;++i) if (i!=19 && i!=14 && i!=4) { s->sectors[i].owner=uint8_t(SectorOwner::Blue); s->sectors[i].control=100; }
+        if (capitalBlue) { s->sectors[19].owner=uint8_t(SectorOwner::Blue); s->sectors[19].control=100; }
+        s->repairMissionBoard();
+        return s;
+    };
+    for (bool held : {false,true}) {
+        auto s=open(held);
+        assert(s->war()==War::Final && isFinale(s->missions[0]) && !s->missions[1].valid && s->validSlot());
+        assert(s->missions[0].sectorIdx==19 && s->missions[0].opKind==(held ? 2 : 0));
+        assert(held || s->sectors[19].fortified==3);
+        assert(!expireMissions(s->missions,s->sectors,s->economy,16000));
+        const auto m=missionAt(*s,0);
+        assert(m.finale && m.valid && !s->repairMissionBoard());
+        // Losing it, or losing the platoon in it, leaves the war open.
+        for (bool won : {false,true}) {
+            auto t=std::make_unique<DynamicCampaignSlot>(*s);
+            BattleResult b{}; b.won=won; b.progress.platoonLost=won;
+            const auto r=resolveOperation(*t,m,b).report;
+            assert(r.finale && t->warEnd==DynamicCampaignSlot::Undecided);
+        }
+        BattleResult b{}; b.won=true;
+        const auto r=resolveOperation(*s,m,b).report;
+        assert(r.ownerAfter==uint8_t(SectorOwner::Blue) && r.ctrlAfter==100 && s->war()==War::Won);
+        s->repairMissionBoard();
+        for (const auto& q:s->missions) assert(!q.valid);
+        assert(s->validSlot());
+        s->warEnd=DynamicCampaignSlot::FreePlay;
+        s->repairMissionBoard();
+        assert(s->war()==War::Fighting && s->missions[0].valid && !isFinale(s->missions[0]));
+    }
+    // An old save past fifteen sectors swaps its board for the final battle.
+    auto s=open(false);
+    generateMissionBoard(s->missions,s->sectors,s->formations,s->economy,3,0,1);
+    assert(s->repairMissionBoard() && isFinale(s->missions[0]));
+    std::printf("Final battle, endings and free play OK\n");
 }
 
 static void checkStrongpoints() {
@@ -202,6 +364,20 @@ static void checkStrongpoints() {
     using namespace m1::bunker;
     assert(effect(22,false)==Effect::Stun && effect(23,false)==Effect::Breach && effect(2,false)==Effect::Breach);
     assert(effect(38,true)==Effect::Stun && effect(40,true)==Effect::Breach && effect(11,true)==Effect::Breach);
+    assert(effect(49,false)==Effect::Suppress && effect(49,true)==Effect::None && effect(65,true)==Effect::None);
+    {
+        // Machine guns hold a crew down for four seconds and never cut a sabot stun short.
+        Site s; s.id=1;
+        s.strike(49,1000,false);
+        assert(s.suppressed(1399) && !s.suppressed(1400) && !s.breaches);
+        s.strike(49,1300,false);
+        assert(s.suppressed(1699) && !s.suppressed(1700));
+        s.strike(22,2000,false);
+        s.strike(49,2100,false);
+        assert(s.suppressed(2799) && !s.suppressed(2800) && !s.destroyed());
+        s.strike(49,2700,false);
+        assert(s.suppressed(3099) && !s.suppressed(3100));
+    }
     assert(effect(23,true)==Effect::None && effect(40,false)==Effect::None && effect(45,true)==Effect::None);
     assert(!plan(700,935,700,900,3,7u,[](float,float,float){return false;},flat).count);
 }
@@ -870,10 +1046,81 @@ static void checkAirOperations() {
     std::printf("Air tasking, losses, patrols, weather and save isolation OK (%d medium, %d hard / 10000)\n",medium,hard);
 }
 
+// The racks always hold 40 rounds, whatever is pressed.
+void checkLoadout() {
+    using namespace m1::loadout;
+    Load l;
+    assert(l.valid() && presetOf(l)==Balanced);
+    for (const auto& p:presets) assert(p.load.valid() && presetOf(p.load)==&p-presets);
+    unsigned seed=7;
+    for (int i=0;i<20000;++i) {
+        seed=seed*1664525u+1013904223u;
+        const Load was=l;
+        const int kind=(seed>>8)%4, by=(seed>>12)%2 ? 1 : -1;
+        const bool done=l.change(kind,by);
+        assert(l.valid() && (done ? l.n[kind]==was.n[kind]+by : l==was));
+    }
+    l=Load{};
+    while (l.change(Sabot,1)) {}
+    assert(l.n[Sabot]==40);
+    while (l.change(Sabot,-1)) {}
+    assert(l.n[Sabot]==4 && l.n[Heat]==36);
+    assert(suggest(10,16,3)==TankKiller && suggest(4,20,3)==BunkerBuster && suggest(4,20,0)==Balanced && suggest(0,0,0)==Balanced);
+    Load r;
+    assert(parse("12 20 6 2",r) && r==presets[BunkerBuster].load);
+    assert(!parse("40 40 0 0",r) && !parse("20 12 4",r) && !parse("-4 36 8 0",r) && r==presets[BunkerBuster].load);
+    std::puts("Loadout passed.");
+}
+
+// Laser and shells must find every part of a vehicle the gunner can see, and nothing beside it.
+void checkVehicleShapes() {
+    using namespace m1::shape;
+    constexpr double m=256, half=3.14159265358979/2;
+    const Vehicle* tank=of(30); // T-72M1
+    assert(tank && !of(200));
+    auto beam=[&](double yaw,double turret,double side,double up,double range) {
+        const V3 from{0,1.83*m,0}, to{side*m,up*m,-range*m};
+        V3 d{to.x-from.x,to.y-from.y,to.z-from.z};
+        const double n=std::sqrt(dot(d,d)); d={d.x/n,d.y/n,d.z/n};
+        return enter(*tank,upright({0,0,-range*m},yaw),turret,from,d)/m;
+    };
+    for (double range:{300.,900.,2000.,3500.}) for (double yaw:{half,-half}) {
+        for (double x=-3.4;x<=3.4;x+=.2) assert(std::abs(beam(yaw,yaw,x,.9,range)-range)<4);  // side-on, nose to tail
+        assert(beam(yaw,yaw,4.6,.9,range)<0 && beam(yaw,yaw,-4.6,.9,range)<0);
+        assert(beam(yaw,yaw,0,2.5,range)>0 && beam(yaw,yaw,0,3.6,range)<0);                   // turret roof, sky
+        assert(beam(yaw,yaw,3.2,2.6,range)<0 && beam(yaw,yaw,-3.2,2.6,range)<0);              // over the engine deck
+    }
+    for (double yaw:{0.,2*half}) {
+        assert(beam(yaw,yaw,1.6,.9,900)>0 && beam(yaw,yaw,-1.6,.9,900)>0);                    // head-on
+        assert(beam(yaw,yaw,2.2,.9,900)<0 && beam(yaw,yaw,-2.2,.9,900)<0);
+    }
+    for (const auto& s:vehicles) assert(s.hull.halfWidth>200 && s.hull.front<s.hull.back && s.hull.bottom<s.hull.top);
+    // Zone as the stock code reads it: a side shot is a side hit from nose to tail.
+    auto zone=[&](V3 d,double heading,bool turret) {
+        const V3 o=facing(d,turret);
+        const double up=std::atan2(o.y,std::hypot(o.x,o.z)), off=std::abs(std::remainder(std::atan2(-o.x,-o.z)-heading,4*half));
+        return (up>half/3 ? 3 : 0)+(off>half*2/3)+(off>half*3/2);
+    };
+    const V3 north{0,0,-1};               // the round flies along -z, the way a heading of 0 points
+    assert(zone(north,2*half,false)==0 && zone(north,half,false)==1 && zone(north,-half,false)==1 && zone(north,0,false)==2);
+    assert(zone(north,2*half,true)==3 && zone(north,half,true)==4 && zone(north,0,true)==5);
+    // Ordinary flank hits, up to 2 m either side of the middle: always the side, at the same height.
+    for (double at=-2;at<=2;at+=.25) for (double up:{.8,2.}) {
+        const V3 was{at*m,up*m,2*m}, o=turnToward(was,0,900*m);
+        assert(std::abs(std::hypot(o.x,o.z)-std::hypot(was.x,was.z))<1 && o.y==was.y);
+        const double off=std::abs(std::remainder(std::atan2(-o.x,-o.z)-half,4*half));
+        assert(off>half*2/3 && off<half*3/2);
+    }
+    assert(turnToward({1,2,3},0,0).x==1);
+    std::puts("Vehicle shapes passed.");
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
     // The optional argument is a read-only game directory for a real Poland fixture.
+    checkVehicleShapes();
+    checkLoadout();
     fs::path game=argc>1 ? fs::absolute(argv[1]) : fs::path{};
     fs::path work=fs::absolute("director-"+std::to_string(GetCurrentProcessId()));
     assert(fs::create_directory(work));
@@ -968,6 +1215,7 @@ int main(int argc,char** argv) {
     checkAirOperations();
     checkBattlefieldLayout();
     checkStrongpoints();
+    checkFinalBattle();
     for (int i=0;i<3;++i) {
         CampaignDirectorSelectOffer(i);
         assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));

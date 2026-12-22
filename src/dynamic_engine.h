@@ -48,6 +48,9 @@ struct DynamicMission {
     }
 };
 static_assert(sizeof(DynamicMission) == 116);
+// The final battle has no deadline. This value also marks it.
+inline constexpr uint16_t kNoDeadline = 0xFFFF;
+inline bool isFinale(const DynamicMission& m) { return m.valid && m.expiresAtTick == kNoDeadline; }
 
 enum class EventKind : uint8_t {
     None          = 0,
@@ -200,6 +203,36 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
         }
     }
     return count;
+}
+
+// One battle for the enemy capital, against the strongest unit the enemy has left. If NATO already
+// owns the city, the enemy comes to take it back.
+inline int generateFinalBattle(DynamicMission out[kMaxMissions], const Sector sectors[kMaxSectors],
+                               const Formation oob[kMaxFormations], int theaterId) {
+    for (int i = 0; i < kMaxMissions; ++i) out[i] = DynamicMission{};
+    const int idx = capitalSector(theaterId);
+    const Sector& sec = sectors[idx];
+    int red = -1;
+    for (int i = 0; i < kMaxFormations; ++i)
+        if (canSupplyMission(oob[i], Side::Red) && (red < 0 || oob[i].totalAlive() > oob[red].totalAlive())) red = i;
+    const int blue = pickMissionFormation(oob, Side::Blue, sec.front);
+    if (!sec.valid || red < 0 || blue < 0) return 0;
+    auto& m = out[0];
+    m.valid = 1;
+    m.sectorIdx = uint8_t(idx);
+    m.front = sec.front;
+    m.redFormation = uint8_t(red);
+    m.blueFormation = uint8_t(blue);
+    m.opKind = sec.owner == uint8_t(SectorOwner::Blue) ? 2 : 0;
+    m.intelConfidence = 85;
+    m.priority = 2;
+    m.expiresAtTick = kNoDeadline;
+    m.estimatedEnemy = int16_t(oob[red].totalAlive());
+    m.rewardCp = 5;
+    m.expiryPenalty = 0;
+    std::snprintf(m.title, sizeof m.title, "Final battle: %s", sec.name);
+    std::snprintf(m.consequence, sizeof m.consequence, "Win here and the war is over");
+    return 1;
 }
 
 // Expires missions whose deadline passed at `currentTick` and applies stated penalties.

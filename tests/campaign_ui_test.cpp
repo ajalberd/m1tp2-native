@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include "campaign_ui.h"
 #include "campaign_map.h"
+#include "campaign_resolution.h"
 #include "campaign_spending_test.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
@@ -195,7 +196,7 @@ int main(int argc, char** argv) {
     render(1280, 720, "relief");
     key(ImGuiKey_G);
     assert(style == 6);
-    // Test 3-step sequential flow with a real locked tactical battle-box preview in Classic 98.
+    // Two steps, map then task force, with a real locked tactical battle-box preview in Classic 98.
     BattleLayoutPreview samplePrev{};
     samplePrev.valid = true;
     samplePrev.defending = false;
@@ -209,12 +210,10 @@ int main(int argc, char** argv) {
     std::snprintf(samplePrev.enemyFormation, sizeof samplePrev.enemyFormation, "42nd Tank Rgt");
     std::snprintf(samplePrev.world, sizeof samplePrev.world, "poland");
     input.preview = &samplePrev;
-    assert(!click(1100, 685).accept); // Step 1 (Map) -> Step 2 (Tactical)
+    assert(!click(1100, 685).accept); // Map -> Task force
     render(1280, 720, "tactical");
-    assert(!click(1100, 685).accept); // Step 2 (Tactical) -> Step 3 (Task force)
-    assert(click(1100, 685).accept);  // Step 3 (Task force) -> accept/launch
-    assert(!click(80, 685).cancel);   // Back from Task force -> Tactical
-    assert(!click(80, 685).cancel);   // Back from Tactical -> Map
+    assert(click(1100, 685).accept);  // Task force -> launch
+    assert(!click(80, 685).cancel);   // Back to the map
     assert(click(80, 685).cancel);    // Back from Map -> cancel
     input.preview = nullptr;
     render(1280, 720, "classic98");
@@ -425,7 +424,20 @@ int main(int argc, char** argv) {
         for (auto shot : {Shot{3440, 1440, campaign_ui::Classic1998, "update_iraq.bmp"},
                           Shot{1280, 720, campaign_ui::Classic1998, "update_iraq_720.bmp"},
                           Shot{1920, 1080, campaign_ui::FieldMap, "update_iraq_paper.bmp"},
-                          Shot{1920, 1080, campaign_ui::Atlas, "update_iraq_atlas.bmp"}}) {
+                          Shot{1920, 1080, campaign_ui::Atlas, "update_iraq_atlas.bmp"},
+                          Shot{1280, 720, campaign_ui::Classic1998, "update_goals_720.bmp"},
+                          Shot{1920, 1080, campaign_ui::Classic1998, "update_goals.bmp"}}) {
+            if (std::strstr(shot.name, "goals")) { // an attack with three objectives, two of them done
+                r.opKind = 3;
+                r.goalCount = 3; r.goalMain = 1; r.goalCp = 3;
+                r.goalKind[0] = uint8_t(objectives::Kind::Bunkers);
+                r.goalKind[2] = uint8_t(objectives::Kind::Site);
+                r.goalType[2] = objectives::Sam;
+                r.goalDone[1] = r.goalDone[2] = true;
+                r.goalShare[1] = 40; r.goalShare[2] = 60; r.platoonLost = true;
+                std::strcpy(r.goalName[1], "Mutla Ridge");
+                std::strcpy(r.goalName[2], "Highway 80 W SAM Site");
+            }
             io.DisplaySize = {float(shot.w), float(shot.h)};
             style = shot.style;
             for (int f = 0; f < 3; ++f) {
@@ -491,6 +503,14 @@ int main(int argc, char** argv) {
             strongpoint::digIn(d, 2, i);
         }
         L.line.trenches[L.line.trenchCount++] = {sec.gx * 100 + 1500.f, sec.gz * 100 - 800.f, -.8f, -.6f};
+        auto goal = [&](objectives::Kind kind, int gx, int gz, int type, const char* name) {
+            auto& g = L.goals.goals[L.goals.count++];
+            g.kind = kind; g.gx = gx; g.gz = gz; g.type = type;
+            std::snprintf(g.name, sizeof g.name, "%s", name);
+        };
+        goal(objectives::Kind::Bunkers, sec.gx - 16, sec.gz - 12, 0, "Bunkers");
+        goal(objectives::Kind::Main, sec.gx, sec.gz, 0, sec.name);
+        goal(objectives::Kind::Site, sec.gx + 18, sec.gz - 16, objectives::Sam, "Tawakalna SAM Site");
         key(ImGuiKey_2);
         for (int i = 0; i < 7; ++i) {
             style = i;
@@ -506,23 +526,57 @@ int main(int argc, char** argv) {
                       "SAMs suppressed for 3 battles. NATO jets and helicopters can support hard missions.");
         render(1920, 1080, "iraq_hd");
         render(3440, 1440, "iraq_ultrawide");
-        key(ImGuiKey_KeypadEnter);
         const int hadCp = iraq.economy.commandPoints;
         iraq.economy.commandPoints = 9;
         board.support = 1;
         render(1920, 1080, "iraq_force_hd");
+        render(1280, 1700, "iraq_force_tall"); // the whole panel without scrolling
         for (int i = 0; i < 7; ++i) {
             style = i;
+            if (i == 6) { render(3440, 1440, "iraq_force_wide"); render(900, 1000, "iraq_force_narrow"); }
             render(1280, 720, i == 6 ? "iraq_force_720" : "iraq_force_other");
         }
         style = campaign_ui::Classic1998;
         board.support = 0;
-        assert(click(110, 338).support == 1);   // barrage
-        assert(click(110, 377).support == 2);   // air cover
-        assert(click(110, 415).recon);
+        // Orders come first, so the support buttons are a scroll away.
+        auto scroll = [&](float notches) {
+            io.AddMousePosEvent(950, 480);
+            frame();
+            io.AddMouseWheelEvent(0, notches);
+            for (int i = 0; i < 3; ++i) frame();
+        };
+        scroll(-4);
+        render(1280, 720, "iraq_force_scrolled");
+        assert(click(855, 207).load == loadout::presets[loadout::TankKiller].load);
+        assert(click(1020, 207).load == loadout::presets[loadout::BunkerBuster].load);
+        {
+            auto press = [&](int x, int y) { // these repeat while held, so they act on the way down
+                io.AddMousePosEvent(float(x), float(y));
+                frame();
+                io.AddMouseButtonEvent(0, true);
+                auto a = frame();
+                io.AddMouseButtonEvent(0, false);
+                assert(!frame().reload);
+                return a;
+            };
+            const auto less = press(678, 268), more = press(755, 304), top = press(755, 376);
+            assert(less.reload && less.load.n[0] == 19 && less.load.n[1] == 13);  // sabot out, HEAT in
+            assert(more.reload && more.load.n[1] == 13 && more.load.n[0] == 19);  // HEAT in, sabot out
+            assert(top.reload && top.load.n[3] == 5 && top.load.n[0] == 19);
+            assert(!click(740, 435).reload);
+        }
+        assert(click(740, 435).support == 1);   // barrage
+        assert(click(740, 474).support == 2);   // air cover
+        assert(click(740, 508).recon);
+        board.support = 3;                      // buying support must not move the buttons
+        render(1280, 720, "iraq_force_bought");
+        assert(click(740, 435).support == 1 && click(740, 474).support == 2 && click(740, 508).recon);
+        board.support = 0;
+        assert(key(ImGuiKey_2).mission < 0);    // the operation is settled on this page
+        assert(!click(950, 625).rest);
         iraq.economy.commandPoints = 2;         // recon is all that 2 CP buys
         render(1280, 720, "iraq_force_poor");
-        assert(!click(110, 338).support && !click(110, 377).support && click(110, 415).recon);
+        assert(!click(740, 435).support && !click(740, 474).support && click(740, 508).recon);
         board.support = 0;
         iraq.economy.commandPoints = int16_t(hadCp);
         campaign_ui::reset();
@@ -534,6 +588,7 @@ int main(int argc, char** argv) {
         render(1280, 720, "iraq_suspected");
         L.intelConfidencePct = 80;
         L.defending = true;
+        L.goals = {};
         L.effectiveOpKind = 6;
         L.blueGridX = sec.gx + 5; L.blueGridZ = sec.gz + 3;
         L.bfGridX = L.blueGridX + 12; L.bfGridZ = L.blueGridZ + 7;
@@ -542,7 +597,54 @@ int main(int argc, char** argv) {
         assert(L.line.friendly && L.line.count == 2 && L.line.ownNets());
         for (auto& m : iraq.missions) if (m.valid && m.sectorIdx == 7) { m.opKind = 2; std::strcpy(m.title, "Hold 73 Easting"); }
         render(1280, 720, "iraq_hold");
+        render(1280, 1700, "iraq_hold_tall");
         click(100, 685);
+        {
+            // Fifteen sectors: one final battle. Then the ending, with both ways on.
+            const auto before = iraq;
+            for (int i = 0; i < dynamic::kMaxSectors; ++i) if (i != 19 && i != 14 && i != 4) {
+                iraq.sectors[i].owner = uint8_t(dynamic::SectorOwner::Blue);
+                iraq.sectors[i].control = 100;
+            }
+            iraq.repairMissionBoard();
+            assert(iraq.war() == dynamic::War::Final);
+            campaign_ui::reset();
+            render(1280, 720, "iraq_final");
+            render(1920, 1080, "iraq_final_hd");
+            dynamic::BattleResult won{};
+            won.won = true;
+            won.redTotal = 21; won.blueTotal = 3;
+            ++iraq.lastWins; ++iraq.lastBattles;
+            const auto last = dynamic::resolveOperation(iraq, dynamic::missionAt(iraq, 0), won).report;
+            iraq.repairMissionBoard();
+            render(1280, 720, "iraq_won");
+            assert(!key(ImGuiKey_Enter).accept);
+            bool free = false, fresh = false;
+            for (int y = 60; y < 420; y += 12) for (int x : {760, 1100}) {
+                const auto a = click(float(x), float(y)).war;
+                free |= a == campaign_ui::WarChoice::FreePlay;
+                fresh |= a == campaign_ui::WarChoice::NewCampaign;
+            }
+            assert(free && fresh);
+            campaign_ui::UpdateInput ending{iraq, &last, "iraq", worldDir.c_str()};
+            io.DisplaySize = {1280, 720};
+            for (int f = 0; f < 3; ++f) {
+                ImGui_ImplOpenGL3_NewFrame();
+                ImGui::NewFrame();
+                campaign_ui::drawUpdate(ending, style, zoom);
+                ImGui::Render();
+            }
+            if (argc > 2) {
+                glClear(GL_COLOR_BUFFER_BIT);
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                std::vector<unsigned> pixels(1280 * 720);
+                glReadPixels(0, 0, 1280, 720, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                auto* image = SDL_CreateSurfaceFrom(1280, 720, SDL_PIXELFORMAT_RGBA32, pixels.data(), 1280 * 4);
+                assert(image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) && SDL_SaveBMP(image, "iraq_ending.bmp"));
+                SDL_DestroySurface(image);
+            }
+            iraq = before;
+        }
         input.strategic = &state;
         input.worldDir = dir.c_str();
         input.preview = oldPreview;
@@ -578,7 +680,6 @@ int main(int argc, char** argv) {
     assert(key(ImGuiKey_Enter).accept);
     style = campaign_ui::Classic1998;
     campaign_ui::reset();
-    assert(!key(ImGuiKey_Enter).accept);
     assert(!key(ImGuiKey_Enter).accept);
     assert(key(ImGuiKey_KeypadEnter).accept);
     state = original;

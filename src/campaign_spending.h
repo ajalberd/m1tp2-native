@@ -10,13 +10,15 @@ inline constexpr int kRepairCost = 4;
 inline constexpr int kRepairHours = 12;
 
 // Support for one battle, on top of what the mission already has. Settled with the platoons.
-enum Support : int { Barrage = 1, AirCover = 2 };
-inline constexpr int kBarrageCp = 3, kAirCoverCp = 3;
+// The ammunition truck is called during the battle, the others before it.
+enum Support : int { Barrage = 1, AirCover = 2, Resupply = 4 };
+inline constexpr int kBarrageCp = 3, kAirCoverCp = 3, kResupplyCp = 3;
 // Recon is paid at once: it shows the enemy before the player commits.
 inline constexpr int kReconCp = 2, kReconIntel = 100;
 
 inline int supportCost(int support) {
-    return (support & Barrage ? kBarrageCp : 0) + (support & AirCover ? kAirCoverCp : 0);
+    return (support & Barrage ? kBarrageCp : 0) + (support & AirCover ? kAirCoverCp : 0) +
+           (support & Resupply ? kResupplyCp : 0);
 }
 
 inline int extraBudget(int cp) {

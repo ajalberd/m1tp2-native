@@ -8,14 +8,15 @@
 namespace m1::bunker {
 using plants::Vec;
 
-// What a round does to a shelter. Kinetic penetrators only stun the crew, and
-// autocannon and small arms do nothing. Each side has its own ammunition rows.
-enum class Effect { None, Stun, Breach };
+// What a round does to a shelter. Kinetic penetrators only stun the crew, our coax
+// and .50 cal keep heads down while they fire, and autocannon does nothing. Each side has its own ammunition rows.
+enum class Effect { None, Suppress, Stun, Breach };
 inline Effect effect(int weapon,bool friendly) {
     if (friendly) {
         if (weapon==38 || weapon==39) return Effect::Stun;                     // 125 mm sabot
         return (weapon>=9 && weapon<=18) || (weapon>=40 && weapon<=43) ? Effect::Breach : Effect::None;
     }
+    if (weapon==48 || weapon==49) return Effect::Suppress;
     if (weapon==22 || weapon==26) return Effect::Stun;                         // 120 mm sabot
     return (weapon>=1 && weapon<=7) || (weapon>=23 && weapon<=27) ? Effect::Breach : Effect::None;
 }
@@ -41,7 +42,9 @@ struct Site {
     void strike(int ammo, uint32_t now, bool protectedTarget) {
         const auto hit = effect(ammo,friendly);
         if (destroyed() || hit == Effect::None) return;
-        lastHit = now;
+        // Machine guns buy four seconds and never shorten a longer stun.
+        if (hit != Effect::Suppress) lastHit = now;
+        else if (!stunned || int32_t(now-400-lastHit) > 0) lastHit = now-400;
         stunned = true;
         if (hit == Effect::Breach && !protectedTarget) ++breaches;
     }

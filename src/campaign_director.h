@@ -3,6 +3,7 @@
 #include "campaign_air.h"
 #include "campaign_manifest.h"
 #include "strongpoint.h"
+#include "objectives.h"
 #include <cstdint>
 #include <string>
 
@@ -175,6 +176,7 @@ struct BattleLayoutPreview {
     char landmarkName[48] = {};
     char landmarkBonus[112] = {};
     strongpoint::Plan line{};        // prepared enemy positions on the approach
+    objectives::Plan goals{};        // numbered objectives of an attack
     int intel() const { return intelConfidencePct > 0 ? intelConfidencePct : 75; }
 };
 

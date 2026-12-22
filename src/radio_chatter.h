@@ -38,6 +38,9 @@ void RadioPushSubtitle(const char* text);
 int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, int nargs, int32_t maxWait,
                          bool urgent, const char* subtitle);
 
+// Command congratulates the company on an objective; won: battalion, on the one that wins the mission.
+void RadioObjectiveComplete(bool won);
+
 // Game pause (0x4810F0) entered/left: queued speech and subtitles wait out the pause.
 void RadioOnPauseChanged(bool paused);
 
@@ -45,5 +48,6 @@ void RadioOnPauseChanged(bool paused);
 int32_t RadioShooterOf(int32_t projectileId);
 // Current plan position in metres of whoever fired this shell/missile object.
 bool RadioShooterPosition(uint32_t round, float& x, float& z);
+uint32_t RadioShooter(uint32_t round); // vehicle that fired it, 0 if gone or unknown
 
 } // namespace m1

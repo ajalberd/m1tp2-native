@@ -295,6 +295,8 @@ void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary
         else if (tick.reset) logState(saved ? "Reset" : "Reset(save failed)", *s, tick);
         else logState(saved ? "Synced" : "Synced(save failed)", *s, tick);
     } else if (s) {
+        // A save from before the final battle existed gets it here.
+        if (s->war() != War::Fighting && s->repairMissionBoard()) g_store.save(storePath().c_str());
         logState("Entered", *s, tick);
     }
     LeaveCriticalSection(&g_lock);
@@ -309,7 +311,7 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
     const bool hadLosses = g_havePendingLosses;
     const BattleResult battle{won, kia, bonusAdvance, g_pendingBlueLoss.total(), g_pendingRedLoss.total(),
                               g_pendingAirLosses, g_pendingBlueRoster, g_pendingRedRoster,
-                              g_pendingStrongpoints};
+                              g_pendingStrongpoints, objectives::planned, objectives::now};
     g_havePendingLosses = false;
     g_pendingBlueLoss = g_pendingRedLoss = {};
     g_pendingBlueRoster = g_pendingRedRoster = {};
@@ -503,6 +505,58 @@ bool buyRecon(int idx) {
     }
     LeaveCriticalSection(&g_lock);
     return ok;
+}
+
+Purchase buyResupply() {
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive() || !CampaignIsActive()) return Purchase::Unavailable;
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (!snap.valid || !snap.repairKey) return Purchase::Unavailable;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    auto result = Purchase::Unavailable;
+    const auto& m = g_committedMission;
+    if (const auto* live = g_store.find(snap.repairKey); live && m.valid) {
+        auto order = pendingSpending;
+        // Nothing was bought before the battle, so there is no order to add to yet.
+        if (!order.campaign) order = {live->campaignKey, live->lastBattles, m.missionIdx, m.sectorIdx};
+        order.support |= spending::Resupply;
+        result = order.affordable(live->economy) ? Purchase::Ok : Purchase::TooExpensive;
+        if (result == Purchase::Ok) pendingSpending = order;
+    }
+    LeaveCriticalSection(&g_lock);
+    return result;
+}
+
+static void changeWar(const char* what, void (*change)(DynamicCampaignSlot&, const CampaignSnapshot&)) {
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (NetLanSessionActive() || !snap.valid || !snap.repairKey) return;
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    ensureLoadedLocked();
+    if (auto* s = g_store.find(snap.repairKey); s && s->war() != War::Fighting && s->war() != War::Final) {
+        change(*s, snap);
+        s->lastUsedSeq = g_store.nextSeq++;
+        g_committedMission = {};
+        g_lastReport = {};
+        g_reportUnshown = false;
+        const bool saved = g_store.save(storePath().c_str());
+        LogPrintf("[DYNAMIC] %s, saved=%d\n", what, saved ? 1 : 0);
+    }
+    LeaveCriticalSection(&g_lock);
+}
+void continueWar() {
+    changeWar("Free play after the war", [](DynamicCampaignSlot& s, const CampaignSnapshot&) {
+        s.warEnd = DynamicCampaignSlot::FreePlay;
+        s.economy.setEvent(EventKind::None, "");
+        s.repairMissionBoard();
+    });
+}
+void restartWar() {
+    changeWar("New campaign on a fresh map", [](DynamicCampaignSlot& s, const CampaignSnapshot& snap) {
+        s.resetForCampaign(snap, s.lastUsedSeq);
+    });
 }
 
 void applyMissionRepairs(damage::Repairs& repairs) {
@@ -731,7 +785,7 @@ void draw() {
         for (int i = 0; i < kMaxMissions; ++i) {
             const auto& m = s.missions[i];
             if (!m.valid) continue;
-            int hoursLeft = std::max(0, int(m.expiresAtTick) * StrategicClock::kTickHours - s.clock.totalHours());
+            int hoursLeft = isFinale(m) ? 0 : std::max(0, int(m.expiresAtTick) * StrategicClock::kTickHours - s.clock.totalHours());
             char label[128];
             std::snprintf(label, sizeof label, "[%s] %s  (~%d veh, %d%% intel, %dh left)##dm%d",
                           m.priority == 2 ? "CRIT" : m.priority == 1 ? "OPS" : "LOW",

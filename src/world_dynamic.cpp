@@ -10,6 +10,8 @@
 #include "patch.h"
 #include "world_lighting.h"
 #include "launcher_data.h"
+#include "installations.h"
+#include <map>
 #include <windows.h>
 #include <stb_image.h>
 #include <algorithm>
@@ -622,6 +624,7 @@ struct OilUniforms {
 } g_ou{};
 
 std::vector<PoleGpuInst>   g_pylonBatch, g_poleBatch, g_pumpBatch, g_derrickBatch, g_flareBatch;
+std::vector<Vec>           g_torches; // flames at the top of refinery flare stacks
 std::vector<WireVert>      g_wireBatch;
 std::vector<OilCutoutVert> g_oilBatch;
 
@@ -637,6 +640,7 @@ constexpr int kFireFrames = 14, kSmokeFrames = 24, kLatticeSlot = 14;
 bool g_oilStockFx = false;
 std::string g_stockCatPath;
 
+static GLuint g_blastTex = 0;
 static std::string stockCatalogPath() {
     if (!g_stockCatPath.empty()) return g_stockCatPath;
     char exe[MAX_PATH] = {};
@@ -671,20 +675,41 @@ static void blitStockSlot(std::vector<uint8_t>& atlas, const launcher::PcxTextur
     }
 }
 
-static bool loadStockOilFx(std::vector<uint8_t>& atlas) {
-    std::string path = stockCatalogPath();
+// The game locks m1.cat for itself once it runs, so the frames are read while the DLL loads.
+static std::map<std::string, launcher::Bytes> g_stockArt;
+static bool readStockArt() {
+    if (!g_stockArt.empty()) return true;
+    const auto path = stockCatalogPath();
     launcher::CatIndex cat;
-    if (path.empty() || !cat.open(path)) {
-        LogPrintf("[WORLD-DYN] m1.cat not found, oilfields fall back to sprite fire/smoke\n");
+    if (path.empty() || !cat.open(path)) return false;
+    auto take = [&](const std::string& name) {
+        for (const char* pre : {"pics\\", "dpics\\"}) {
+            auto bytes = cat.readEntry(pre + name);
+            if (!bytes.empty()) { g_stockArt[name] = std::move(bytes); return; }
+        }
+    };
+    char name[16];
+    for (int i = 0; i < 14; ++i) for (const char* format : {"fire%02d.pcx", "arty%02d.pcx", "expl%03d.pcx", "big%02d.pcx"}) {
+        std::snprintf(name, sizeof name, format, i);
+        take(name);
+    }
+    for (int i = 0; i < 9; ++i) take("smok" + std::to_string(i) + ".pcx");
+    for (int i = 0; i < 7; ++i) take("hit" + std::to_string(i) + ".pcx");
+    take("micro_1.pcx");
+    return !g_stockArt.empty();
+}
+static launcher::PcxTexture256 stockArt(const std::string& name) {
+    const auto it = g_stockArt.find(name);
+    return it == g_stockArt.end() ? launcher::PcxTexture256{} : launcher::DecodeVehiclePcx(it->second);
+}
+
+static bool loadStockOilFx(std::vector<uint8_t>& atlas) {
+    if (!readStockArt()) {
+        LogPrintf("[WORLD-DYN] m1.cat could not be read (%s, error %lu), oilfields fall back to sprite fire/smoke\n",
+                  stockCatalogPath().c_str(), GetLastError());
         return false;
     }
-    auto load = [&](const std::string& name) {
-        for (const char* pre : {"pics\\", "dpics\\"}) {
-            auto t = launcher::DecodeVehiclePcx(cat.readEntry(pre + name));
-            if (t.valid()) return t;
-        }
-        return launcher::PcxTexture256{};
-    };
+    auto load = stockArt;
     for (int i = 0; i < kFireFrames; ++i) {
         char name[16];
         std::snprintf(name, sizeof(name), "fire%02d.pcx", i);
@@ -705,6 +730,46 @@ static bool loadStockOilFx(std::vector<uint8_t>& atlas) {
     if (!lattice.valid()) return false;
     blitStockSlot(atlas, lattice, 96, 28, 27, 23, (kLatticeSlot % 8) * 128, 256 + (kLatticeSlot / 8) * 128, 4);
     return true;
+}
+
+static void initBlastTexture() {
+    if (g_blastTex) return;
+    if (!readStockArt()) return;
+    constexpr int W = 2048, H = 1408; // see impacts::Reel for the layout
+    std::vector<uint8_t> atlas(size_t(W) * H * 4, 0);
+    auto copy = [&](const char* name, int sx, int size, int dx, int dy) {
+        auto t = stockArt(name);
+        if (!t.valid()) return false;
+        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+            const uint8_t* s = &t.rgba[(size_t(y) * 256 + sx + x) * 4];
+            if (s[3]) std::memcpy(&atlas[(size_t(dy + y) * W + dx + x) * 4], s, 4);
+        }
+        return true;
+    };
+    bool ok = true;
+    char name[16];
+    for (int i = 0; i < 28; ++i) {
+        std::snprintf(name, sizeof name, i < 14 ? "arty%02d.pcx" : "expl%03d.pcx", i % 14);
+        ok &= copy(name, 0, 256, i % 8 * 256, i / 8 * 256);
+        std::snprintf(name, sizeof name, "big%02d.pcx", i / 2);
+        ok &= copy(name, i % 2 * 128, 128, i % 16 * 128, 1024 + i / 16 * 128);
+        if (i >= 14) continue;
+        std::snprintf(name, sizeof name, "hit%d.pcx", i / 2);
+        ok &= copy(name, i % 2 * 128, 128, i * 128, 1280);
+    }
+    LogPrintf("[WORLD-DYN] Long-range bursts from stock explosion frames: %s\n", ok ? "yes" : "no");
+    if (!ok) return;
+    gl::ActiveTexture(GL_TEXTURE0);
+    glGenTextures(1, &g_blastTex);
+    glBindTexture(GL_TEXTURE_2D, g_blastTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, atlas.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl::GenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 static void initOilAtlas() {
@@ -791,6 +856,16 @@ static bool pointNearAnyTown(float xM, float zM, float extraM) {
         float r = (t[0] == 1 ? 260.f : t[0] == 2 ? 185.f : t[0] == 3 ? 135.f : 310.f) + extraM;
         float dx = xM - tx, dz = zM - tz;
         if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+}
+
+// Aircraft need the approaches and taxiways clear of poles.
+static bool nearRunway(float x, float z) {
+    for (const auto& s : installations::active) {
+        const auto o = s.world(0, 0), a = s.world(1, 0), b = s.world(0, 1);
+        const float u = (x - o.x) * (a.x - o.x) + (z - o.z) * (a.z - o.z), v = (x - o.x) * (b.x - o.x) + (z - o.z) * (b.z - o.z);
+        if (s.kind == installations::Kind::Airfield ? std::fabs(u) < 800 && v > -90 && v < 290 : std::fabs(u) < 125 && std::fabs(v) < 105) return true;
     }
     return false;
 }
@@ -968,6 +1043,7 @@ void WorldDynamicSetTheater(WorldTheater t) {
 }
 
 void WorldDynamicInstallHooks() {
+    if (!world_dyn::readStockArt()) LogPrintf("[WORLD-DYN] Stock explosion art is not readable\n");
     bool okOpen = InstallCallVerified(addr::CallOpenObjectsTxt, addr::CrtFopen,
                                       reinterpret_cast<void*>(&world_dyn::Hook_OpenObjectsTxt));
     bool okRoad = InstallCallVerified(addr::CallAddRoadFromFile, addr::AddRoadFromFile,
@@ -1711,10 +1787,10 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
     };
 
     // Safe stock building IDs (never kBldgTree5 = 58 which is corrupt in 3dz.cat!)
-    constexpr int kBarn1 = 4, kBarn2 = 5, kBarn3 = 6, kHouse1 = 10, kHouse2 = 11, kStuco1 = 15, kStone1 = 18;
-    constexpr int kMehos1 = 19, kMehos2 = 20, kWare = 21, kSilo = 22, kShed1 = 23, kTent = 31, kRadio = 34;
-    constexpr int kGarage = 35, kTank1 = 40, kTank2 = 41, kEmp1 = 42, kEmp2 = 43;
-    constexpr int kTree1 = 54, kTree2 = 55, kTree3 = 56, kBush1 = 60, kPalm1 = 62;
+    constexpr int kBarn1 = 1, kBarn2 = 2, kBarn3 = 3, kHouse1 = 6, kHouse2 = 7, kStuco1 = 9, kStone1 = 12;
+    constexpr int kMehos1 = 32, kMehos2 = 33, kWare = 19, kSilo = 24, kShed1 = 15, kTent = 27, kRadio = 51;
+    constexpr int kGarage = 20, kEmp1 = 42, kEmp2 = 43;
+    constexpr int kTree1 = 54, kTree2 = 55, kTree3 = 56, kBush1 = 61, kPalm1 = 63;
 
     const WorldTheater theater = resolveTheater(desert);
     infra.oilStations.clear();
@@ -1744,14 +1820,11 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
                     tryPlaceBldg(id, jx + lx * c - lz * s, jz + lx * s + lz * c, deg + dOff);
                 };
                 // Crude oil storage tank farm + pump house + separator silo + perimeter sand berms
-                placeLocal(kTank1, -24.f, -20.f);
-                placeLocal(kTank2,   0.f, -22.f);
-                placeLocal(kTank1,  24.f, -20.f);
-                placeLocal(kWare,  -18.f,  18.f);
-                placeLocal(kSilo,   18.f,  16.f);
-                placeLocal(kRadio,  34.f,   4.f);
-                placeLocal(kEmp1,  -46.f,   0.f,  90.f);
-                placeLocal(kEmp2,   46.f,   0.f, 270.f);
+                installations::place(installations::Kind::Station, jx, jz, int((h >> 16) % 4u));
+                placeLocal(kWare,  -20.f,  52.f);
+                placeLocal(kRadio,  12.f,  50.f);
+                placeLocal(kEmp1,  -64.f,   0.f,  90.f);
+                placeLocal(kEmp2,   64.f,   0.f, 270.f);
 
                 infra.oilStations.push_back({jx, jz, yawRad, theater == WorldTheater::GulfOil});
                 placed.push_back({jx, jz});
@@ -1801,8 +1874,8 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
         float fx = dx / len, fz = dz / len;
         tryPlaceBldg(kWare,   wx,              wz,              roadDeg);
         tryPlaceBldg(kGarage, wx + fx * 28.f,  wz + fz * 28.f,  roadDeg);
-        tryPlaceBldg(kTank1,  wx - fx * 26.f,  wz - fz * 26.f,  0.f);
-        tryPlaceBldg(kTank2,  wx - fx * 26.f + nx * side * 16.f, wz - fz * 26.f + nz * side * 16.f, 0.f);
+        tryPlaceBldg(kSilo,  wx - fx * 26.f,  wz - fz * 26.f,  0.f);
+        tryPlaceBldg(kSilo,  wx - fx * 26.f + nx * side * 16.f, wz - fz * 26.f + nz * side * 16.f, 0.f);
         tryPlaceBldg(kRadio,  wx + nx * side * 24.f, wz + nz * side * 24.f, 0.f);
         placed.push_back({wx, wz});
         ++depots;
@@ -1872,6 +1945,8 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
     }
 }
 
+unsigned BlastTexture() { return world_dyn::g_blastTex; }
+
 void WorldInfraInit() {
     using namespace world_dyn;
     if (g_poleProg) return;
@@ -1904,6 +1979,7 @@ void WorldInfraInit() {
             oloc("nowSec"), oloc("thermal"), oloc("night"), oloc("fogColor"), oloc("atmosphere"),
             oloc("oilAtlas"), oloc("stockFx")};
     initOilAtlas();
+    initBlastTexture();
 
     std::vector<StaticVert> verts;
     auto pylon = buildSteelPylonMesh();
@@ -1983,6 +2059,7 @@ void WorldInfraShutdown() {
     if (g_wireVbo)     { gl::DeleteBuffers(1, &g_wireVbo); g_wireVbo = 0; }
     if (g_oilVao)      { gl::DeleteVertexArrays(1, &g_oilVao); g_oilVao = 0; }
     if (g_oilVbo)      { gl::DeleteBuffers(1, &g_oilVbo); g_oilVbo = 0; }
+    if (g_blastTex)    { glDeleteTextures(1, &g_blastTex); g_blastTex = 0; }
     if (g_oilTex)      { glDeleteTextures(1, &g_oilTex); g_oilTex = 0; }
     if (lighting3d::scene.heightTex) {
         glDeleteTextures(1, &lighting3d::scene.heightTex);
@@ -2012,7 +2089,7 @@ bool WorldFieldworkConceals(plants::Vec from,plants::Vec to) {
 
 bool WorldInfraReady() {
     using namespace world_dyn;
-    if ((!bunker::sites.empty() || !fieldworks::active.empty()) && g_wireProg) return true;
+    if ((!bunker::sites.empty() || !fieldworks::active.empty() || !installations::active.empty()) && g_wireProg) return true;
     return g_poleProg != 0 && g_wireProg != 0 && g_cfg.worldPowerlines && infra.loaded &&
            (infra.totalPylons > 0 || infra.totalPoles > 0 ||
             infra.totalPumpjacks > 0 || infra.totalDerricks > 0 || infra.totalFlares > 0);
@@ -2130,7 +2207,7 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
                 float px = ax + dx * f;
                 float pz = az + dz * f;
                 if (isWaterAt(px, pz)) continue;
-                if (pointNearAnyBuilding(px, pz, 22.f) || pointNearAnyTown(px, pz, 12.f)) continue;
+                if (pointNearAnyBuilding(px, pz, 22.f) || pointNearAnyTown(px, pz, 12.f) || nearRunway(px, pz)) continue;
                 float py = sampleGround(heights, px, pz, infra.x0, infra.z0);
                 int tx = infra.clampTile(px, infra.x0);
                 int tz = infra.clampTile(pz, infra.z0);
@@ -2215,7 +2292,7 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
                 pz < infra.z0 + 20.f || pz > infra.z0 + spanM - 20.f) {
                 continue;
             }
-            if (isWaterAt(px, pz) || pointNearAnyBuilding(px, pz, 7.5f) || poleTooClose(px, pz)) {
+            if (isWaterAt(px, pz) || pointNearAnyBuilding(px, pz, 7.5f) || nearRunway(px, pz) || poleTooClose(px, pz)) {
                 continue;
             }
             float py = sampleGround(heights, px, pz, infra.x0, infra.z0);
@@ -2374,6 +2451,20 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
         }
     }
 
+    // Wells around each refinery on an oil field.
+    if (theater == WorldTheater::GulfOil) for (const auto& site : installations::active) {
+        if (site.kind != installations::Kind::Refinery) continue;
+        static constexpr float wells[][2] = {{-185, -70}, {-170, 95}, {-60, 175}, {75, 185}, {190, 20}, {180, -120}, {10, -180}, {-120, -190}};
+        for (const auto& w : wells) {
+            const auto p = site.world(w[0], w[1]);
+            if (p.x < infra.x0 + 60 || p.x > infra.x0 + spanM - 60 || p.z < infra.z0 + 60 || p.z > infra.z0 + spanM - 60 ||
+                isWaterAt(p.x, p.z) || pointNearAnyBuilding(p.x, p.z, 14)) continue;
+            const int tx = infra.clampTile(p.x, infra.x0), tz = infra.clampTile(p.z, infra.z0);
+            infra.tiles[tz * kGrid + tx].pumpjacks.push_back({{p.x, sampleGround(heights, p.x, p.z, infra.x0, infra.z0), p.z}, w[0], 1.f, 0.f, 0.f, 0.f, -1});
+            ++infra.totalPumpjacks;
+        }
+    }
+
     infra.loaded = true;
     LogPrintf("[WORLD-DYN] Infrastructure built (%s): %d HV pylons, %d road poles, %d pumpjacks, %d derricks, %d burning wells, %d wire/pipe spans\n",
               theaterName(theater), infra.totalPylons, infra.totalPoles,
@@ -2395,6 +2486,14 @@ void WorldInfraCollectCasters(plants::Vec eye, float range, std::vector<plants::
         for (int idx : faces) outVerts.push_back(v[idx]);
     };
 
+    for (const auto& s : installations::active) for (const auto& p : s.pieces) {
+        if (p.wrecked || (p.shape != installations::Shape::Shelter && p.shape != installations::Shape::Hangar)) continue;
+        const auto at = s.world(p.u, p.v);
+        if (std::fabs(at.x - eye.x) > range || std::fabs(at.z - eye.z) > range) continue;
+        const float y = sampleGround(&mem<int>(addr::g_WorldHeights), at.x, at.z, infra.x0, infra.z0);
+        const bool across = s.turn & 1;
+        addBox({at.x - eye.x, y + p.h * .7f - eye.y, at.z - eye.z}, (across ? p.d : p.w) * .42f, (across ? p.w : p.d) * .5f, p.h * .3f, 1, 0);
+    }
     int z0 = infra.clampTile(eye.z - range, infra.z0), z1 = infra.clampTile(eye.z + range, infra.z0);
     int x0 = infra.clampTile(eye.x - range, infra.x0), x1 = infra.clampTile(eye.x + range, infra.x0);
     for (int tz = z0; tz <= z1; ++tz) {
@@ -2457,6 +2556,7 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     g_derrickBatch.clear();
     g_flareBatch.clear();
     g_wireBatch.clear();
+    g_torches.clear();
 
     auto inFrustum = [&](Vec pos, float padX, float padY, float maxR2) -> bool {
         float dx = pos.x - eye.x, dy = pos.y - eye.y, dz = pos.z - eye.z;
@@ -2487,6 +2587,43 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         if (!inFrustum(center,pad,pad,(radius+pad)*(radius+pad))) continue;
         bool detail=std::hypot(eye.x-p.x,eye.z-p.z)<550.f*zoom+pad;
         fieldworks::mesh(p,g_wireBatch,ground,detail,dry,thermal,night);
+    }
+    installations::grid={infra.x0,infra.z0,kTileM};
+    for (auto& s:installations::active) for (auto& p:s.pieces) {
+        using installations::Shape;
+        Vec c=s.world(p.u,p.v);
+        c.y=ground(c.x,c.z)+p.h*.5f;
+        const float pad=installations::reach(p);
+        if (!inFrustum(c,pad,pad+p.h,(6100+pad)*(6100+pad))) continue;
+        if (!p.wrecked) {
+            int when=0;
+            for (auto i:p.boxes) when=std::max(when,mem<int>(addr::g_BuildingPool+72*i+0x44));
+            p.wrecked=when!=0;
+            // The whole structure falls at once, so none of it stays solid but unseen.
+            if (when) for (auto i:p.boxes) mem<int>(addr::g_BuildingPool+72*i+0x44)=when;
+        }
+        const bool paved=p.shape==Shape::Pave, detail=paved || std::hypot(eye.x-c.x,eye.z-c.z)<650.f*zoom+pad;
+        const auto look=thermal?installations::Look::Thermal:night?installations::Look::Night:installations::Look::Day;
+        const auto sun=scene.sky.sun;
+        auto& mesh=p.baked[detail];
+        const int key=int(look)|p.wrecked<<2|dry<<3|(int(sun.x*50+60)*200+int(sun.z*50+60))<<4;
+        if (mesh.key!=key) {
+            mesh.v.clear(); mesh.key=key;
+            installations::bake(s,p,mesh.v,ground,detail,dry,look,sun);
+        }
+        const size_t first=g_wireBatch.size(), n=mesh.v.size()/6;
+        static_assert(sizeof(WireVert)==24);
+        g_wireBatch.resize(first+n);
+        if (n) std::memcpy(static_cast<void*>(&g_wireBatch[first]),mesh.v.data(),n*24);
+        // Paving lies in the terrain. Slide it 1.5% toward the eye: the same pixels, but clear of the ground.
+        if (paved) for (size_t i=first;i<first+n;i++) {
+            auto& q=g_wireBatch[i].pos;
+            q={q.x+(eye.x-q.x)*.015f,q.y+(eye.y-q.y)*.015f,q.z+(eye.z-q.z)*.015f};
+        }
+        const float base=c.y-p.h*.5f;
+        if (p.shape==Shape::Flare && !p.wrecked) g_torches.push_back({c.x,base+p.h+1.5f,c.z});
+        if (p.wrecked && installations::burns(p.shape) && p.shape!=Shape::Column) // a holed tank burns to the end of the battle
+            g_flareBatch.push_back({{c.x,base,c.z},.35f,1.f,0.f,0.f,0.f});
     }
     const GLsizei fortVerts=GLsizei(g_wireBatch.size());
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);
@@ -2533,7 +2670,7 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     }
 
     const bool hasPoles = !g_pylonBatch.empty() || !g_poleBatch.empty();
-    const bool hasOil   = !g_pumpBatch.empty() || !g_derrickBatch.empty() || !g_flareBatch.empty();
+    const bool hasOil   = !g_pumpBatch.empty() || !g_derrickBatch.empty() || !g_flareBatch.empty() || !g_torches.empty();
     if (!hasPoles && !hasOil && g_wireBatch.empty()) return;
 
     Vec light = paletteLight(f.palette, thermal);
@@ -2723,6 +2860,11 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
                          up, up, up, lu0, lv0, lu1, lv1, 5.f, phase);
             }
             ++g_stats.infraVisible;
+        }
+
+        if (g_oilStockFx) for (const auto& t : g_torches) {
+            const float phase = t.x * .023f + t.z * .031f;
+            emitCardUV(t, across(3.6f), 7.5f, 0.f, 40.f / 128.f, 110.f / 128.f, 1.f, 4.f, phase, false);
         }
 
         // 3. Burning Kuwaiti oil wells

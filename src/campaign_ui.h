@@ -3,6 +3,7 @@
 #include "campaign_styles.h"
 #include "dynamic_campaign.h"
 #include "dynamic_campaign_state.h"
+#include "loadout.h"
 
 namespace m1::campaign_ui {
 // Call before the first ImGui frame, and before destroying the GL context.
@@ -53,17 +54,22 @@ struct Input {
     int hull[4]{0, 1, 2, 3};
     int repairHours[4]{};
     bool damaged = false, rushRepairs = false;
-    const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for Tactical Map window
+    const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for the Task force page
     const dynamic::LastBattleReport* lastReport = nullptr; // optional round-over-round delta for map shading
+    loadout::Load load;         // main gun rounds of each own tank
     bool showMoves = false; // arrows for units that changed place in that report
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
 
+enum class WarChoice { None, FreePlay, NewCampaign };
 struct Action {
     int mission = -1, preset = -1, pid = -1, delta = 0, rest = 0;
     unsigned crews = 0;
     bool accept = false, cancel = false, toggleRepairs = false, recon = false;
+    WarChoice war = WarChoice::None; // after the war is over
     int support = 0; // dynamic::spending::Support to buy or drop
+    bool reload = false;        // `load` was changed
+    loadout::Load load;
 };
 
 Action draw(const Input& in, int& style, int& zoom);

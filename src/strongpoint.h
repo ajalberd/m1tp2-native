@@ -242,7 +242,9 @@ inline bool flanked(float fx,float fz,float dx,float dz) {
 }
 // True for a unit in prepared cover, which stays where it is.
 bool hold(uint32_t unit);
-void bunkerStruck(uint32_t shelter);
+void bunkerStruck(uint32_t shelter,bool light=false);
 // Enemy posts whose bunkers were all destroyed in the battle that just ended.
 int broken();
+// Every bunker of every enemy strongpoint is destroyed.
+bool cleared();
 } // namespace m1::strongpoint

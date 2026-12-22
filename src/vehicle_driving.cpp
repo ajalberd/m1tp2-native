@@ -7,6 +7,7 @@
 #include "strongpoint.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -723,6 +724,25 @@ bool holdEmplacement(uint32_t self) {
     mem<int>(self + 0x98) = mem<int>(self + 0x4c);
     return true;
 }
+// 0x41c009 cuts the demanded speed to an eighth while yielding. On a slope that
+// falls under the 0x41c55c stall floor, so a tank beside a wreck never moves off
+// again. Keep the turn around it, but do not wait for something that cannot move.
+bool waitFor(uint32_t self, uint32_t id) {
+    const int count = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < count; ++i) {
+        auto other = mem<uint32_t>(addr::g_ObjectSlots + i * 4);
+        if (!other || mem<uint32_t>(other) != id) continue;
+        if (mem<int>(other + 0x38) != 1) return true;
+        auto td = mem<uint32_t>(other + 0x288);
+        if (!td) return true;
+        if (!mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 || (mem<int>(td + 0xb4) & 3)) return false;
+        // The player decides when to pull around a parked vehicle.
+        const bool manual = mem<uint32_t>(self) == mem<uint32_t>(addr::g_PlayerVehicleId) &&
+                            mem<int>(self + 0x294) == 0x22;
+        return !manual || std::abs(mem<int>(other + 0x70)) >= 228;
+    }
+    return true;
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (holdEmplacement(self) || strongpoint::hold(self)) {
         *yield = *contact = 0;
@@ -739,8 +759,9 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
     int stock = reinterpret_cast<decltype(&driver)>(0x41B320)(self, yield, contact);
     if (!installed || !g_cfg.betterDriving || NetLanSessionActive()) return stock;
     // Keep vehicle-to-vehicle bump physics intact (*contact > 0), but allow escaping forest/wall pin (*contact <= 0)
-    if (*contact > 0) return stock;
-    return steer(self, stock, yield, reinterpret_cast<Blocked>(0x43F3C0));
+    int turn = *contact > 0 ? stock : steer(self, stock, yield, reinterpret_cast<Blocked>(0x43F3C0));
+    if (*yield > 0 && !waitFor(self, *yield)) *yield = 0;
+    return turn;
 }
 } // namespace driving
 

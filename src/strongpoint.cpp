@@ -485,12 +485,12 @@ void frame() {
     }
 }
 
-void bunkerStruck(uint32_t shelter) {
+void bunkerStruck(uint32_t shelter,bool light) {
     const auto* s=bunker::find(shelter);
     if (!s) return;
     const char* name=s->reinforced ? "AT" : "MG";
     LogPrintf("[STRONGPOINT] t=%u %s bunker %s\n",mem<unsigned>(addr::g_GameTicks),name,
-              s->destroyed() ? "destroyed" : s->breaches ? "damaged" : "suppressed");
+              s->destroyed() ? "destroyed" : s->breaches && !light ? "damaged" : "suppressed");
     char text[64];
     if (s->friendly) {
         if (!s->destroyed() && !s->breaches) return;
@@ -498,8 +498,9 @@ void bunkerStruck(uint32_t shelter) {
         OverlayShowToast(text);
         return;
     }
-    std::snprintf(text,sizeof text,s->destroyed() ? "%s bunker destroyed" : s->breaches ?
-                  "%s bunker damaged. One more HEAT or MPAT." : "%s bunker suppressed for 8 seconds",name);
+    std::snprintf(text,sizeof text,s->destroyed() ? "%s bunker destroyed" : s->breaches && !light ?
+                  "%s bunker damaged. One more HEAT or MPAT." :
+                  light ? "%s bunker suppressed. Keep firing." : "%s bunker suppressed for 8 seconds",name);
     OverlayShowToast(text);
 }
 
@@ -513,5 +514,13 @@ int broken() {
         n+=forts && forts==lost;
     }
     return n;
+}
+
+bool cleared() {
+    if (!built || planned.friendly || !planned.count) return false;
+    int forts=0;
+    for (const auto& e:elements) if (e.crew==Crew::Mg || e.crew==Crew::At)
+        if (const auto* s=bunker::find(e.id)) { if (!s->destroyed()) return false; ++forts; }
+    return forts>0;
 }
 } // namespace m1::strongpoint

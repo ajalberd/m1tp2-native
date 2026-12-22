@@ -1,4 +1,5 @@
 #include "vehicle_damage.h"
+#include "vehicle_trace.h"
 #include "dynamic_campaign.h"
 #include "campaign_worker.h"
 #include "crew.h"
@@ -156,62 +157,41 @@ void event(unsigned p,const char* name) {
 }
 } // namespace
 
-// Player LRF (Space -> 0x438799 -> 0x416100): extend stock terrain/vehicle raycast
-// to also range enemy airborne helicopters (type 9) and fixed-wing aircraft (type 14).
+// Player LRF (Space -> 0x438799 -> 0x416100). The stock beam finds the terrain, cover and men. Vehicles
+// and aircraft are then tested at their true size, along the same line and with no aim assistance.
 static int32_t __cdecl Hook_PlayerLrf(unsigned player) {
     using LrfFn = int32_t(__cdecl*)(unsigned);
-    int32_t stockRange = reinterpret_cast<LrfFn>(0x416100u)(player);
-    if (!valid(player) || !g_stats.inGlide3D || NetLanSessionActive()) return stockRange;
-    unsigned td = data(player);
+    const auto stock = reinterpret_cast<LrfFn>(0x416100u);
+    if (!valid(player) || !g_stats.inGlide3D || NetLanSessionActive()) return stock(player);
+    // The gunner's eye is 17 cm above the stock beam. Over a crest that is the difference between the
+    // turret in the crosshair and the dirt in front of it, so send the beam from the eye.
+    auto& height = mem<int32_t>(player + 0x44);
+    const int32_t* eye = &mem<int32_t>(addr::g_CameraPosition);
+    const int32_t lift = eye[1] - height - 0x1D4;
+    const bool sight = lift > 0 && lift < 256 && std::abs(eye[0] - mem<int32_t>(player + 0x40)) < 256 &&
+                       std::abs(eye[2] - mem<int32_t>(player + 0x48)) < 256;
+    const int32_t hull = height;
+    if (sight) height += lift;
+    const int32_t stockRange = stock(player);
+    height = hull;
+    const unsigned td = data(player);
     if (!td || (mem<unsigned>(td + 0xB4) & 4u) != 0) return stockRange; // laser damaged
 
-    using BuildRotFn = void(__cdecl*)(int32_t roll, int32_t pitch, int32_t yaw, void* outMat);
-    using MulVecFn   = void(__cdecl*)(int32_t* vecInOut, const void* mat);
     uint8_t mat[64]{};
-    reinterpret_cast<BuildRotFn>(0x45918Fu)(0, mem<int32_t>(player + 0x7C), mem<int32_t>(player + 0x78), mat);
-    int32_t ray[3] = {0, 0, -0x1F4000}; // exact same 8,000m ray as native 0x416195
-    reinterpret_cast<MulVecFn>(0x458DCBu)(ray, mat);
+    reinterpret_cast<shape::BuildRotFn>(0x45918Fu)(0, mem<int32_t>(player + 0x7C), mem<int32_t>(player + 0x78), mat);
+    const shape::V3 dir = shape::turned(mat, 0, 0, -0x1F4000); // the 8,000 m ray of 0x416195
+    const shape::V3 from{double(mem<int32_t>(player + 0x40)), double(hull) + 0x1D4 + (sight ? lift : 0),
+                         double(mem<int32_t>(player + 0x48))};
 
-    Vec3f org{mem<int32_t>(player + 0x40) / 256.f,
-              (mem<int32_t>(player + 0x44) + 0x1D4) / 256.f,
-              mem<int32_t>(player + 0x48) / 256.f};
-    Vec3f end{org.x + ray[0] / 256.f, org.y + ray[1] / 256.f, org.z + ray[2] / 256.f};
-    uint32_t mySide = mem<unsigned>(td + 0x30) & 0xC000u;
-    float bestDist = (stockRange > 0) ? (stockRange / 256.f) : 8001.f;
-    unsigned bestTgt = 0;
-
-    int objCount = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
-    for (int i = 0; i < objCount; ++i) {
-        unsigned tgt = mem<unsigned>(addr::g_ObjectSlots + 4 * i);
-        if (!valid(tgt)) continue;
-        int ttype = mem<int>(tgt + 0x38);
-        if (ttype != 9 && ttype != 14) continue;
-        unsigned ttd = data(tgt);
-        if (!ttd || !mem<uint8_t>(ttd + 0x30)) continue;
-        if ((mem<unsigned>(ttd + 0x30) & 0xC000u) == mySide) continue;
-        Vec3f tp{mem<int32_t>(tgt + 0x40) / 256.f,
-                 mem<int32_t>(tgt + 0x44) / 256.f,
-                 mem<int32_t>(tgt + 0x48) / 256.f};
-        float dOrg = std::sqrt((tp.x - org.x) * (tp.x - org.x) +
-                               (tp.y - org.y) * (tp.y - org.y) +
-                               (tp.z - org.z) * (tp.z - org.z));
-        if (dOrg < 30.f || dOrg >= bestDist) continue;
-        float tol = std::max(14.f, dOrg * 0.014f); // ~0.8 deg cone for moving air targets
-        Vec3f cpa{};
-        if (!proximityCpa(org, org, end, tp, 30.f, tol, cpa)) continue;
-        bestDist = dOrg;
-        bestTgt = tgt;
-    }
-
-    if (bestTgt) {
-        int32_t fp = int32_t(std::lround(bestDist * 256.f));
-        mem<int32_t>(td + 0x70) = fp;
-        mem<uint32_t>(bestTgt + 0x148) = now(); // same lase timestamp as native 0x416211
-        LogPrintf("[LRF] Air target locked id=%u (type=%d) range=%dm\n",
-                  mem<unsigned>(bestTgt), mem<int>(bestTgt + 0x38), int(std::lround(bestDist)));
-        return fp;
-    }
-    return stockRange;
+    // Anything the stock beam met first (a crest, a building, a nearer vehicle) hides what is behind it.
+    double best = stockRange > 0 ? double(stockRange) : 0x1F4000;
+    const unsigned hit = shape::trace(from, dir, best, [&](unsigned t) { return t != player; });
+    if (!hit) return stockRange;
+    const auto range = int32_t(std::lround(best));
+    mem<int32_t>(td + 0x70) = range;
+    mem<uint32_t>(hit + 0x148) = now(); // lased, as 0x416211 marks it
+    LogPrintf("[LRF] id=%u unit=%d %d m, stock beam %d m\n", mem<unsigned>(hit), mem<int>(hit + 0x74), range / 256, stockRange / 256);
+    return range;
 }
 
 void install() {
@@ -282,6 +262,7 @@ int resolve(range::Hit& h,int stock) {
     d.crew=mem<int>(0x479a08+128*unit+112);
     int result=std::max(blast,band(score,sample(d)));
     d.penetrated=result>100;
+    d.detonates=volatileLoad(mem<int>(0x479a08+128*unit+116),mem<int>(0x4696cc+200*mem<unsigned>(td+0x84)),w[5]);
     if (range::active())
         LogPrintf("[DAMAGE] id=%u stock=%d score=%d effective=%d aspect=%.3f zone=%d spent=%d protected=%d\n",
                   mem<unsigned>(p),stock,score,result,scale,h.zone,spent,h.protectedHit);
@@ -293,6 +274,10 @@ int killRoll(int n) {
     auto h=range::currentHit();
     if (!h || !h->detail.enhanced || !h->detail.penetrated) return roll;
     auto& d=h->detail;
+    if (d.detonates) {
+        d.fire=Fire::None;
+        return -1;
+    }
     bool fatal=roll<postPenetration(lethalChance(d.kill,d.score),d.effect);
     auto p=h->vehicle;
     int unit=mem<int>(p+0x74);

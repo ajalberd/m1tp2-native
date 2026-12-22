@@ -2,6 +2,7 @@
 // Strategic rules shared by the running campaign and the standalone simulator.
 #include "dynamic_campaign.h"
 #include "strongpoint.h"
+#include "objectives.h"
 
 namespace m1::dynamic {
 
@@ -20,6 +21,7 @@ inline ActiveMission missionAt(const DynamicCampaignSlot& s, int idx) {
     out.blueFormation = m.blueFormation;
     out.opKind        = m.opKind;
     out.rewardCp      = m.rewardCp;
+    out.finale        = isFinale(m);
     out.gx            = sec.gx;
     out.gz            = sec.gz;
     // Attacks come from the sector behind this one, enemy offensives from the one beyond it.
@@ -52,7 +54,11 @@ struct BattleResult {
     int blueTotal = 0, redTotal = 0, airKills = 0;
     BattleLoss blueRoster{}, redRoster{};
     int strongpoints = 0;
+    objectives::Plan goals{};
+    objectives::Progress progress{};
 };
+// Plain ground taken near the sector in a lost battle is worth this much control of it.
+inline constexpr int siteControl = 6;
 
 struct Resolution {
     LastBattleReport report{};
@@ -74,6 +80,8 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
     rep.hasBattle = true;
     rep.won = battle.won;
     rep.kia = battle.kia;
+    rep.finale = mission.finale;
+    rep.platoonLost = victory && battle.progress.platoonLost;
     rep.front = uint8_t(front);
     rep.opKind = mission.opKind;
     rep.blueBattleLosses = int16_t(battle.blueTotal);
@@ -110,8 +118,33 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
     rep.fortBefore = sec.fortified;
     sec.fortified = uint8_t(std::max(0, sec.fortified - rep.strongpoints));
     rep.fortAfter = sec.fortified;
+    rep.goalCount = uint8_t(battle.goals.count);
+    rep.goalMain = uint8_t(std::max(0, battle.goals.main()));
+    for (int i = 0; i < battle.goals.count; ++i) {
+        const auto& g = battle.goals.goals[i];
+        rep.goalDone[i] = battle.progress.done[i];
+        rep.goalKind[i] = uint8_t(g.kind);
+        rep.goalType[i] = uint8_t(g.type);
+        rep.goalShare[i] = uint8_t(objectives::share(battle.goals, i));
+        std::snprintf(rep.goalName[i], sizeof rep.goalName[i], "%s", g.name);
+        if (!rep.goalDone[i] || g.kind == objectives::Kind::Main) continue;
+        rep.goalCp += objectives::rewardCp;
+        const bool target = g.type == objectives::Sam || g.type == objectives::Depot ||
+                            g.type == objectives::Fuel || g.type == objectives::Airfield;
+        if (!victory && g.kind == objectives::Kind::Site && !target) sec.control = uint8_t(std::min(100, sec.control + siteControl));
+    }
+    rep.goalCp = int16_t(std::min(500 - s.economy.commandPoints, int(rep.goalCp)));
+    s.economy.commandPoints += rep.goalCp;
     auto out = applyBattleToSectorIndex(s.sectors, sector, victory, battle.blueTotal + battle.redTotal,
-                                        battle.bonusAdvance || wiped, wiped);
+                                        battle.bonusAdvance || wiped, wiped, objectives::gained(battle.goals, battle.progress),
+                                        rep.platoonLost);
+    // The war ends in the capital, and only with a platoon left to hold it.
+    if (mission.finale && victory && !rep.platoonLost) {
+        out.flipped = rep.ownerBefore != uint8_t(SectorOwner::Blue);
+        sec.control = 100;
+        sec.owner = uint8_t(SectorOwner::Blue);
+        s.warEnd = DynamicCampaignSlot::Victory;
+    }
     rep.ctrlAfter = sec.control;
     rep.ownerAfter = sec.owner;
     rep.flipped = out.flipped;
@@ -124,12 +157,15 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
         s.economy.commandPoints += rep.rewardCp;
         s.economy.salvage += rep.salvage;
     }
-    int b, r;
-    auto outcome = evaluateTheaterOutcome(s.sectors, s.formations, b, r);
-    if (outcome == TheaterOutcome::NatoVictory)
-        s.economy.setEvent(EventKind::VetRecovery, "THEATER VICTORY: NATO dominates the theater!");
-    else if (outcome == TheaterOutcome::OpforVictory)
-        s.economy.setEvent(EventKind::SectorPress, "THEATER DEFEAT: OPFOR overran the theater.");
+    const char* city = s.sectors[capitalSector(s.theaterId)].name;
+    char news[96] = "";
+    switch (s.settleWar()) {
+        case War::Won:   std::snprintf(news, sizeof news, "The war is over. NATO has won."); break;
+        case War::Lost:  std::snprintf(news, sizeof news, "The war is lost. The enemy overran the theater."); break;
+        case War::Final: std::snprintf(news, sizeof news, "The road to %s is open. One battle ends the war.", city); break;
+        default: break;
+    }
+    if (news[0]) s.economy.setEvent(EventKind::VetRecovery, news);
     return result;
 }
 

@@ -425,7 +425,17 @@ void bunkerHit(unsigned round,uint32_t shelter) {
     if (!p || mem<int>(p+0x38)!=13) return;
     unsigned now=mem<unsigned>(addr::g_GameTicks);
     const bool guarded=active() && setup.targets;
+    const bool light=effect==bunker::Effect::Suppress;
+    if (light) {
+        // Only fire from the front arc comes through the slit.
+        plants::Vec from;
+        if (!RadioShooterPosition(round,from.x,from.z)) return;
+        from.y=s.base.y+bunker::Site::sightY;
+        if (!s.covers(from)) return;
+    }
+    const bool already=s.stunned && s.suppressed(now);
     s.strike(ammo,now,guarded);
+    if (light && already) return;
     if (s.destroyed()) {
         // Match infantry casualty handling without freeing the active object slot.
         auto td=mem<unsigned>(p+0x288);
@@ -437,7 +447,7 @@ void bunkerHit(unsigned round,uint32_t shelter) {
             mem<int>(p+0x3c)=-1;
         }
     }
-    if (!active()) return strongpoint::bunkerStruck(shelter);
+    if (!active()) return strongpoint::bunkerStruck(shelter,light);
     bool breached=effect==bunker::Effect::Breach && !guarded;
     const char* event=s.destroyed()?"bunker_destroyed":breached?"bunker_damaged":"bunker_suppressed";
     ++hits;
@@ -448,7 +458,7 @@ void bunkerHit(unsigned round,uint32_t shelter) {
     char weapon[64]{};
     CombatAIWeaponName(ammo,weapon,sizeof weapon);
     std::snprintf(entry.text,sizeof entry.text,"%s > %s bunker  |  %s",weapon,s.reinforced?"AT":"MG",
-        s.destroyed()?"destroyed":breached?"damaged, suppressed 8 s":"suppressed 8 s");
+        s.destroyed()?"destroyed":breached?"damaged, suppressed 8 s":light?"suppressed 4 s":"suppressed 8 s");
     LogPrintf("[RANGE] t=%u %s\n",now,entry.text);
     record(event,p,0,mem<unsigned>(round),ammo);
 }
@@ -653,7 +663,7 @@ void onFrame() {
     }
     if (testDrive && driveStep<4 && elapsed>=200+driveStep*550) {
         // Two presses in the same pump expose overwritten movement orders.
-        constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_S,SDL_SCANCODE_DOWN,SDL_SCANCODE_S};
+        constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_N,SDL_SCANCODE_S,SDL_SCANCODE_N};
         for (auto key : {keys[driveStep],SDL_SCANCODE_2}) {
             SDL_Event ev{};
             ev.type=SDL_EVENT_KEY_DOWN;

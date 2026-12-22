@@ -104,6 +104,8 @@ std::string m1::VfsFieldworksPath() { return {}; }
 #include "../src/forest_cover.cpp"
 void m1::range::bunkerHit(unsigned,uint32_t) {}
 bool m1::RadioShooterPosition(uint32_t, float&, float&) { return false; }
+uint32_t m1::RadioShooter(uint32_t) { return 0; }
+const m1::installations::Site* m1::installations::place(Kind, float, float, int) { return nullptr; }
 #undef mem
 using namespace m1;
 using namespace m1::plants;
@@ -384,6 +386,35 @@ static void checkDriving() {
     assert(!avoid()); // matching speeds in convoy
     testMem<int>(other + 0x60) = 0;
     assert(avoid() && yield == 17);
+    {
+        // A moving or idling neighbor has the right of way. A wreck or a vehicle without a driver does not.
+        constexpr uint32_t otherData = 0x24000;
+        testMem<uint32_t>(other + 0x288) = otherData;
+        testMem<uint32_t>(otherData + 0x30) = 0x8003;
+        testMem<int>(otherData + 0x24) = 2;
+        testMem<int>(otherData + 0xb4) = 0;
+        testMem<int>(other + 0x70) = 0;
+        assert(driving::waitFor(self, 17) && driving::waitFor(self, 99));
+        const auto keptPlayer = testMem<uint32_t>(addr::g_PlayerVehicleId);
+        const auto keptOrder = testMem<int>(self + 0x294);
+        testMem<uint32_t>(addr::g_PlayerVehicleId) = testMem<uint32_t>(self);
+        testMem<int>(self + 0x294) = 0x22;
+        assert(!driving::waitFor(self, 17)); // the player drives around a parked one
+        testMem<int>(other + 0x70) = 1000;
+        assert(driving::waitFor(self, 17));
+        testMem<uint32_t>(addr::g_PlayerVehicleId) = keptPlayer;
+        testMem<int>(self + 0x294) = keptOrder;
+        testMem<int>(otherData + 0x24) = -1;
+        assert(!driving::waitFor(self, 17));
+        testMem<int>(otherData + 0x24) = 2;
+        testMem<int>(otherData + 0xb4) = 1;
+        assert(!driving::waitFor(self, 17));
+        testMem<int>(otherData + 0xb4) = 0;
+        testMem<uint32_t>(otherData + 0x30) = 0x8000;
+        assert(!driving::waitFor(self, 17));
+        testMem<uint32_t>(other + 0x288) = 0;
+        testMem<int>(other + 0x70) = 0;
+    }
     testMem<int>(other + 0x48) = 110 * 256;
     assert(!avoid());
     testMem<int>(addr::g_ObjectCount) = 0;
@@ -814,8 +845,11 @@ static void checkBunker() {
     s.fx=1; s.fz=0;
     s.base={114000,312,148200};
     assert(s.intersect(s.world(1,1,9),s.world(1,1,-8),t));
+    s.strike(30,5,false); // autocannon
+    assert(!s.suppressed(5));
     s.strike(49,10,false);
-    assert(!s.suppressed(10));
+    assert(s.suppressed(409));
+    assert(!s.suppressed(410));
     s.strike(22,100,false);
     assert(s.suppressed(899) && !s.suppressed(900) && !s.destroyed());
     s.strike(23,920,true);
@@ -1023,6 +1057,10 @@ static void checkDamage() {
         lastPen=pen; lastDamage=hits;
     }
     assert(lastPen==100 && lethalChance(80,110)<lethalChance(80,170));
+    // HEAT sets off a launcher or a fuel truck. Sabot, tanks and IFVs keep their rolls.
+    assert(volatileLoad(46,51,475) && volatileLoad(51,5,300) && volatileLoad(26,25,475) && volatileLoad(31,51,475));
+    assert(!volatileLoad(46,51,0) && !volatileLoad(1,450,475) && !volatileLoad(6,76,475) && !volatileLoad(51,5,50));
+    assert(tankRound(22) && tankRound(24) && tankRound(38) && !tankRound(49) && !tankRound(3) && !tankRound(28));
     assert(crewChance(80,0,0)>crewChance(80,3,0));
     assert(crewChance(80,0,3)<crewChance(80,3,3));
     assert(rejection(80,0)==80 && rejection(80,1)==60 && rejection(80,4)==0);
@@ -1216,8 +1254,67 @@ static void checkDust() {
     assert(d.count <= dust::capacity);
 }
 
+// Refinery and airfield meshes: every state draws, stays near its place, and paving lies on the ground.
+static void checkInstallations() {
+    using namespace m1::installations;
+    using namespace m1::world_dyn;
+    static int heights[kVerts*kVerts];
+    for (int i=0;i<kVerts*kVerts;++i) heights[i]=int((i*7919u)%23)*256; // up to 22 m between corners
+    auto ground=[&](float x,float z) { return sampleGround(heights,x,z,0,0); };
+    grid={0,0,kTileM};
+    size_t largest=0;
+    for (Kind kind:{Kind::Refinery,Kind::Airfield,Kind::Station}) for (int turn=0;turn<4;++turn) {
+        Site site{kind,5200,6100,turn};
+        layout(site);
+        assert(site.pieces.size()>=8);
+        for (auto p:site.pieces) for (int wrecked=0;wrecked<2;++wrecked) for (bool detail:{false,true}) {
+            const auto c=site.world(p.u,p.v);
+            const float most=reach(p);
+            p.wrecked=wrecked;
+            std::vector<float> v;
+            for (Look look:{Look::Day,Look::Night,Look::Thermal}) {
+                v.clear();
+                bake(site,p,v,ground,detail,true,look,{.4f,.8f,.3f});
+                assert(!v.empty() && v.size()%18==0);
+                for (size_t i=0;i<v.size();i+=6) {
+                    for (int k=0;k<6;++k) assert(std::isfinite(v[i+k]));
+                    const float away=std::hypot(v[i]-c.x,v[i+2]-c.z);
+                    if (v[i+3]<0 || v[i+3]>1.3f || away>most) std::fprintf(stderr,"kind %d shape %d wrecked %d: colour %.2f, %.1f m of %.1f\n",int(kind),int(p.shape),wrecked,v[i+3],away,most);
+                    assert(v[i+3]>=0 && v[i+3]<=1.3f && away<=most);
+                }
+            }
+            largest=std::max(largest,v.size()/6);
+            if (p.shape==Shape::Pave) for (size_t i=0;i<v.size();i+=18) { // the middle of each triangle too
+                float x=0,y=0,z=0;
+                for (size_t k=i;k<i+18;k+=6) { x+=v[k]/3; y+=v[k+1]/3; z+=v[k+2]/3; }
+                assert(std::abs(y-ground(x,z))<.12f);
+            }
+        }
+        for (const auto& p:site.pieces) for (const auto& b:solids(p)) {
+            assert(b.w>0 && b.d>0 && b.h>0 && std::abs(b.u)+b.w*.5f<=p.w*.5f+2 && std::abs(b.v)+b.d*.5f<=std::max(p.w,p.d)*.5f+4);
+            // Nothing solid on the runway.
+            if (kind==Kind::Airfield) assert(std::abs(p.v)>runwayWidth*.5f+std::max(p.w,p.d)*.5f || std::abs(p.u)>runwayLength*.5f);
+        }
+    }
+    std::printf("Installations: largest piece has %zu vertices\n",largest);
+    grid={};
+}
+
 static void checkImpacts() {
     using impacts::Size;
+    for (auto kind : {Size::Autocannon,Size::Shot,Size::Burst,Size::Shell}) for (bool vehicle : {false,true}) {
+        const auto c = impacts::clips(kind,vehicle);
+        for (const auto& clip : {c.under,c.over}) {
+            if (clip.reel == impacts::Reel::None) continue;
+            assert(impacts::frameAt(clip,0) == clip.first && impacts::frameAt(clip,clip.ticks) == -1);
+            assert(impacts::frameAt(clip,clip.ticks-1) < impacts::frames(clip.reel) && clip.ticks < int(impacts::longest));
+            for (int i=0;i<impacts::frames(clip.reel);++i) {
+                const auto f = impacts::frame(clip.reel,i);
+                assert(f.u0 >= 0 && f.u1 <= 1 && f.v1 <= 1 && f.v0 < f.v1);
+            }
+        }
+    }
+    assert(impacts::clips(Size::Shot,true).over.reel == impacts::Reel::None); // sabot on armor keeps its sparks
     static impacts::Pool p;
     assert(impacts::size(38) == Size::Shot && impacts::size(29) == Size::Autocannon && impacts::size(24) == Size::Burst);
     assert(impacts::size(52) == Size::Shell && impacts::size(48) == Size::Bullet && impacts::size(63) == Size::None);
@@ -1229,7 +1326,14 @@ static void checkImpacts() {
     p.record(100,24,{10,2,20},false);
     assert(p.count == 3);
     auto& hit = p.recent(2); auto& miss = p.recent(1); auto& burst = p.recent(0);
-    assert(hit.flash(100) == 1 && hit.flash(115) > .5f && hit.flash(200) == 0);
+    assert(hit.flash(100) == 1 && hit.flash(107) > .5f && hit.flash(115) == 0);
+    // A sabot hit is sparks, not a fireball: they fly out, live under a second and fall. HEAT keeps its burst.
+    assert(hit.dart() && !miss.dart() && !burst.dart() && hit.shape().plume < impacts::look(Size::Shot).plume);
+    for (int i=0;i<impacts::Impact::sparks;++i) {
+        const Vec a = hit.spark(i,.05f), b = hit.spark(i,.4f);
+        assert(std::hypot(b.x,b.z) > std::hypot(a.x,a.z) && std::hypot(b.x,b.z) < 20 && b.y < 20);
+        assert(hit.sparkLife(i)*100 <= impacts::Impact::sparkTicks);
+    }
     assert(miss.flash(100) == 0 && burst.flash(100) == 1); // dirt hides the flash of a solid shot
     assert(miss.opacity(.05f) > .6f && miss.opacity(1) == 0 && miss.radius(.9f) > miss.radius(.1f));
     assert(miss.position(4,.3f).y > miss.position(0,.3f).y + 5); // a column
@@ -2958,6 +3062,7 @@ int main(int argc, char** argv) {
     checkRange();
     checkGunfire();
     checkDust();
+    checkInstallations();
     checkImpacts();
     for (int samples : {0, 4})
         for (int zoom : {1, 3, 10}) {

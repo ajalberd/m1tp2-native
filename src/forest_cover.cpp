@@ -1,4 +1,6 @@
 #include "bunker.h"
+#include "damage_model.h"
+#include "vehicle_trace.h"
 #include "fieldworks.h"
 #include "radio_chatter.h"
 #include "proving_grounds.h"
@@ -196,7 +198,52 @@ int __cdecl check(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self,
     }
     return query(native,spotting,passTreelines,x,y,z,sx,sy,sz,self,flags);
 }
+
+struct LongHit { uint32_t round = 0, target = 0; int offset[3]{}; } longHits[32];
+unsigned longHead = 0;
+
+// One flight step of a round. The stock vehicle box covers the middle 4 m of a target, so also test
+// the true shape of the shooter's enemies. It only adds hits, and never on the shooter's own side.
+int __cdecl flight(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self, int flags) {
+    const int stock = check<false, true>(x, y, z, sx, sy, sz, self, flags);
+    if (!self || NetLanSessionActive()) return stock;
+    const shape::V3 from{double(sx), double(sy), double(sz)};
+    shape::V3 dir{double(*x) - sx, double(*y) - sy, double(*z) - sz};
+    double best = std::sqrt(shape::dot(dir, dir));
+    if (best < 1) return stock;
+    dir = {dir.x / best, dir.y / best, dir.z / best};
+    const uint32_t shooter = RadioShooter(self);
+    if (!shooter) return stock;
+    auto side = [](uint32_t p) { return mem<uint32_t>(mem<uint32_t>(p + 0x288) + 0x30) & 0xC000u; };
+    const uint32_t mine = side(shooter);
+    const bool shell = damage::tankRound(mem<int>(self + 0x74));
+    const uint32_t hit = shape::trace(from, dir, best, [&](uint32_t t) {
+        const uint32_t td = mem<uint32_t>(t + 0x288);
+        if (td < 0x10000 || td >= 0x80000000 || !mem<uint8_t>(td + 0x30) || side(t) == mine) return false;
+        // Only aimed tank rounds need the full length of an aircraft.
+        return (mem<int>(t + 0x38) == 1 || shell) && !bunker::find(mem<uint32_t>(t));
+    });
+    if (!hit || mem<int>(hit) == stock) return stock;
+    const auto* s = shape::of(mem<int>(hit + 0x74));
+    const bool turret = mem<int>(hit + 0x38) == 1 && s && sy + dir.y * best - mem<int>(hit + 0x44) > s->hull.top;
+    const auto struck = shape::facing(dir, turret);
+    longHits[longHead++ % 32] = {mem<uint32_t>(self), mem<uint32_t>(hit), {int(struck.x), int(struck.y), int(struck.z)}};
+    *x = sx + int(std::lround(dir.x * best));
+    *y = sy + int(std::lround(dir.y * best));
+    *z = sz + int(std::lround(dir.z * best));
+    return mem<int>(hit);
+}
 } // namespace cover
+
+bool CoverLongHit(uint32_t round, uint32_t target, uint32_t& dx, uint32_t& dy, uint32_t& dz) {
+    for (auto& h : cover::longHits) {
+        if (!round || h.round != round || h.target != target) continue;
+        dx = uint32_t(h.offset[0]); dy = uint32_t(h.offset[1]); dz = uint32_t(h.offset[2]);
+        h = {};
+        return true;
+    }
+    return false;
+}
 
 void InstallForestCoverHooks() {
     // Dense forests (6/14) always block spotting, fire-control, and projectiles.
@@ -213,7 +260,7 @@ void InstallForestCoverHooks() {
         ok += InstallCallVerified(site, cover::checkLos, reinterpret_cast<void*>(&cover::check<true, false>));
     // All three projectile flight-step paths: shells & rounds punch cleanly through thin treelines, still blocked by dense forest!
     for (uint32_t site : {0x407025, 0x407DC9, 0x4086D8})
-        ok += InstallCallVerified(site, cover::checkLos, reinterpret_cast<void*>(&cover::check<false, true>));
+        ok += InstallCallVerified(site, cover::checkLos, reinterpret_cast<void*>(&cover::flight));
     LogPrintf("[COVER] %d/10 terrain and treeline checks installed, spotting gaps %s, 3D groves block sight, shells pass thin treelines\n", ok,
               g_cfg.treelineSpotting ? "on" : "off");
 }

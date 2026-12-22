@@ -417,6 +417,7 @@ struct Config {
     int  campaignMode          = CAMPAIGN_ENHANCED; // 0=Original, 1=Enhanced, 2=Dynamic
     int  campaignStyle = 0; // See campaign_ui::Style
     int  campaignZoom = 100;
+    int  ammoLoad[4] = {20, 12, 4, 4}; // sabot, HEAT, MPAT, STAFF per tank, see loadout.h
     bool treelineSpotting      = false; // 0 = 3D treelines block spotting & AI fire control (default), 1 = native 2D gaps
     bool showMapLakes          = true;  // Draw terrain==7 lake/pond water tiles on the 2D tactical map (fixes 1998 omission)
     bool expandedTowns         = true;  // Procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density

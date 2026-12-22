@@ -3,6 +3,8 @@
 #include "net_lan.h"
 #include "proving_grounds.h"
 #include "radio_chatter.h"
+#include "forest_cover.h"
+#include "vehicle_shape.h"
 #include "crew.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
@@ -18,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 // Friendly-unit radio calls built from the platoon-net (V5) phrases M1TP2 ships but never plays.
 //
@@ -69,10 +72,16 @@ enum : int32_t {
     kPhSpotrepShort = 73, kPhShellrepShort = 74, kPhCasrep2Short = 75, kPhCasrep3Short = 76,
     kPhContactNoDir = 77,
     kPhUpOnly       = 78,
+    kPhGoodJob = 79, kPhObjective = 80,
 };
 constexpr uint32_t V = 0x8000; // VAR token flag
 // Loader brief confirmation after same round is loaded twice: "<click> Up!" (uses native V2005 = file 10)
 constexpr uint32_t kRowUpOnly[] = { 378, 10, 0 };
+// "All <company> elements, this is <cs> six. Good job!" and "All <battalion> elements, this is <battalion>
+// six. Objectives achieved." Both last clips go on to order everyone home, so RadioObjectiveComplete ends
+// the line after the opening words.
+constexpr uint32_t kRowGoodJob[]   = { 379, 136, V|137, 143, 125, V|77, 126, 144, 0 };
+constexpr uint32_t kRowObjective[] = { 379, 362, V|363, 366, V|367, 370, 372, 0 };
 // "<six>, <cs> <n>, CASREP, <cs> <a> <damaged|destroyed>, out"
 constexpr uint32_t kRowCasrep1[]    = { 379, V|148, 176, V|148, V|172, 194, V|196, V|172, V|225, 185, 0 };
 // "<six>, <cs> <n>, SPOTREP, enemy <type>, out"
@@ -723,6 +732,8 @@ void InstallCustomRows() {
         { kPhCasrep3Short,  kRowCasrep3Short,  static_cast<int>(sizeof(kRowCasrep3Short) / 4) },
         { kPhContactNoDir,  kRowContactNoDir,  static_cast<int>(sizeof(kRowContactNoDir) / 4) },
         { kPhUpOnly,        kRowUpOnly,        static_cast<int>(sizeof(kRowUpOnly) / 4) },
+        { kPhGoodJob,       kRowGoodJob,       static_cast<int>(sizeof(kRowGoodJob) / 4) },
+        { kPhObjective,     kRowObjective,     static_cast<int>(sizeof(kRowObjective) / 4) },
     };
     int ok = 0;
     for (const Row& r : rows) {
@@ -1058,6 +1069,30 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     uint32_t dmgBefore = v ? DamageOf(v) : 0;
     range::Hit impact{};
     bool direct = site == 0x409837 && a7 == 7 && a2<69 && int(a6)>=0;
+    // Offset that decides the armor face. The real one still places the hit and picks the armor panel.
+    uint32_t fx = a3, fy = a4, fz = a5;
+    if (site == 0x409837 && v && !NetLanSessionActive()) {
+        const auto* round = FindObject(static_cast<int32_t>(proj));
+        shape::V3 o{double(int(a3)), double(int(a4)), double(int(a5))};
+        bool turned = CoverLongHit(proj, target, fx, fy, fz);
+        if (turned) o = {double(int(fx)), double(int(fy)), double(int(fz))};
+        else if (round && ObjType(v) == 1) {
+            double x = Rd<int32_t>(round,0x8c), z = Rd<int32_t>(round,0x94); // where it was fired
+            float sx = 0, sz = 0;
+            turned = ObjType(round) != 6;
+            if (!turned && RadioShooterPosition(uint32_t(reinterpret_cast<uintptr_t>(round)), sx, sz)) { // missile
+                x = sx * 256.; z = sz * 256.;
+                turned = true;
+            }
+            if (turned) o = shape::turnToward(o, x - Rd<int32_t>(round,0x40), z - Rd<int32_t>(round,0x48));
+        }
+        if (turned) {
+            // Never dead square: the stock code overflows at exactly 180 degrees and calls it the front.
+            const double least = std::max(1., std::hypot(o.x, o.z) * .02);
+            auto off = [&](double c) { return uint32_t(int(std::abs(c) < least ? least : c)); };
+            fx = off(o.x); fz = off(o.z);
+        }
+    }
     bool inspect = (range::active() || (direct && damage::enabled())) && v && aliveBefore &&
                    (ObjType(v) == 1 || (range::active() && (ObjType(v) == 9 || ObjType(v) == 14)));
     if (inspect) {
@@ -1076,26 +1111,65 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
             d.travel=int(a6);
             d.dx=int(a3);
             d.dz=int(a5);
-            d.offset=reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t,uint32_t)>(0x458da7)(a3,a4,a5);
+            d.offset=reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t,uint32_t)>(0x458da7)(fx,fy,fz);
             d.seed=mem<unsigned>(0x511700)^target^(proj*0x9e3779b9u);
         }
         if (range::automated() && TankDataOf(v)) {
             // Preserve the exact inputs before ApplyHit consumes any random rolls.
             auto dist = reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t,uint32_t)>(0x458da7);
             LogPrintf("[RANGE-INPUT] projectile=%u unit=%d armor=%d ammo=%u travel=%d offset=%d flags=%u rng=%u dx=%d dy=%d dz=%d hull=%u turret=%u\n",
-                      proj,Rd<int>(v,0x74),Rd<int>(TankDataOf(v),0x84),a2,int(a6),dist(a3,a4,a5),a7,
-                      mem<unsigned>(0x511700),int(a3),int(a4),int(a5),Rd<unsigned>(v,0x4c),Rd<unsigned>(v,0x78));
+                      proj,Rd<int>(v,0x74),Rd<int>(TankDataOf(v),0x84),a2,int(a6),dist(fx,fy,fz),a7,
+                      mem<unsigned>(0x511700),int(fx),int(fy),int(fz),Rd<unsigned>(v,0x4c),Rd<unsigned>(v,0x78));
         }
         range::beginHit(impact);
     }
     if (direct && v && aliveBefore && ObjType(v)==1)
         crew::hit(ShooterOf(proj),reinterpret_cast<unsigned>(v),int(a2));
-    reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, a3, a4, a5, a6, a7);
+    // The stock kill roll lets four in ten aircraft fly on after a tank round goes through them.
+    int32_t* killRow = nullptr;
+    int32_t killChance = 0;
+    if (direct && v && aliveBefore && damage::tankRound(int(a2)) && (ObjType(v)==9 || ObjType(v)==14) &&
+        Rd<uint32_t>(v,0x74) < uint32_t(addr::kUnitTypeCount) && !NetLanSessionActive()) {
+        killRow = &mem<int32_t>(0x479a74 + Rd<uint32_t>(v,0x74)*128);
+        killChance = std::exchange(*killRow, 100);
+    }
+    reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, fx, fy, fz, a6, a7);
+    if (killRow) {
+        *killRow = killChance;
+        LogPrintf("[AIRKILL] unit=%u weapon=%u alive=%d\n", Rd<uint32_t>(v,0x74), a2, AliveOf(v));
+    }
     bool simulatedDamage = inspect && range::endHit(impact, !AliveOf(v), DamageOf(v) & ~dmgBefore);
     if (v) OnHit(static_cast<int32_t>(target), aliveBefore, dmgBefore, static_cast<int32_t>(proj), site == kApplyHitSplashSite);
     if (v) HitFeedbackOnApplyHit(static_cast<int32_t>(target), static_cast<int32_t>(proj), static_cast<int32_t>(a2),
                                  static_cast<int32_t>(a3), static_cast<int32_t>(a4), static_cast<int32_t>(a5),
                                  site == kApplyHitSplashSite, aliveBefore, dmgBefore, simulatedDamage, impact.detail.penetrated && !impact.protectedHit);
+}
+
+// The sight keeps the last lased range. Laying the coax on a tank at 3 km and then
+// on infantry at 300 m sent every burst over their heads. Use the range to whatever
+// enemy the gun points at, then a sensible lase, then a 600 m battlesight.
+int32_t CoaxRange(const uint8_t* shooter, uint32_t yaw, int32_t lased) {
+    constexpr float reach = 1500.f;
+    const uint32_t side = TankDataOf(shooter) ? Rd<uint32_t>(TankDataOf(shooter),0x30) & 0xc000 : 0;
+    const float a = yaw * (6.28318530718f/4294967296.f);
+    float best = .035f, range = 0; // two degrees either side
+    const int count = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < count; ++i) {
+        const auto* o = reinterpret_cast<const uint8_t*>(mem<uint32_t>(addr::g_ObjectSlots + i*4));
+        if (!Valid(o) || o == shooter) continue;
+        const int type = ObjType(o);
+        if ((type != 1 && type != 9 && type != 13) || !AliveOf(o)) continue;
+        const auto* td = TankDataOf(o);
+        if (!td || (Rd<uint32_t>(td,0x30) & 0xc000) == side) continue;
+        const float x = (Rd<int32_t>(o,0x40)-Rd<int32_t>(shooter,0x40))/256.f;
+        const float z = (Rd<int32_t>(o,0x48)-Rd<int32_t>(shooter,0x48))/256.f;
+        const float ahead = -x*std::sin(a) - z*std::cos(a), across = std::fabs(x*std::cos(a) - z*std::sin(a));
+        if (ahead < 5 || ahead > reach || across/ahead >= best) continue;
+        best = across/ahead;
+        range = std::hypot(x,z);
+    }
+    if (range > 0) return int32_t(range*256);
+    return lased > 0 && lased <= int32_t(reach*256) ? lased : 600*256;
 }
 
 // SpawnShell(..., param_7 = firing Vehicle*, ...): remember the shooter while the shell object is created.
@@ -1105,6 +1179,8 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     g_currentShooter = Valid(s) ? Rd<int32_t>(s, 0x00) : 0;
     g_shellAllocated = false;
     g_currentAmmo = static_cast<int>(a7);
+    if (a7 == 49 && Valid(s) && g_currentShooter == PlayerId() && !NetLanSessionActive())
+        a5 = static_cast<uint32_t>(CoaxRange(s, a0, static_cast<int32_t>(a5)));
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
     if (g_shellAllocated && Valid(s))
         fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
@@ -1226,11 +1302,15 @@ void PlayTestCall() {
 } // namespace
 
 int32_t RadioShooterOf(int32_t projectileId) { return ShooterOf(projectileId); }
-bool RadioShooterPosition(uint32_t round, float& x, float& z) {
+uint32_t RadioShooter(uint32_t round) {
     const auto* p = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(round));
-    if (!Valid(p)) return false;
-    int32_t id = ObjType(p) == 6 ? Rd<int32_t>(p, 0x158) : ShooterOf(Rd<int32_t>(p, 0));
-    const uint8_t* shooter = FindObject(id);
+    if (!Valid(p)) return 0;
+    const uint8_t* shooter = FindObject(ObjType(p) == 6 ? Rd<int32_t>(p, 0x158) : ShooterOf(Rd<int32_t>(p, 0)));
+    return Valid(shooter) && Valid(TankDataOf(shooter)) ? uint32_t(reinterpret_cast<uintptr_t>(shooter)) : 0;
+}
+
+bool RadioShooterPosition(uint32_t round, float& x, float& z) {
+    const auto* shooter = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(RadioShooter(round)));
     if (!shooter) return false;
     x = Rd<int32_t>(shooter, 0x40) / 256.f;
     z = Rd<int32_t>(shooter, 0x48) / 256.f;
@@ -1371,6 +1451,27 @@ int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, i
     }
     if (subtitle && subtitle[0]) AddSubtitle(subtitle);
     return -1;
+}
+
+void RadioObjectiveComplete(bool won) {
+    if (!Enabled()) return;
+    const int32_t phrase = won ? kPhObjective : kPhGoodJob;
+    const uint8_t* player = FindObject(PlayerId());
+    if (!player || !RowAvailable(phrase)) return;
+    static const char* const kBattalion[] = { "Liberty", "Gunslinger", "Ripper" };
+    const int32_t cs = std::clamp(Rd<int32_t>(player, 0x17C), 0, 23);
+    const int32_t battalion = std::clamp(mem<int32_t>(0x486E54), 0, 2);
+    int32_t args[2] = { cs % 6, cs };
+    if (won) args[0] = args[1] = battalion;
+    char text[160];
+    std::snprintf(text, sizeof text, "All %s elements, this is %s six. %s", won ? kBattalion[battalion] : kCallsign[args[0]],
+                  won ? kBattalion[battalion] : kCallsign[cs], won ? "Objectives achieved." : "Good job!");
+    const uint32_t busyBefore = SpeechBusyMask();
+    const int32_t delay = SpeechPlayQueued(PlayerSide(), phrase, args, 2, 1000, true, text);
+    const int slot = NewSlot(busyBefore);
+    // A slot's sounds are cut off at its end tick.
+    if (slot >= 0) SlotEnd(slot) = TokenTick(slot, won ? 6 : 7) + (won ? 105 : 75);
+    LogPrintf("[RADIO] objective call (phrase %d) in %d ms: %s\n", phrase, delay * 10, text);
 }
 
 int32_t g_pausedAt = 0;

@@ -297,7 +297,15 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
     bool kia = false;
     if (IsReadablePtr(result, 0x24)) {
         won = (*reinterpret_cast<const int32_t*>(result) != 0);
-        kia = (*reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(result) + 0x20) != 0);
+        auto& lost = *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(result) + 0x20);
+        // The game ends a career when the whole platoon dies. Pressing on after the main
+        // objective must never cost the win, so the crews are replaced instead.
+        if (won && lost && objectives::banked()) {
+            lost = 0;
+            objectives::now.platoonLost = true;
+            LogPrintf("[OBJECTIVES] Platoon lost after the main objective, the win stands\n");
+        }
+        kia = lost != 0;
     }
     deploy::beforePostBattle(static_cast<uint8_t*>(camp));
     int res = reinterpret_cast<CampPostBattleFn>(addr::CampaignPostBattle)(camp, btlData, result);

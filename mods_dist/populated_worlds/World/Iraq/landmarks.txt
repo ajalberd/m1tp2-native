@@ -40,3 +40,21 @@
 1|industrial|1226|439|Rumaila Oilfield|Oilfield and pipeline head
 1|industrial|954|1614|Wafra Oilfield|Pumping station
 1|sam|955|1588|Wafra East SAM|SAM battery
+1|airbase|515|455|Al-Salman Airstrip|Desert airstrip
+1|industrial|747|125|Nasiriyah Refinery|Fuel and storage tanks
+1|industrial|1324|496|Rumaila Refinery|Fuel and storage tanks
+1|airbase|466|934|King Khalid Airstrip|Desert airstrip
+1|industrial|466|749|Batin Pumping Station|Fuel and storage tanks
+1|depot|781|1095|Tawakalna Depot|Supply depot
+1|industrial|1033|918|Ali Al-Salem Fuel Farm|Fuel and storage tanks
+1|airbase|1639|599|Safwan Airstrip|Desert airstrip
+1|airbase|423|1289|Hafar Airstrip|Desert airstrip
+1|industrial|592|1414|Minagish Oilfield|Fuel and storage tanks
+1|depot|734|1314|Mutla Ammo Depot|Supply depot
+1|industrial|1455|1472|Jahra Refinery|Fuel and storage tanks
+1|industrial|349|1606|Khafji Refinery|Fuel and storage tanks
+1|industrial|558|1639|Umm Gudair Oilfield|Fuel and storage tanks
+1|depot|948|1584|Wafra Depot|Supply depot
+1|industrial|1367|1625|Mina Al-Ahmadi Refinery|Fuel and storage tanks
+1|industrial|1018|293|Jalibah Pumping Station|Pipeline pumps and storage tanks
+1|sam|1003|336|Jalibah SAM|SAM battery

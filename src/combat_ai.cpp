@@ -296,6 +296,18 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
     }
 
     int32_t chosen = combat_ai::ChooseBestWeapon(sc, tgt, slots, 6);
+    // Attack states 2 (closing) and 3 (hovering) do nothing at all without a weapon, so a helicopter
+    // that spent its long-range missiles hung there for the rest of the battle. State 0 picks again:
+    // it closes in when a remaining weapon could do the job, and drops the target when none can.
+    auto& state = *reinterpret_cast<int32_t*>(const_cast<uint8_t*>(sData) + 0x18);
+    if (sc.isHelo && chosen == -1 && !allowOutOfRange && !NetLanSessionActive()) {
+        sc.allowOutOfRange = true;
+        if (state == 3 || (state == 2 && combat_ai::ChooseBestWeapon(sc, tgt, slots, 6) == -1)) {
+            LogPrintf("[HELO] %u cannot reach its target at %d m, state %d -> 0\n", shooterId, dist/256, state);
+            state = 0;
+            *reinterpret_cast<int32_t*>(const_cast<uint8_t*>(sData) + 0xD4) = 0;
+        }
+    }
     reinterpret_cast<SetWepFn>(kSetActiveWeapon)(shooterVeh, chosen, 0);
     return chosen;
 }

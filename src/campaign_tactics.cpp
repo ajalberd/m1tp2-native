@@ -3,6 +3,7 @@
 #include "common.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "resupply.h"
 #include "strongpoint.h"
 #include <algorithm>
 #include <cmath>
@@ -69,6 +70,10 @@ bool bounding(unsigned p,int now) {
 // mission waypoints, fire orders and contact selection remain native.
 void __cdecl move(unsigned p) {
     auto stock=reinterpret_cast<decltype(&move)>(0x41be90);
+    if (resupply::drive(p)) {
+        stock(p);
+        return resupply::endDrive(p);
+    }
     if (!active || !liveVehicle(p,0x4000)) return stock(p);
     int now=mem<int>(addr::g_GameTicks);
     auto td=data(p);

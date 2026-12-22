@@ -12,6 +12,7 @@
 #include "audio_mixer.h"
 #include "spatial_audio.h"
 #include "vehicle_damage.h"
+#include "resupply.h"
 #include "ricochet_sfx.h"
 #include "radio_chatter.h"
 #include <windows.h>
@@ -508,6 +509,19 @@ bool driveMode() {
     return driveHook && g_stats.inGlide3D && !OverlayIsOpen() &&
            !mem<int>(addr::g_GamePaused) && !mem<int>(0x4810f8) && !NetLanSessionActive();
 }
+// W and S step the throttle like the up and down arrows. Their stock jobs move to
+// free keys: thermal polarity to Y, and full stop to N at the end of the C V B row.
+SDL_Scancode driveLayout(SDL_Scancode key,SDL_Keymod mod) {
+    if (!g_stats.inGlide3D || mem<int>(addr::g_CurrentView)==2 || mem<int>(0x4810f8) ||
+        (mod & (SDL_KMOD_SHIFT|SDL_KMOD_ALT|SDL_KMOD_CTRL|SDL_KMOD_GUI))) return key;
+    switch (key) {
+        case SDL_SCANCODE_W: return SDL_SCANCODE_UP;
+        case SDL_SCANCODE_S: return SDL_SCANCODE_DOWN;
+        case SDL_SCANCODE_Y: return SDL_SCANCODE_W;
+        case SDL_SCANCODE_N: return SDL_SCANCODE_S;
+        default: return key;
+    }
+}
 bool queueDrive(int scan,const SDL_KeyboardEvent& key) {
     if (!(scan==0x1f || (scan>=0x2e && scan<=0x30) || scan==0x48 ||
           scan==0x50 || scan==0x4b || scan==0x4d) ||
@@ -632,6 +646,7 @@ int __cdecl Hook_MsgPump() {
                     (ev.key.mod & SDL_KMOD_CTRL) && !(ev.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) {
                     if (ev.key.scancode == SDL_SCANCODE_B) { damage::requestBailOut(); break; }
                     if (ev.key.scancode == SDL_SCANCODE_R) { damage::requestTrackRepair(); break; }
+                    if (ev.key.scancode == SDL_SCANCODE_A) { resupply::request(); break; }
                 }
                 // In 3D battle, stock Pause is Shift+P (plain P & Pause/Break have no other 3D bindings).
                 // Allow pressing plain P or Pause/Break to pause cleanly; pressing any key unpauses natively.
@@ -665,7 +680,7 @@ int __cdecl Hook_MsgPump() {
                     break;
                 }
 
-                KeyMap km = MapSDLKey(ev.key.scancode);
+                KeyMap km = MapSDLKey(driveLayout(ev.key.scancode,ev.key.mod));
                 if (km.vk != 0) {
                     if (!isPaused && queueDrive(km.atScan,ev.key)) break;
                     uint32_t lParam = (uint32_t(km.atScan) << 16) | 1u;

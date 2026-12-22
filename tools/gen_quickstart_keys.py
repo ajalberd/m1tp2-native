@@ -157,11 +157,11 @@ def build_image(out_path):
     q_row = [
         ("TAB", "Chase\nLetterbox","",       "sys",   1.35),
         ("Q",   "",            "S:Quit",     "sys",   1.0),
-        ("W",   "Thermal\nW/B Hot","S:Wedge","gun",   1.0),
+        ("W",   "Throttle\nUp","S:Wedge",    "drive", 1.0),
         ("E",   "Manual\nRange","",          "gun",   1.0),
         ("R",   "",            "",           "dim",   1.0),
         ("T",   "Thermal /\nNVG {T}","",     "gun",   1.0),
-        ("Y",   "",            "",           "dim",   1.0),
+        ("Y",   "Thermal\nW/B Hot","",       "gun",   1.0),
         ("U",   "",            "",           "dim",   1.0),
         ("I",   "Map\nIcons",  "",           "sys",   1.0),
         ("O",   "",            "",           "dim",   1.0),
@@ -181,7 +181,7 @@ def build_image(out_path):
     a_row = [
         ("CAPS","",            "",            "dim",   1.60),
         ("A",   "Auto-Drive\nTank","S:Platoon","drive",1.0),
-        ("S",   "Stop\nTank",  "S:Platoon",   "drive", 1.0),
+        ("S",   "Throttle\nDown","S:Stop Plt","drive", 1.0),
         ("D",   "Damage\nDisplay","",         "sys",   1.0),
         ("F",   "Fire Will\nPlt","S:All",     "drive", 1.0),
         ("G",   "Gun to\nHull","S:Hull->Gun", "drive", 1.0),
@@ -208,7 +208,7 @@ def build_image(out_path):
         ("C",   "1/3\nSpeed",  "S:Stag Col",  "drive", 1.0),
         ("V",   "2/3\nSpeed",  "S:Vee Form",  "drive", 1.0),
         ("B",   "Max\nSpeed",  "",            "drive", 1.0),
-        ("N",   "",            "",            "dim",   1.0),
+        ("N",   "Stop\nTank",  "",            "drive", 1.0),
         ("M",   "",            "",            "dim",   1.0),
         (",",   "Engage\nLeft","S:Eng Fwd",   "drive", 1.0),
         (".",   "Engage\nRight","S:Eng Rear", "drive", 1.0),
@@ -287,7 +287,7 @@ def build_image(out_path):
             "Press F11 to toggle 2D Menu Bilinear/Nearest filter.",
             "Press Alt+Enter to toggle Borderless Fullscreen / Windowed.",
             "Campaign Map shows live Win/Loss & Front Intel on right bar.",
-            "Drop mods into mods/<name>/ for unlimited VFS asset overrides.",
+            "Ctrl+A = ammo truck, Ctrl+R = fix track, Ctrl+B = bail out.",
         ]),
     ]
     for idx, (title, col, lines) in enumerate(cards):

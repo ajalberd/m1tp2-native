@@ -16,6 +16,7 @@
 #include <imgui.h>
 #include "build_info.h"
 #include "campaign_styles.h"
+#include "loadout.h"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
 
@@ -41,7 +42,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.0-rc.3";
+constexpr const char* kLauncherVersion = "2.0.0-rc.4";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -93,6 +94,7 @@ struct LauncherCfg {
     int   campaignMode          = 1;    // 0=Original, 1=Enhanced, 2=Dynamic
     int   campaignStyle = 0;
     int   campaignZoom = 100;
+    int   ammoLoad[4] = {20, 12, 4, 4};
     bool  treelineSpotting      = false; // 3D treelines & groves block spotting / AI fire control
     bool  showMapLakes          = true;
     bool  expandedTowns         = true;
@@ -248,6 +250,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
             if (_stricmp(k, "CampaignMode") == 0)          c.campaignMode          = std::clamp(std::atoi(v), 0, 2);
             if (_stricmp(k, "CampaignStyle") == 0) c.campaignStyle = std::clamp(std::atoi(v), 0, m1::campaign_ui::StyleCount-1);
+            if (m1::loadout::Load load; _stricmp(k, "AmmoLoad") == 0 && m1::loadout::parse(v, load)) std::copy_n(load.n, 4, c.ammoLoad);
             if (_stricmp(k, "CampaignZoom") == 0)  c.campaignZoom = std::clamp(std::atoi(v), 80, 150);
             if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
             if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);
@@ -348,6 +351,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
     std::fprintf(f, "CampaignMode = %d\n", c.campaignMode);
     std::fprintf(f, "CampaignStyle = %d\nCampaignZoom = %d\n", c.campaignStyle, c.campaignZoom);
+    std::fprintf(f, "# AmmoLoad: sabot, HEAT, MPAT and STAFF per tank, 40 in all\nAmmoLoad = %d %d %d %d\n", c.ammoLoad[0], c.ammoLoad[1], c.ammoLoad[2], c.ammoLoad[3]);
     std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");

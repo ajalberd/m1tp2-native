@@ -281,6 +281,15 @@ void main() {
         float r2 = dot(vUV,vUV);
         alpha *= (1.-smoothstep(.02,.18,r2))*.65 + .35*(1.-smoothstep(0.,1.,r2));
         rgb = mix(vCol.rgb, uConstColor.rgb, 1.-smoothstep(.012,.085,r2));
+    } else if (uMode == 9) {
+        // Stock explosion frame. A negative tint asks for a heat image, darker for hotter below -1.
+        vec4 texel = texture(uTex, vUV);
+        if (texel.a < .3) discard;
+        rgb = texel.rgb / texel.a;
+        if (vCol.r < 0.) {
+            float heat = clamp(.28 + 1.1*dot(rgb, vec3(.5,.4,.1)), 0., 1.);
+            rgb = vec3(vCol.r < -1. ? 1. - heat : heat);
+        } else rgb *= mix(vCol.rgb, vec3(1.), smoothstep(.45, .8, rgb.r - .6*rgb.b)); // fire makes its own light
     } else if (uMode == 5) {
         rgb = vec3(0.0);
     } else {
@@ -908,6 +917,7 @@ static void BindGlideTargetAndState(const GlideBatchState& st) {
     } else {
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+    if (st.mode == 9) glBindTexture(GL_TEXTURE_2D, BlastTexture());
     gl::Uniform1i(g_uTex, 0);
 }
 
@@ -2010,7 +2020,7 @@ static void BeginWorldLighting(float focalX) {
 struct GunfireBatch {
     using Vec = plants::Vec;
     struct Point { float x, y, w, pixelsPerMetre; };
-    std::vector<GLVert> smoke, tails, cores;
+    std::vector<GLVert> smoke, tails, cores, frames;
     float aspect, pixel, range;
     bool blackHot;
     Vec hot;
@@ -2086,6 +2096,60 @@ struct GunfireBatch {
         return base;
     }
 
+    // Burning fragments off a struck hull, each a short streak along its own path.
+    void shower(const impacts::Impact& hit, float s) {
+        auto& scene = lighting3d::scene;
+        Vec at = hit.at;
+        const float dx = scene.eye.x-at.x, dz = scene.eye.z-at.z, d = std::max(1.f,std::hypot(dx,dz));
+        const float out = std::min(d*.5f,3.f);
+        at.x += dx/d*out; at.z += dz/d*out; at.y += .4f;
+        Point centre;
+        if (!project(at, centre)) return;
+        // At long range the spray opens wider than life, so it never shrinks to a dot.
+        const float wide = std::max(1.f,36*pixel/(9*centre.pixelsPerMetre));
+        const float width = std::max(1.3f*pixel,.07f*centre.pixelsPerMetre);
+        for (int i = 0; i < impacts::Impact::sparks; ++i) {
+            const float life = hit.sparkLife(i), age = s/life;
+            if (age >= 1) continue;
+            const Vec a = hit.spark(i,s), b = hit.spark(i,std::max(0.f,s-.055f));
+            Point head, tail;
+            if (!project({at.x+a.x*wide,at.y+a.y*wide,at.z+a.z*wide}, head) ||
+                !project({at.x+b.x*wide,at.y+b.y*wide,at.z+b.z*wide}, tail)) continue;
+            // White, then yellow, then orange as it cools.
+            const Vec glow = scene.thermal ? hot : Vec{1,.93f-.55f*age,.72f*(1-age)*(1-age)};
+            const float bright = std::min(1.f,1.5f*(1-age));
+            const float hx = (head.x-tail.x)/aspect, hy = head.y-tail.y, span = std::hypot(hx,hy);
+            if (span > pixel) quad(tails, tail, head, -hy/span*width*aspect, hx/span*width, glow, bright);
+            puff(cores, head, width*1.35f, glow, bright);
+        }
+    }
+
+    // One frame of a stock explosion, standing on the point of impact.
+    void play(const impacts::Clip& clip, const impacts::Impact& hit, uint32_t now, Vec tint) {
+        const int i = impacts::frameAt(clip, now-hit.tick);
+        if (i < 0) return;
+        auto& s = lighting3d::scene;
+        Vec at = hit.at;
+        const float dx = s.eye.x-at.x, dz = s.eye.z-at.z, d = std::max(1.f,std::hypot(dx,dz));
+        const float out = hit.vehicle ? std::min(d*.5f,3.5f) : 0;
+        at.x += dx/d*out; at.z += dz/d*out;
+        if (hit.vehicle) at.y -= 1; else at.y -= .4f;
+        Point p;
+        if (!project(at, p)) return;
+        const float size = std::max(clip.pixels*pixel,clip.width*p.pixelsPerMetre)*(.9f+.2f*hit.variation), half = size*.5f*aspect;
+        if (p.x < -half || p.x > 640+half || p.y < 0 || p.y > 480+size) return;
+        auto f = impacts::frame(clip.reel, i);
+        if (hit.variation > .5f) std::swap(f.u0, f.u1);
+        // The small hit is drawn around its middle, the others stand on the bottom edge.
+        const float base = p.y+(clip.reel == impacts::Reel::Hit ? size*.5f : 0);
+        auto v = [&](float x, float y, float u, float w) -> GLVert {
+            return {x/320.f-1.f, 1.f-y/240.f, tint.x, tint.y, tint.z, 1, u, w, p.w};
+        };
+        const auto a = v(p.x-half,base-size,f.u0,f.v0), b = v(p.x-half,base,f.u0,f.v1);
+        const auto c = v(p.x+half,base-size,f.u1,f.v0), e = v(p.x+half,base,f.u1,f.v1);
+        frames.insert(frames.end(), {a,b,c,c,b,e});
+    }
+
     // Where rounds land. Flash and plume keep a least size on screen, so a gunner
     // can still see the fall of shot at long range.
     void striking(uint32_t now, Vec ground) {
@@ -2094,9 +2158,16 @@ struct GunfireBatch {
         pool.expire(now);
         for (unsigned n = pool.count; n-- > 0;) {
             const auto& hit = pool.recent(n);
-            const auto l = impacts::look(hit.kind);
+            const auto l = hit.shape();
             const float t = float(now-hit.tick)/l.life;
             Point p;
+            if (const auto reel = impacts::clips(hit.kind,hit.vehicle); BlastTexture() && (reel.under.ticks || reel.over.ticks)) {
+                const float light = std::clamp(.25f+.9f*(s.sky.horizon.x+s.sky.horizon.y+s.sky.horizon.z)/3,.25f,1.f);
+                const Vec tint = s.thermal ? Vec{blackHot ? -2.f : -.5f,0,0} : s.night ? Vec{.26f,.27f,.34f} : Vec{light,light,light};
+                play(reel.under,hit,now,tint);
+                play(reel.over,hit,now,tint);
+                continue;
+            }
             const float flash = hit.flash(now);
             if (flash > 0) {
                 // In front of the plate it struck, which would hide a flash at its centre.
@@ -2106,10 +2177,11 @@ struct GunfireBatch {
                 at.x += dx/d*out; at.z += dz/d*out; at.y += .4f;
                 if (project(at, p)) {
                     const float radius = std::max(l.flashPixels*pixel,l.flash*p.pixelsPerMetre)*(.8f+.4f*hit.variation);
-                    puff(cores, p, radius, s.thermal ? hot : Vec{1,.5f,.12f}, flash);
-                    puff(cores, p, radius*.45f, s.thermal ? hot : Vec{1,.85f,.5f}, flash);
+                    puff(cores, p, radius, s.thermal ? hot : hit.dart() ? Vec{1,.72f,.36f} : Vec{1,.5f,.12f}, flash);
+                    puff(cores, p, radius*.45f, s.thermal ? hot : hit.dart() ? Vec{1,.97f,.88f} : Vec{1,.85f,.5f}, flash);
                 }
             }
+            if (hit.dart() && now-hit.tick < impacts::Impact::sparkTicks) shower(hit, (now-hit.tick)*.01f);
             if (t >= 1) continue;
             // Fresh earth is darker than the dust that settles out of it. A struck hull gives off grey smoke.
             const float dark = .5f+.35f*t;
@@ -2233,6 +2305,7 @@ struct GunfireBatch {
         smoke.clear();
         tails.clear();
         cores.clear();
+        frames.clear();
         // Realistic TIS inverts its final display. The stock palette inverts earlier.
         blackHot = lighting3d::scene.thermal && !g_cfg.realisticThermal && mem<int>(addr::g_ThermalPolarity);
         hot = blackHot ? Vec{0,0,0} : Vec{1,1,1};
@@ -2255,7 +2328,7 @@ struct GunfireBatch {
             if (bunker::beltFed(ammo) && !bunker::sites.empty() && !(mem<unsigned>(p)%5)) mm=10;
             if (mm) tracer(p, mm);
         }
-        return !smoke.empty() || !tails.empty() || !cores.empty();
+        return !smoke.empty() || !tails.empty() || !cores.empty() || !frames.empty();
     }
 
     void draw() {
@@ -2268,6 +2341,7 @@ struct GunfireBatch {
             DrawVerts(GL_TRIANGLES, batch.data(), int(batch.size()), st);
         };
         submit(6, smoke);
+        submit(9, frames);
         submit(7, tails);
         submit(8, cores);
     }

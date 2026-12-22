@@ -122,13 +122,35 @@ struct DynamicCampaignSlot {
     uint8_t                 worldInitialized  = 0;
     uint8_t                 selectedMission   = 0;
     uint8_t                 lastBattleSector  = kNoSector;
-    uint8_t                 extPad            = 0;
+    // How the war ended. Zero in saves from before the final battle existed.
+    enum End : uint8_t { Undecided, Victory, FreePlay, Defeat };
+    uint8_t                 warEnd            = Undecided;
     Sector                  sectors[kMaxSectors]{};
     DynamicMission          missions[kMaxMissions]{};
     DynamicEconomy          economy{};
 
     static constexpr size_t legacyV1Size() { return 84; }
     static constexpr size_t legacyV2Size() { return 760; }
+
+    War war() const {
+        if (warEnd == FreePlay) return War::Fighting;
+        if (warEnd == Victory) return War::Won;
+        if (warEnd == Defeat) return War::Lost;
+        int blue, red;
+        const auto now = evaluateTheaterOutcome(sectors, formations, blue, red);
+        if (now == TheaterOutcome::OpforVictory) return War::Lost;
+        if (now == TheaterOutcome::Ongoing) return War::Fighting;
+        // With no enemy unit left to fight there is nothing more to win.
+        for (const auto& f : formations) if (canSupplyMission(f, Side::Red)) return War::Final;
+        return War::Won;
+    }
+    // An ending stays once reached, even if units refit afterwards.
+    War settleWar() {
+        const War now = war();
+        if (now == War::Won) warEnd = Victory;
+        if (now == War::Lost) warEnd = Defeat;
+        return now;
+    }
 
     void ensureOob() {
         if (oobInitialized) return;
@@ -159,7 +181,7 @@ struct DynamicCampaignSlot {
                 }
                 if (migrated) {
                     for (auto& m : missions) {
-                        if (!m.valid || m.sectorIdx >= kMaxSectors) continue;
+                        if (!m.valid || m.sectorIdx >= kMaxSectors || isFinale(m)) continue;
                         const char* sn = sectors[m.sectorIdx].name;
                         const char* verb = (m.opKind == 2) ? "Hold"
                                          : (m.opKind == 3) ? "Seize"
@@ -184,7 +206,17 @@ struct DynamicCampaignSlot {
         if (tick < 0) tick = clock.lastTick;
         DynamicMission next[kMaxMissions]{};
         auto scratch = economy;
-        int n = generateMissionBoard(next, sectors, formations, scratch, playerFront, tick, difficulty);
+        const War stage = settleWar();
+        int n = 0;
+        if (stage == War::Final) {
+            // The enemy uses the time it has left to dig in around its capital.
+            auto& city = sectors[capitalSector(theaterId)];
+            const bool open = std::any_of(missions, missions + kMaxMissions, [](auto& m) { return isFinale(m); });
+            if (!open && city.owner != uint8_t(SectorOwner::Blue)) city.fortified = 3;
+            n = generateFinalBattle(next, sectors, formations, theaterId);
+        } else if (stage == War::Fighting) {
+            n = generateMissionBoard(next, sectors, formations, scratch, playerFront, tick, difficulty);
+        }
         bool issued = false;
         int selection = 0;
         for (int i = 0; i < n; ++i) {
@@ -192,7 +224,7 @@ struct DynamicCampaignSlot {
             const DynamicMission* old = nullptr;
             for (int j = 0; j < kMaxMissions; ++j) {
                 const auto& m = missions[j];
-                if (!m.valid || m.front != fresh.front || m.sectorIdx != fresh.sectorIdx) continue;
+                if (!m.valid || m.front != fresh.front || m.sectorIdx != fresh.sectorIdx || isFinale(m) != isFinale(fresh)) continue;
                 old = &m;
                 if (selectedMission == j) selection = i;
                 break;
@@ -234,6 +266,7 @@ struct DynamicCampaignSlot {
               theater.valid() &&
               oobInitialized <= 1 &&
               worldInitialized <= 1 &&
+              warEnd <= Defeat &&
               selectedMission < kMaxMissions)) {
             return false;
         }

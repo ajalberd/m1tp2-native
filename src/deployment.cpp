@@ -8,6 +8,9 @@
 #include "net_lan.h"
 #include "proving_grounds.h"
 #include "strongpoint.h"
+#include "objectives.h"
+#include "resupply.h"
+#include "loadout.h"
 #include "imgui.h"
 #include <windows.h>
 #include <algorithm>
@@ -58,6 +61,29 @@ bool slotTaken() {
     }
     return false;
 }
+// Swap the stock racks of the platoon that just spawned for the load picked on the Task force page.
+void loadAmmo(int platoon) {
+    if (!CampaignIsActive() || NetLanSessionActive() || range::active()) return;
+    loadout::Load load;
+    std::copy_n(g_cfg.ammoLoad, 4, load.n);
+    auto group=find(platoon);
+    if (!load.valid() || !valid(group) || mem<int>(group+0x38)!=8 || !valid(mem<uint32_t>(group+0x288))) return;
+    auto ids=reinterpret_cast<const uint32_t*>(mem<uint32_t>(group+0x288)+0x7c);
+    int tanks=0;
+    for (int k=0;k<4;k++) {
+        uint32_t p=find(ids[k]),td;
+        if (!blueVehicle(p,td)) break;
+        int racks[loadout::Rounds]={-1,-1,-1,-1};
+        for (int i=0;i<6;i++) {
+            int kind=mem<int>(td+0x34+4*i)-loadout::firstWeapon;
+            if (kind>=0 && kind<loadout::Rounds) racks[kind]=i;
+        }
+        if (std::count(racks,racks+loadout::Rounds,-1)) continue; // not our Abrams
+        for (int r=0;r<loadout::Rounds;r++) mem<int>(td+0x4c+4*racks[r])=load.n[r];
+        ++tanks;
+    }
+    LogPrintf("[LOADOUT] %d tank(s): %d sabot, %d HEAT, %d MPAT, %d STAFF\n",tanks,load.n[0],load.n[1],load.n[2],load.n[3]);
+}
 bool eligible() {
     return !NetLanSessionActive() && (CampaignIsActive() || range::automated());
 }
@@ -73,6 +99,14 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
     if (first) { // a new battle's player platoon
         reset();
         strongpoint::newBattle();
+        objectives::newBattle();
+        resupply::newBattle();
+    }
+    if (pid==resupply::platoon && objectives::planned.sites() && CampaignIsActive() && !NetLanSessionActive()) {
+        resupply::beginSpawn();
+        int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
+        resupply::endSpawn(id);
+        return id;
     }
     if (strongpoint::beginSpawn(pid,a,b,f,g)) {
         int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
@@ -83,6 +117,7 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
     if (!mine) {
         int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
         strongpoint::spawned(a,b,id);
+        if (first) loadAmmo(id);
         return id;
     }
     int n=order(want,spawnSlot);
@@ -107,6 +142,7 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
     LogPrintf("[DEPLOY] Platoon %d: %d of 4 tanks (%s%s%s%s), %d slot(s) mapped\n",platoonFor(n),n,
               want&1?"1":"",want&2?"2":"",want&4?"3":"",want&8?"4":"",remapped);
     if (remapped!=n) LogPrintf("[DEPLOY] Unexpected platoon layout, crew results may be misfiled\n");
+    loadAmmo(id);
     return id;
 }
 

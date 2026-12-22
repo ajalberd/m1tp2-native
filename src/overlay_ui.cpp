@@ -1,5 +1,7 @@
 #include "proving_grounds.h"
 #include "strongpoint.h"
+#include "objectives.h"
+#include "resupply.h"
 #include "overlay_ui.h"
 #include "video_sdl.h"
 #include "glide_gl.h"
@@ -62,7 +64,7 @@ bool g_showNet      = false;
 std::string g_statusBanner;
 uint64_t    g_statusUntilMs = 0;
 uint64_t    g_quickToastUntilMs = 0;
-char        g_quickToastText[160] = {};
+char        g_quickToastText[256] = {};
 
 // Quickstart Keyboard Layout texture (loaded lazily when Quick Keys window opens)
 GLuint g_keysTex     = 0;
@@ -474,11 +476,24 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
                 std::max(0, 12 * std::max({int(w.heat[0]), int(w.heat[1]), int(w.heat[2])}) - rep.rest[h]);
         }
     }
+    std::copy_n(g_cfg.ammoLoad, 4, input.load.n);
     int style = g_cfg.campaignStyle, zoom = g_cfg.campaignZoom;
     auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
     if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
+    if (action.reload && action.load.valid()) {
+        std::copy_n(action.load.n, 4, g_cfg.ammoLoad);
+        SaveConfig();
+    }
     if (action.cancel) {
         g_missionModalState = 3;
+        return;
+    }
+    if (action.war != campaign_ui::WarChoice::None) {
+        action.war == campaign_ui::WarChoice::FreePlay ? dynamic::continueWar() : dynamic::restartWar();
+        g_rushRepairs = false;
+        CampaignDirectorSetSupport(0);
+        SyncCommandSelection(board);
+        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
         return;
     }
     if (action.recon) {
@@ -599,9 +614,16 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
         ImGui::PushTextWrapPos(maxW - 20.0f);
         ImGui::TextColored(postCol, "%s  /  %s  /  %s", kDiffTag[dIdx], op.posture, op.title);
         ImGui::Separator();
-        if (op.landmark[0]) {
+        if (op.landmark[0] && !objectives::planned.count) {
             ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.82f, 1.0f), "Objective: %s   /   Grid %d %d",
                                op.landmark, op.objGridX, op.objGridZ);
+        }
+        for (int i = 0; i < objectives::planned.count; ++i) {
+            const auto& g = objectives::planned.goals[i];
+            const bool done = objectives::now.done[i];
+            ImGui::TextColored(done ? ImVec4(0.45f, 0.95f, 0.58f, 1.0f) : ImVec4(1.0f, 0.86f, 0.45f, 1.0f), "%d  %s%s", i + 1,
+                               g.kind == objectives::Kind::Bunkers ? "Bunkers" : g.name,
+                               done ? "   DONE" : g.kind == objectives::Kind::Main ? "" : " (optional)");
         }
         if (op.supportNote[0]) {
             ImVec4 sCol = (op.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.0f, 0.42f, 0.36f, 1.0f)
@@ -1464,6 +1486,8 @@ void OverlayRender(int winW, int winH) {
 
     range::onFrame();
     strongpoint::frame();
+    objectives::frame();
+    resupply::frame();
     campaign_worker::frame();
     CampaignSnapshot cs;
     bool showCampHud = false;

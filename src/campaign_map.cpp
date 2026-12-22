@@ -1437,11 +1437,10 @@ void fortMark(ImDrawList* dl, ImVec2 at, float r, int level, float em, ImU32 col
 // arcs its bunkers cover. Weak intelligence only gives an area to search.
 template <class Project>
 static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Project toPx, float pxPerKm, Color enemy,
-                             Color own, bool dark, float font, ImVec2 lo, ImVec2 hi, ImVec4 objLabel) {
+                             Color own, bool dark, float font, ImVec2 lo, ImVec2 hi, std::vector<ImVec4> taken) {
     const Color red = L.line.friendly ? own : enemy;
     const Color backing = dark ? rgb(0x141414, 200) : rgb(0xfff8e6, 215);
     const bool scouted = L.intel() >= strongpoint::Plan::knownIntel, known = scouted || L.line.friendly;
-    std::vector<ImVec4> taken{objLabel};
     // Put a label beside its symbol, on whichever side is clear of the objective and other labels.
     auto place = [&](ImVec2 mid, float reach, const char* label, Color color, Color pale) {
         const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.f, label);
@@ -1751,13 +1750,32 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
                          : (L.siteType == 9) ? " (CHKPT)"
                          : (L.siteType == 10) ? " (BERMS)" : "";
     char objLbl[64];
-    std::snprintf(objLbl, sizeof objLbl, "OBJ %04d %04d%s", L.objGridX, L.objGridZ, siteName);
+    if (L.goals.count) std::snprintf(objLbl, sizeof objLbl, "MAIN%s", siteName);
+    else std::snprintf(objLbl, sizeof objLbl, "OBJ %04d %04d%s", L.objGridX, L.objGridZ, siteName);
     ImVec2 ots = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, objLbl);
     float olx = std::clamp(objP.x - ots.x * 0.5f, mapPos.x + 8.f, mapEnd.x - ots.x - 12.f);
     float oly = (redP.y <= objP.y) ? (objP.y + objR + 5.f) : (objP.y - objR - ots.y - 9.f);
+    // Each label sits above or below its circle, on the side with more room.
+    std::vector<ImVec4> labels;
+    ImVec2 siteAt[objectives::maxGoals]{};
+    char siteText[objectives::maxGoals][48]{};
+    for (int i = 0; i < L.goals.count; ++i) {
+        const auto& g = L.goals.goals[i];
+        const ImVec2 at = toPx(g.gx * .1f, g.gz * .1f);
+        const float half = lblSz * .8f;
+        labels.push_back({at.x - half, at.y - half, at.x + half, at.y + half});
+        if (g.kind != objectives::Kind::Site) continue;
+        if (std::abs(at.x - objP.x) < objR * 2.5f) oly = at.y < objP.y ? objP.y + objR + 5.f : objP.y - objR - ots.y - 9.f;
+        std::snprintf(siteText[i], sizeof siteText[i], "%s", g.name);
+        for (char* c = siteText[i]; *c; ++c) *c = char(std::toupper(static_cast<unsigned char>(*c)));
+        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, siteText[i]);
+        siteAt[i] = {std::clamp(at.x - ts.x * .5f, mapPos.x + 8.f, mapEnd.x - ts.x - 12.f),
+                     std::clamp(at.y < objP.y ? at.y - objR - ts.y - 6.f : at.y + objR + 6.f, mapPos.y + 8.f, mapEnd.y - ts.y - 12.f)};
+        labels.push_back({siteAt[i].x, siteAt[i].y, siteAt[i].x + ts.x, siteAt[i].y + ts.y});
+    }
     oly = std::clamp(oly, mapPos.y + 8.f, mapEnd.y - ots.y - 12.f);
-    drawStrongpoints(dl, L, toPx, pxPerKm, red, blue, dark || classic, lblSz, mapPos, mapEnd,
-                     {olx, oly, olx + ots.x, oly + ots.y});
+    labels.push_back({olx, oly, olx + ots.x, oly + ots.y});
+    drawStrongpoints(dl, L, toPx, pxPerKm, red, blue, dark || classic, lblSz, mapPos, mapEnd, labels);
 
     // Exact Objective 1 km circle (OBJECTIVE_ONEKRADIUS = 10 grid units) with non-clipping label pill.
     dl->AddCircleFilled(objP, objR, alpha(gold, 24), 40);
@@ -1766,6 +1784,34 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     dl->AddLine({objP.x, objP.y - 10}, {objP.x, objP.y + 10}, gold, 1.6f);
     dl->AddRectFilled({olx - 4, oly - 2}, {olx + ots.x + 4, oly + ots.y + 2}, rgb(0x141814, 210), 2.f);
     dl->AddText(ImGui::GetFont(), lblSz, {olx, oly}, gold, objLbl);
+
+    // The other objectives: a ring each, and the way there from the main one.
+    for (int i = 0; i < L.goals.count; ++i) {
+        const auto& g = L.goals.goals[i];
+        const ImVec2 at = toPx(g.gx * .1f, g.gz * .1f);
+        const float badge = lblSz * .72f;
+        ImVec2 mark = at;
+        if (g.kind == objectives::Kind::Site) {
+            const auto& from = L.goals.goals[i - 1];
+            const ImVec2 a = toPx(from.gx * .1f, from.gz * .1f);
+            const float dx = at.x - a.x, dy = at.y - a.y, d = std::max(1.f, std::hypot(dx, dy));
+            if (d > objR * 2 + 4)
+                drawDashed(dl, {a.x + dx / d * objR, a.y + dy / d * objR}, {at.x - dx / d * objR, at.y - dy / d * objR},
+                           alpha(gold, 220), 7, 5, 2.f);
+            dl->AddCircleFilled(at, objR, alpha(gold, 14), 40);
+            dl->AddCircle(at, objR, alpha(gold, 225), 40, 1.7f);
+            const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, siteText[i]);
+            const ImVec2 to = siteAt[i];
+            dl->AddRectFilled({to.x - 4, to.y - 2}, {to.x + ts.x + 4, to.y + ts.y + 2}, rgb(0x141814, 210), 2.f);
+            dl->AddText(ImGui::GetFont(), lblSz, to, gold, siteText[i]);
+        } else if (g.kind == objectives::Kind::Main) mark = objP;
+        char n[4];
+        std::snprintf(n, sizeof n, "%d", i + 1);
+        const ImVec2 ns = ImGui::GetFont()->CalcTextSizeA(lblSz * 1.05f, FLT_MAX, 0.f, n);
+        dl->AddCircleFilled(mark, badge, gold, 24);
+        dl->AddCircle(mark, badge, rgb(0x141814), 24, 1.5f);
+        dl->AddText(ImGui::GetFont(), lblSz * 1.05f, {mark.x - ns.x * .5f, mark.y - ns.y * .5f}, rgb(0x141814), n);
+    }
 
     // Exact BLUE player start point (NATO armor counter).
     float bw = 11.f, bh = 7.f;

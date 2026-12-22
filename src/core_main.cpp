@@ -2,12 +2,14 @@
 #include "proving_grounds.h"
 #include "common.h"
 #include "campaign_styles.h"
+#include "loadout.h"
 #include "campaign_tactics.h"
 #include "patch.h"
 #include "heap_guard.h"
 #include "vfs_mod.h"
 #include "campaign_hud.h"
 #include "campaign_director.h"
+#include "objectives.h"
 #include "gunnery.h"
 #include "combat_ai.h"
 #include "audio_mixer.h"
@@ -249,6 +251,7 @@ void LoadConfig() {
             if (_stricmp(key, "CampaignMode") == 0)          g_cfg.campaignMode          = std::clamp(std::atoi(val), 0, 2);
             if (_stricmp(key, "CampaignStyle") == 0) g_cfg.campaignStyle = std::clamp(std::atoi(val), 0, m1::campaign_ui::StyleCount-1);
             if (_stricmp(key, "CampaignZoom") == 0)  g_cfg.campaignZoom = std::clamp(std::atoi(val), 80, 150);
+            if (loadout::Load load; _stricmp(key, "AmmoLoad") == 0 && loadout::parse(val, load)) std::copy_n(load.n, 4, g_cfg.ammoLoad);
             if (_stricmp(key, "TreelineSpotting") == 0)      g_cfg.treelineSpotting      = (std::atoi(val) != 0);
             if (_stricmp(key, "ShowMapLakes") == 0)          g_cfg.showMapLakes          = (std::atoi(val) != 0);
             if (_stricmp(key, "ExpandedTowns") == 0)         g_cfg.expandedTowns         = (std::atoi(val) != 0);
@@ -366,6 +369,7 @@ void SaveConfig() {
     std::fprintf(f, "# CampaignMode: 0=Original, 1=Enhanced, 2=Dynamic\n");
     std::fprintf(f, "CampaignMode = %d\n", g_cfg.campaignMode);
     std::fprintf(f, "CampaignStyle = %d\nCampaignZoom = %d\n", g_cfg.campaignStyle, g_cfg.campaignZoom);
+    std::fprintf(f, "# AmmoLoad: sabot, HEAT, MPAT and STAFF per tank, 40 in all\nAmmoLoad = %d %d %d %d\n", g_cfg.ammoLoad[0], g_cfg.ammoLoad[1], g_cfg.ammoLoad[2], g_cfg.ammoLoad[3]);
     std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
     std::fprintf(f, "TreelineSpotting = %d\n", g_cfg.treelineSpotting ? 1 : 0);
     std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
@@ -431,6 +435,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::VfsModInit();
     m1::CampaignInstallHooks();
     m1::CampaignDirectorInstallHooks();
+    m1::objectives::installHooks();
     m1::GunneryInstallHooks();
     m1::CombatAIInstallHooks();
     m1::InstallForestCoverHooks();

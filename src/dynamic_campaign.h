@@ -28,6 +28,7 @@ struct ActiveMission {
     uint8_t control       = 50;
     uint8_t damage        = 0;
     uint8_t intel         = 0;
+    bool    finale        = false; // winning it ends the war
     char    title[36]{};
     char    sectorName[16]{};
     char    redName[24]{};
@@ -72,6 +73,15 @@ struct LastBattleReport {
     char    blueName[24]{};
     char    redName[24]{};
     char    eventText[96]{};
+    // Numbered objectives of the battle, zero when it had only one.
+    uint8_t goalCount = 0, goalMain = 0;
+    bool    goalDone[3]{};
+    uint8_t goalKind[3]{}, goalType[3]{}; // objectives::Kind and objectives::Site
+    char    goalName[3][40]{};
+    int16_t goalCp = 0;
+    uint8_t goalShare[3]{};       // percentage of the ground each one was worth
+    bool    platoonLost = false;  // the win stands, but nobody was left to hold the sector
+    bool    finale = false;
 };
 
 // A unit the player can see change place on the map. Sector indices, or kNoSector for the reserve.
@@ -103,6 +113,12 @@ bool current(DynamicCampaignSlot& out);
 bool lastReport(LastBattleReport& out);
 bool hasUnshownReport();
 void markReportShown();
+// After the war. Free play carries on with this map, a new campaign starts the map over.
+void continueWar();
+void restartWar();
+// Pay for the ammunition truck during a battle. Settled with the rest of the order.
+enum class Purchase { Ok, TooExpensive, Unavailable };
+Purchase buyResupply();
 // Player Rest & Refit action (+12h / +24h): repairs tanks, ticks formations/AI, expires overdue missions.
 int  restAndRefit(int hours);
 // One order per interactive briefing. Settle inside the post-battle lock before rewards.

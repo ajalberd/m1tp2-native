@@ -53,6 +53,16 @@ inline Effect effect(int weapon,int frontArmor,int faceArmor) {
         default: return Effect::Normal;
     }
 }
+// 120 and 125 mm main gun rounds.
+inline constexpr bool tankRound(int weapon) {
+    return (weapon>=22 && weapon<=27) || (weapon>=38 && weapon<=40) || weapon==43;
+}
+// Thin vehicles that carry missiles, rockets, ammunition or fuel by unit role:
+// missile carriers, air defense, rocket launchers and trucks. A shaped charge
+// inside one sets off the load. Sabot can still pass straight through.
+inline constexpr bool volatileLoad(int role,int frontArmor,int shapedCharge) {
+    return (role==26 || role==31 || role==46 || role==51) && frontArmor<=120 && shapedCharge>=250;
+}
 inline int postPenetration(int chance,Effect type) {
     return chance*(type==Effect::Through ? 68 : type==Effect::Chemical ? 95 : 100)/100;
 }

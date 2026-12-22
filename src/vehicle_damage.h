@@ -12,7 +12,7 @@ struct Impact {
     bool rejected{};
     unsigned seed{}, casualties{}, crewBefore{};
     Fire fire{};
-    bool direct{}, enhanced{}, penetrated{};
+    bool direct{}, enhanced{}, penetrated{}, detonates{};
 };
 struct Flame { float x,y,z,heat,phase; };
 inline Flame flames[512];

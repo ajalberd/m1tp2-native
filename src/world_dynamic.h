@@ -26,6 +26,7 @@ void WorldDynamicBuildRoadSpurs(TerrainQuery terrain);
 void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain);
 
 // Phase B2: High-voltage transmission corridors (with forest cuts) & roadside utility poles.
+unsigned BlastTexture(); // stock explosion frames, zero when the game art is missing
 void WorldInfraInit();
 void WorldInfraShutdown();
 bool WorldInfraReady();

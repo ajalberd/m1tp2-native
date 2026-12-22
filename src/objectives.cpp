@@ -1,0 +1,183 @@
+#include "objectives.h"
+#include "common.h"
+#include "campaign_hud.h"
+#include "net_lan.h"
+#include "overlay_ui.h"
+#include "patch.h"
+#include "proving_grounds.h"
+#include "radio_chatter.h"
+#include "strongpoint.h"
+#include "campaign_spending.h"
+#include <string>
+
+namespace m1::objectives {
+namespace {
+constexpr uint32_t kScore = 0x40eb20, kDrawObjective = 0x455600, kDrawShape = 0x4554b0, kDrawMapUnits = 0x431900;
+constexpr uint32_t kNextCheck = 0x4810f4, kBlueWon = 0x87aa90, kPlayerWon = 0x87a590, kPlatoonDead = 0x46edf4;
+constexpr float unitsPerGrid = 25600;
+
+unsigned lastLook = 0;
+
+bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
+struct Count { int inside = 0, ours = 0; };
+
+// Same tests as the stock scoring: vehicles only, alive while the low byte is set.
+template <class F> void vehicles(F f) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(p) || mem<int>(p + 0x38) != 1) continue;
+        const auto td = mem<uint32_t>(p + 0x288);
+        if (!valid(td)) continue;
+        const auto flags = mem<uint32_t>(td + 0x30), side = flags & 0xc000;
+        if (side == 0x8000 || side == 0x4000) f(p, side == 0x8000, (flags & 0xff) != 0);
+    }
+}
+Count look(const Goal& g) {
+    Count c;
+    vehicles([&](uint32_t p, bool blue, bool alive) {
+        if (!alive || std::hypot(mem<int>(p + 0x40) - g.gx * unitsPerGrid, mem<int>(p + 0x48) - g.gz * unitsPerGrid) > radius * unitsPerGrid) return;
+        ++(blue ? c.ours : c.inside);
+    });
+    return c;
+}
+// Name, distance and direction of the next goal from the player's tank.
+std::string nextText() {
+    const int i = now.next(planned);
+    if (i < 0) return {};
+    const auto& g = planned.goals[i];
+    char text[96];
+    std::snprintf(text, sizeof text, "%d %s", i + 1, g.name);
+    vehicles([&](uint32_t p, bool, bool) {
+        if (mem<unsigned>(p) != mem<unsigned>(addr::g_PlayerVehicleId)) return;
+        const float dx = g.gx * unitsPerGrid - mem<int>(p + 0x40), dz = g.gz * unitsPerGrid - mem<int>(p + 0x48);
+        std::snprintf(text, sizeof text, "%d %s, %.1f km %s", i + 1, g.name, double(std::hypot(dx, dz) / 256000), compass(dx, dz));
+    });
+    return text;
+}
+void complete(int i) {
+    now.done[i] = true;
+    const auto& g = planned.goals[i];
+    if (g.kind == Kind::Main) now.banked = true;
+    std::string text = "Objective " + std::to_string(i + 1) + " complete: ";
+    if (g.kind == Kind::Main) text += std::string(g.name) + " taken. Mission won" +
+        (planned.sites() ? ", " + worth(planned, i) : std::string()) + ".";
+    else if (g.kind == Kind::Bunkers) text += "bunkers destroyed.";
+    else text += std::string(g.name) + " clear, " + worth(planned, i) + ".";
+    if (now.all(planned)) text += "\nAll objectives complete.";
+    else text += (now.banked ? "\nEnd the mission here or push on: " : "\nNext: ") + nextText();
+    if (g.kind == Kind::Main && !now.all(planned) && planned.sites())
+        text += "\nLose the platoon and the sector stays contested.\nCtrl+A calls an ammo truck, " +
+                std::to_string(dynamic::spending::kResupplyCp) + " CP.";
+    OverlayShowToast(text.c_str(), g.kind == Kind::Main ? 14000 : 10000);
+    // The game itself says "objectives achieved" as the battle ends, so the last one gets the other line.
+    RadioObjectiveComplete(g.kind == Kind::Main && !now.all(planned));
+    LogPrintf("[OBJECTIVES] %d/%d complete: %s (banked=%d) at %.0f s\n", now.completed(), planned.count, g.name,
+              now.banked ? 1 : 0, mem<unsigned>(addr::g_GameTicks) / 100.);
+    // Let the game offer the way out soon after the last one.
+    if (now.all(planned)) mem<unsigned>(kNextCheck) = mem<unsigned>(addr::g_GameTicks) + 400;
+}
+void check() {
+    int dead = 0, total = 0, enemies = 0;
+    vehicles([&](uint32_t p, bool blue, bool alive) {
+        if (blue) return;
+        enemies += alive;
+        const int slot = mem<int>(p + 0x17c);
+        if (slot >= callsign && slot < callsign + perSite * maxGoals) return;
+        ++total;
+        dead += !alive;
+    });
+    // The enemy spawns over the first moments.
+    if (!total) return;
+    for (int i = 0; i < planned.count; ++i) {
+        if (now.done[i]) continue;
+        const auto& g = planned.goals[i];
+        bool won = !enemies;
+        if (g.kind == Kind::Bunkers) won |= strongpoint::cleared();
+        else {
+            const auto c = look(g);
+            won |= g.kind == Kind::Main ? mainTaken(c.inside, dead, total) : !c.inside && c.ours;
+        }
+        if (won) complete(i);
+    }
+}
+void score(bool final) {
+    reinterpret_cast<void(__cdecl*)()>(kScore)();
+    if (!active()) return;
+    const bool stock = mem<int>(kBlueWon) != 0;
+    check();
+    // The stock rule can be met first, when a mission doesn't ask for a clear circle.
+    if (const int i = planned.main(); stock && i >= 0 && !now.done[i]) complete(i);
+    if (!now.banked) return;
+    // Hold back the "mission complete" question while there is more to do. Leaving, or losing
+    // the platoon, still counts as a win.
+    const bool win = final || now.all(planned) || mem<int>(kPlatoonDead);
+    mem<int>(kBlueWon) = mem<int>(kPlayerWon) = win;
+    if (final) LogPrintf("[OBJECTIVES] Battle over with %d/%d complete, the win stands\n", now.completed(), planned.count);
+}
+void __cdecl periodicScore() { score(false); }
+void __cdecl finalScore() { score(true); }
+
+// The stock map only marks the objective in one of its modes. Ours has a circle at the true
+// size and a number for each objective left, in all of them.
+struct Line { int width, x0, z0, x1, z1; };
+void drawGoals(void* surface) {
+    static int color = 0;
+    const auto* palette = &mem<uint8_t>(addr::g_Palette768);
+    for (int i = 1, best = 1 << 30; i < 256; ++i) {
+        const int r = palette[i * 3] - 255, g = palette[i * 3 + 1] - 236, b = palette[i * 3 + 2] - 60;
+        if (const int d = r * r + g * g + b * b; d < best) { best = d; color = i; }
+    }
+    auto draw = [&](const Goal& g, const Line* lines) {
+        reinterpret_cast<void(__cdecl*)(void*, int, int, const Line*, int, int)>(kDrawShape)(
+            surface, int(g.gx * unitsPerGrid), int(g.gz * unitsPerGrid), lines, 0, color);
+    };
+    constexpr int segments = 32, w = 28000, h = 48000;
+    static Line circle[segments + 1]{};
+    if (!circle[0].width) for (int i = 0; i < segments; ++i) {
+        auto at = [](int k, bool z) {
+            const float a = k * 6.2831853f / segments;
+            return int((z ? std::sin(a) : std::cos(a)) * radius * unitsPerGrid);
+        };
+        circle[i] = {1, at(i, false), at(i, true), at(i + 1, false), at(i + 1, true)};
+    }
+    static const Line digits[maxGoals][6] = {
+        {{2, 0, -h, 0, h}, {2, 0, -h, -w / 2, -h / 2}},
+        {{2, -w, -h, w, -h}, {2, w, -h, w, 0}, {2, w, 0, -w, 0}, {2, -w, 0, -w, h}, {2, -w, h, w, h}},
+        {{2, -w, -h, w, -h}, {2, w, -h, w, h}, {2, w, h, -w, h}, {2, w, 0, -w, 0}},
+    };
+    for (int i = 0; i < planned.count; ++i) if (!now.done[i]) {
+        draw(planned.goals[i], circle);
+        draw(planned.goals[i], digits[i]);
+    }
+}
+void __cdecl drawObjective(void* surface, int side) {
+    if (!active() || side != 0x8000) reinterpret_cast<void(__cdecl*)(void*, int)>(kDrawObjective)(surface, side);
+}
+void __cdecl drawMapUnits(void* surface, int who) {
+    if (active()) drawGoals(surface);
+    reinterpret_cast<void(__cdecl*)(void*, int)>(kDrawMapUnits)(surface, who);
+}
+} // namespace
+
+bool active() { return planned.count && !range::active() && CampaignIsActive() && !NetLanSessionActive(); }
+bool banked() { return planned.count && now.banked; }
+void newBattle() { now = {}; lastLook = 0; }
+
+void frame() {
+    if (!active() || !g_stats.inGlide3D || now.all(planned)) return;
+    const unsigned t = mem<unsigned>(addr::g_GameTicks);
+    if (t < 500) { lastLook = 0; return; }
+    if (t < lastLook + 100) return;
+    lastLook = t;
+    check();
+}
+
+void installHooks() {
+    const bool ok = InstallCallVerified(0x40f314, kScore, reinterpret_cast<void*>(&periodicScore)) &&
+                    InstallCallVerified(0x40f23e, kScore, reinterpret_cast<void*>(&finalScore)) &&
+                    InstallCallVerified(0x455bf6, kDrawObjective, reinterpret_cast<void*>(&drawObjective)) &&
+                    InstallCallVerified(0x455c09, kDrawMapUnits, reinterpret_cast<void*>(&drawMapUnits));
+    LogPrintf("[OBJECTIVES] Hooks %s\n", ok ? "installed" : "incomplete");
+}
+} // namespace m1::objectives

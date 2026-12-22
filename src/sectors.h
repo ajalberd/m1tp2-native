@@ -219,7 +219,8 @@ struct SectorOutcome {
 // Updates control, owner, damage, and front line progression for a specific sector.
 inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int idx,
                                               bool blueWon, int totalLosses, bool bonusAdvance,
-                                              bool defenderDestroyed = false) {
+                                              bool defenderDestroyed = false, int share = 100,
+                                              bool keepContested = false) {
     SectorOutcome out{};
     if (idx < 0 || idx >= kMaxSectors || !sectors[idx].valid) return out;
     Sector& s = sectors[idx];
@@ -230,8 +231,12 @@ inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int i
     int delta = blueWon ? (bonusAdvance ? 42 : 28) : -26;
     // Crossing / fortified terrain slows attackers.
     if (delta > 0 && s.fortified > 0) delta = std::max(14, delta - 4 * s.fortified);
+    // A win that stops at the main objective gains only part of the ground.
+    if (delta > 0) delta = (delta * std::clamp(share, 0, 200) + 50) / 100;
     s.control = uint8_t(std::clamp(int(s.control) + delta, 0, 100));
     if (blueWon && defenderDestroyed && s.control < 70) s.control = 72;
+    // Nobody is left to hold ground that wasn't NATO's before.
+    if (blueWon && keepContested && out.oldOwner != uint8_t(SectorOwner::Blue)) s.control = std::min<uint8_t>(s.control, 69);
     s.battles = uint8_t(std::min(255, int(s.battles) + 1));
     s.damage  = uint8_t(std::min(100, int(s.damage) + std::clamp(totalLosses * 4 + 6, 6, 28)));
 
@@ -320,6 +325,10 @@ inline TheaterOutcome evaluateTheaterOutcome(const Sector sectors[kMaxSectors],
     (void)cont;
     return TheaterOutcome::Ongoing;
 }
+
+// The war as the player sees it. Dominating the theater opens one final battle for the capital.
+enum class War : uint8_t { Fighting, Final, Won, Lost };
+inline int capitalSector(int theaterId) { return theaterId == 1 ? 14 : 19; } // Brest or Kuwait City
 
 // Counts controlled sectors per side across the theater.
 inline void countSectorControl(const Sector sectors[kMaxSectors], int& blue, int& red, int& contested) {
