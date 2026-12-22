@@ -1,0 +1,42 @@
+# M1TP2 Dynamic Campaign Landmarks & Major Cities - Iraq (Operation Desert Storm)
+# Format: tier|kind|gx|gz|name|bonus
+# tier: 1 = Notable Landmark, 2 = Key City / Hub, 3 = Major City
+# kind: city, crossing, airbase, sam, depot, industrial, ridge, monument
+# Calibrated to 10 km battle boxes (secondary targets 2.0-3.0 km from sector centers)
+# Edit visually anytime with:  python tools/map_studio.py
+3|city|1680|1593|Kuwait City|The capital. Dense city blocks behind a SAM ring and berms
+3|city|1749|190|Basra Refinery|Refinery city at the head of the Gulf
+3|industrial|1471|1252|Burgan Oilfield|Burning oil wells, a tank farm and an AA site
+3|crossing|1437|1463|Highway 80|The Iraqi retreat route, covered by SAMs and a berm line
+3|ridge|719|1328|Mutla Ridge|High ground over Highway 80
+3|crossing|762|1079|73 Easting|Open desert crossed by the Saddam Line
+2|airbase|1305|480|Rumaila Airbase|Main Iraqi airfield in the north
+2|airbase|1019|938|Ali Al-Salem|Central airfield and depot
+2|airbase|572|1399|Al-Jaber Base|Coalition airfield and refinery
+2|airbase|934|1602|Al-Wafra Field|Desert airfield beside an oilfield
+2|airbase|485|764|Al-Batin Ridge|Desert airstrip north of KKMC
+2|airbase|728|141|Tallil Airbase|Forward airfield on the Euphrates road
+2|depot|1010|315|Jalibah Depot|Supply depot on Highway 8
+2|depot|1619|611|Safwan Depot|Supply depot on the Kuwait border
+2|depot|1352|1609|Mina Depot|Coastal depot feeding Kuwait City
+2|depot|498|481|Al-Salman FOB|Coalition staging base in the west
+2|depot|446|949|KKMC Staging|VII Corps logistics base
+2|depot|443|1274|Hafar Staging|Fortified staging base with SAM cover
+2|ridge|541|1621|SAM Belt West|SAM sites behind a berm line
+2|town|334|1586|Khafji Base|Border checkpoint on the coast road
+1|industrial|1705|1599|Kuwait Fuel Pier|Tanker terminal
+1|depot|1660|1609|Kuwait Depot|Supply depot south of the city
+1|industrial|1771|200|Basra Petrochem|Petrochemical plant
+1|depot|1492|1239|Burgan Tank Farm|Oil storage tanks
+1|sam|1452|1268|Burgan AA Ring|SAM battery
+1|sam|742|1339|Highway 80 W SAM|SAM battery
+1|ridge|735|1322|Mutla Berm Line|Berms and trenches east of the ridge
+1|sam|1418|1448|Highway 80 E SAM|SAM battery
+1|sam|783|1063|Tawakalna SAM|SAM battery
+1|ridge|777|1072|Saddam Line N|Prepared tank berms
+1|sam|1039|922|Ali Al-Salem SAM|SAM battery
+1|depot|1248|445|Rumaila North|Oilfield depot
+1|sam|1284|466|Rumaila SAM|SAM battery
+1|industrial|1226|439|Rumaila Oilfield|Oilfield and pipeline head
+1|industrial|954|1614|Wafra Oilfield|Pumping station
+1|sam|955|1588|Wafra East SAM|SAM battery
