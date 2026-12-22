@@ -43,5 +43,7 @@ void RadioOnPauseChanged(bool paused);
 
 // Firing vehicle id of a shell/missile object id (0 if unknown, e.g. off-map artillery).
 int32_t RadioShooterOf(int32_t projectileId);
+// Current plan position in metres of whoever fired this shell/missile object.
+bool RadioShooterPosition(uint32_t round, float& x, float& z);
 
 } // namespace m1

@@ -145,9 +145,9 @@ inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
         // to populated World/Iraq/objects.txt airbases, SAM belts, depots, refineries & oases.
         // Front 0 (North — Euphrates / Left Hook)
         out[0]  = makeSector("Al-Salman FOB",  0, 0, SectorKind::Depot,    498,  481,  2); // oasis staging FOB
-        out[1]  = makeSector("Talil Approach", 0, 1, SectorKind::Airfield, 728,  141,  2); // real T4 airbase + T7 depot
-        out[2]  = makeSector("Rumaila North",  0, 2, SectorKind::Depot,    1248, 445,  2); // real T7 depot / oilfield hub
-        out[3]  = makeSector("Tallil Airbase", 0, 3, SectorKind::Airfield, 1305, 480,  2); // real T4 airbase + desert town
+        out[1]  = makeSector("Tallil Airbase", 0, 1, SectorKind::Airfield, 728,  141,  2); // real T4 airbase + T7 depot
+        out[2]  = makeSector("Jalibah Depot",  0, 2, SectorKind::Depot,    1010, 315,  2); // depot on Highway 8, midway along the corridor
+        out[3]  = makeSector("Rumaila Airbase",0, 3, SectorKind::Airfield, 1305, 480,  2); // real T4 airbase + desert town
         out[4]  = makeSector("Basra Refinery", 0, 4, SectorKind::City,     1749, 190,  2); // real T8 industrial + T6 SAM
         // Front 1 (North-Central — 73 Easting & Airbase Belt)
         out[5]  = makeSector("KKMC Staging",   1, 0, SectorKind::Depot,    446,  949,  2); // real T8 logistics hub
@@ -167,6 +167,9 @@ inline void seedSectors(Sector out[kMaxSectors], int theaterId) {
         out[17] = makeSector("Al-Wafra Field", 3, 2, SectorKind::Airfield, 934,  1602, 2); // real T4 desert airbase
         out[18] = makeSector("Mina Depot",     3, 3, SectorKind::Depot,    1352, 1609, 2); // real T9 oasis supply depot
         out[19] = makeSector("Kuwait City",    3, 4, SectorKind::City,     1680, 1593, 2); // real T6 coastal SAM + HQ
+        // The Saddam Line, Mutla Ridge and the capital start with deeper works.
+        out[7].fortified = out[12].fortified = out[13].fortified = out[16].fortified = 2;
+        out[19].fortified = 3;
         return;
     }
 
@@ -238,6 +241,8 @@ inline SectorOutcome applyBattleToSectorIndex(Sector sectors[kMaxSectors], int i
 
     out.newOwner = s.owner;
     out.flipped  = (out.oldOwner != out.newOwner);
+    // The enemy's works face the wrong way once NATO holds the ground.
+    if (out.flipped && s.owner == uint8_t(SectorOwner::Blue)) s.fortified = 0;
 
     // Push the line of contact into the neighbor when a sector changes hands cleanly.
     if (out.flipped && s.owner == uint8_t(SectorOwner::Blue) && s.depth + 1 < kSectorsPerFront) {

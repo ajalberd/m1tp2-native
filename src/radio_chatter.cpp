@@ -1,9 +1,14 @@
+#include "bunker.h"
+#include "fieldworks.h"
+#include "net_lan.h"
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "crew.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
+#include "strongpoint.h"
 #include "common.h"
+#include "diagnostics.h"
 #include "patch.h"
 #include "hit_feedback.h"
 #include "gunfire.h"
@@ -1023,20 +1028,38 @@ void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint3
 void __cdecl Hook_ArtilleryImpact(uint8_t* round, int32_t hitVehicleId) {
     if (Valid(round)) OnArtilleryImpact(round);
     if (Valid(round)) HitFeedbackOnImpact(round, hitVehicleId, true);
+    g_diagImpact = true;
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
+    g_diagImpact = false;
+    HitFeedbackShowImpact(round, hitVehicleId);
 }
 
 // ApplyHit(targetId, projectileId, weapon, dx, dy, dz, dist, flags). Some callers push only 7 args; the
 // 8th is whatever the caller has on its stack, forwarded unchanged.
 void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t a3,
                            uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    // The shell trace resolves damage to the shelter. Native splash must not
+    // independently kill the protected crew on the same explosion.
+    if (bunker::find(target)) return;
     uint32_t site = reinterpret_cast<uint32_t>(__builtin_return_address(0)) - 5;
     const uint8_t* v = FindObject(static_cast<int32_t>(target));
+    if (v && ObjType(v) == 13 && !fieldworks::active.empty() && !NetLanSessionActive()) {
+        if (const auto* round = FindObject(static_cast<int32_t>(proj))) {
+            auto at = [](const uint8_t* p) {
+                return plants::Vec{Rd<int32_t>(p,0x40)/256.f, 0, Rd<int32_t>(p,0x48)/256.f};
+            };
+            const bool safe = fieldworks::shelters(at(v), at(round));
+            if (range::automated()) LogPrintf("[COVER] infantry %u burst x=%d z=%d sheltered=%d\n", target,
+                                              Rd<int32_t>(round,0x40)/256, Rd<int32_t>(round,0x48)/256, safe);
+            if (safe) return;
+        }
+    }
     bool aliveBefore = v && AliveOf(v);
     uint32_t dmgBefore = v ? DamageOf(v) : 0;
     range::Hit impact{};
     bool direct = site == 0x409837 && a7 == 7 && a2<69 && int(a6)>=0;
-    bool inspect = (range::active() || (direct && damage::enabled())) && v && aliveBefore && ObjType(v) == 1;
+    bool inspect = (range::active() || (direct && damage::enabled())) && v && aliveBefore &&
+                   (ObjType(v) == 1 || (range::active() && (ObjType(v) == 9 || ObjType(v) == 14)));
     if (inspect) {
         impact.projectile = proj;
         impact.vehicle = reinterpret_cast<uint32_t>(v);
@@ -1083,9 +1106,14 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     g_shellAllocated = false;
     g_currentAmmo = static_cast<int>(a7);
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
+    if (g_shellAllocated && Valid(s))
+        fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
     // Its nested SpawnObject callback confirms the shot survived pool pressure.
-    if (g_shellAllocated)
+    const auto* fort = bunker::beltFed(a7) ? bunker::find(unsigned(g_currentShooter)) : nullptr;
+    if (g_shellAllocated && fort)
+        gunfire::pool.record(mem<uint32_t>(addr::g_GameTicks),g_currentShooter,13,a7,fort->barrel(2.37f,1.38f));
+    else if (g_shellAllocated && !bunker::beltFed(a7))
         gunfire::pool.record(mem<uint32_t>(addr::g_GameTicks), g_currentShooter, Rd<int32_t>(s, 0x38), a7,
                              {int32_t(a2) / 256.f, int32_t(a3) / 256.f, int32_t(a4) / 256.f});
     g_currentShooter = 0;
@@ -1099,11 +1127,14 @@ void __cdecl Hook_SpawnMissile(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_
         g_currentAmmo = static_cast<int>(weapon);
     }
     reinterpret_cast<Fwd8Fn>(0x407530)(yaw,pitch,x,y,z,shooter,weapon,flags);
+    if (Valid(s))
+        fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
     g_currentShooter = 0;
 }
 
 void __cdecl Hook_PlatoonOrder(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     reinterpret_cast<Fwd4Fn>(kPlatoonOrder)(a0, a1, a2, a3);
+    strongpoint::ordered(a0, a1);
     OnPlayerPlatoonOrder();
 }
 
@@ -1195,11 +1226,22 @@ void PlayTestCall() {
 } // namespace
 
 int32_t RadioShooterOf(int32_t projectileId) { return ShooterOf(projectileId); }
+bool RadioShooterPosition(uint32_t round, float& x, float& z) {
+    const auto* p = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(round));
+    if (!Valid(p)) return false;
+    int32_t id = ObjType(p) == 6 ? Rd<int32_t>(p, 0x158) : ShooterOf(Rd<int32_t>(p, 0));
+    const uint8_t* shooter = FindObject(id);
+    if (!shooter) return false;
+    x = Rd<int32_t>(shooter, 0x40) / 256.f;
+    z = Rd<int32_t>(shooter, 0x48) / 256.f;
+    return true;
+}
 
 void RadioNoteProjectile(void* obj) {
     if (!g_currentShooter || !Valid(obj)) return;
     g_shellAllocated = true;
     crew::shot(g_currentShooter,g_currentAmmo);
+    range::nestShot(g_currentShooter, g_currentAmmo);
     if (range::active()) range::shot(g_currentShooter, Rd<uint32_t>(static_cast<const uint8_t*>(obj),0), g_currentAmmo);
     g_projOwners[g_projHead] = ProjOwner{ Rd<int32_t>(static_cast<const uint8_t*>(obj), 0x00), g_currentShooter };
     g_projHead = (g_projHead + 1) & 255;

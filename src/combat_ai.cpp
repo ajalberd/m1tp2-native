@@ -1,4 +1,6 @@
 #include "combat_ai.h"
+#include "bunker.h"
+#include "proving_grounds.h"
 #include "crew.h"
 #include "vehicle_damage.h"
 #include "common.h"
@@ -334,6 +336,39 @@ static int32_t __cdecl Hook_HeloPostShotRetreat(void* heloVeh, int32_t x, int32_
 // rescan between bursts without repeating the full initial search delay.
 static void __cdecl UpdateGunner(uint32_t p) {
     auto update=reinterpret_cast<void(__cdecl*)(uint32_t)>(0x416b50);
+    auto* nest=p && mem<int>(p+0x38)==13 ? bunker::find(mem<unsigned>(p)) : nullptr;
+    if (nest && !nest->reinforced) {
+        auto& fort=*nest;
+        auto td=mem<unsigned>(p+0x288);
+        if (!td || !mem<uint8_t>(td+0x30) || !bunker::beltFed(mem<int>(td+0x34))) return update(p);
+        unsigned now=mem<unsigned>(addr::g_GameTicks);
+        if (fort.empty || fort.reloading(now) || range::holdFire(reinterpret_cast<void*>(p),false)) return;
+        fort.reloadUntil=0;
+        // Stock infantry waits 5-12 seconds between scans. This range gunner
+        // remains on watch, retaining native acquisition, aim and line of sight.
+        auto& next=mem<unsigned>(td+8);
+        int before=mem<int>(td+0x4c);
+        update(p);
+        int left=mem<int>(td+0x4c);
+        if (left==before) {
+            if (int(next-now)>40) next=now+40;
+            return;
+        }
+        // FireWeapon decrements actual ammunition and its per-actor burst
+        // counter. Never modify the shared PKM row or replenish ammunition.
+        auto& burst=mem<int>(td+0x74);
+        auto& cooldown=mem<unsigned>(p+(mem<int>(td+0xfc)?0x7e0:0x144));
+        fort.empty=left<=0;
+        burst=fort.empty?0:left%bunker::Site::beltSize;
+        if (burst) {
+            cooldown=now+bunker::Site::shotTicks;
+        } else if (!fort.empty) {
+            fort.reloadUntil=now+bunker::Site::reloadTicks;
+            next=fort.reloadUntil-1;
+            cooldown=fort.reloadUntil;
+        }
+        return;
+    }
     if (!p || mem<int>(p+0x38)!=1 || NetLanSessionActive()) return update(p);
     auto td=mem<unsigned>(p+0x288);
     if (!td) return update(p);
@@ -383,6 +418,12 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
         }
         float heat=damage::fireIntensity(observerObj);
         if (heat>0 && NightRandUnit()<heat*(forceSpot?.25f:.65f)) return 0;
+        // A bunker crew sees only what its slit covers, so it never waits on a target it cannot shoot.
+        const auto* fort=bunker::sites.empty() ? nullptr : bunker::find(*static_cast<unsigned*>(observerObj));
+        if (fort && ValidPtr(targetObj)) {
+            const auto* at=reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(targetObj)+0x40);
+            if (!fort->covers({at[0]/256.f,at[1]/256.f+1.2f,at[2]/256.f})) return 0;
+        }
     }
     if (lowVis > 0.01f && ValidPtr(targetObj) && ValidPtr(observerObj)) {
         const uint8_t* tgt = static_cast<const uint8_t*>(targetObj);

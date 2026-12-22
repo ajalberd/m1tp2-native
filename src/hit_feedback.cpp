@@ -1,5 +1,7 @@
 #include "hit_feedback.h"
 #include "common.h"
+#include "diagnostics.h"
+#include "impacts.h"
 #include "patch.h"
 #include "net_lan.h"
 #include "radio_chatter.h"
@@ -321,7 +323,10 @@ void Rock(const uint8_t* player, int32_t dx, int32_t dy, int32_t dz, int32_t mag
 
 void __cdecl Hook_Impact(uint8_t* round, int32_t hitVehicleId) {
     if (ValidPtr(round)) HitFeedbackOnImpact(round, hitVehicleId, false);
+    g_diagImpact = true;
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
+    g_diagImpact = false;
+    HitFeedbackShowImpact(round, hitVehicleId);
 }
 
 } // namespace
@@ -469,11 +474,16 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
         }
         return;
     }
-    // Machine-gun / small-calibre plinks: quiet, throttled pings so suppressing fire is still noticeable.
+    // A PKM strike is audible through the hull, with a brief sight vibration
+    // but no vehicle recoil. A volume of 45 mapped to only 0.079 gain.
     int32_t now = Now();
     if (now < g_lastPlinkSoundTick || now - g_lastPlinkSoundTick >= 9) {
         g_lastPlinkSoundTick = now;
-        PlayAt(kSndHitSmall, player, dirX, dirZ, 4.f, 45, 105 + (now % 4) * 8);
+        if (weaponId==67 && !splash) {
+            PlayAt(kSndHitSmall,player,dirX,dirZ,3.f,88,145+(now%7)*5);
+            AddShake(player,srcXm,srcZm,.62f,true);
+            KickSightEye(player,srcXm,srcZm,.68f,true);
+        } else PlayAt(kSndHitSmall, player, dirX, dirZ, 4.f, 45, 105 + (now % 4) * 8);
     }
     if (now < g_lastPlinkLogTick || now - g_lastPlinkLogTick >= 500) {
         g_lastPlinkLogTick = now;
@@ -483,6 +493,13 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
         std::snprintf(msg, sizeof(msg), "taking %s fire%s, %d o'clock", wname, from, dir.clock);
         CrewCallout(player, shooterId, dir, "small-arms", msg);
     }
+}
+
+void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId) {
+    if (!ValidPtr(round)) return;
+    impacts::pool.record(mem<uint32_t>(addr::g_GameTicks), Rd<int32_t>(round, 0x74),
+                         {Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x44) / kUnitsPerM,
+                          Rd<int32_t>(round, 0x48) / kUnitsPerM}, hitVehicleId > 0);
 }
 
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery) {

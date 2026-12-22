@@ -102,6 +102,7 @@ inline int assignHulls(const int damage[4],unsigned deployed,int hull[4]) {
 }
 
 void install();
+bool spawnHooked();
 // Tanks to send next campaign battle, bit s = tank s+1. 15 = all.
 void request(unsigned mask);
 unsigned requested();

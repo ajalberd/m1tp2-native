@@ -216,6 +216,14 @@ Command points (CP), salvage, manpower, intel accuracy and threat pressure persi
 
 `tickStrategicAi()` runs every 6-hour tick: applies sector depot/airfield supply bonuses, rotates fresh reserves onto battered fronts (**symmetric for both OPFOR and NATO AI fronts** — caught by the headless sim!), digs in defending RED sectors, resolves offscreen clashes on quiet fronts using real formation strength/quality/readiness/supply/terrain, and updates threat pressure. Difficulty tunes AI reserve thresholds, dig-in rate, and intel accuracy — never armor or weapon stats.
 
+Defending RED sectors can dig in each tick. Contested sectors do too, with a 4% chance per tick, up to level 3 and with a news event at each stage. (The cap was 2 before dug-in armor. Raising it moved the NATO victory rate by about 1 to 5 points: urgent strategy, Easy/Medium/Hard, Iraq 61/62/41%, Poland 60/62/47%.) The simulator assumes half the strongpoints on the approach are destroyed in a win and 15% in a loss. Those figures are guesses, not measurements. NATO victory rate over 2,000 runs of 20 days with the urgent strategy, before and after strongpoints: Iraq 68/67/43% to 63/67/45%, Poland 55/60/43% to 60/63/50% (Easy/Medium/Hard).
+
+### 5.7.1 Battle layout — ✅ (2026-12-21)
+
+`AimBattle()` rotates the stock template around the sector before `ComputeBattleLayout()` places it, so the briefing map and `battle.txt` agree. The axis comes from the neighbouring sector in `missionAt()`. Seven directions within 45° are scored for open ground, a clear start and sites along the way. The mission kind decides who attacks, whatever Director offer it is paired with.
+
+`PLATOON` headings load as written: zero faces north, positive turns west. The stock generator gives both sides one heading that often points away from the enemy, so the director writes its own.
+
 ### 5.8 Battlefield persistence — 💡
 
 Sector `damage` (0–100%) and `fortified` (0–3) already persist in `m1tp2_dynamic_campaign.bin` v3, alongside `ClearedLandmark` in `TheaterSlot`. Spawning static wrecks directly from `battle.txt` remains future research.
@@ -311,6 +319,11 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-19 | Replaced the stock 1998 `CAMPAIGN UPDATE` splash (`0x4010E0`, called at `0x4292E6` and `0x429400`) in Dynamic mode with a full-window `campaign_ui::drawUpdate()` screen backed by `dynamic::LastBattleReport` (real Poland map, sector flip delta, formation losses, CP/salvage, ticks, intel event, and 4-corridor front summary — matching `A–G` styles including `Classic 98`). Also updated the right sidebar `Payoff:` line in Dynamic mode to show actual `Reward: +N CP (<sector>)` instead of Enhanced `rewardNote`. |
 | 2026-12-20 | Recorded planned multi-window Dynamic pre-battle flow (see backlog below): (1) Select Mission -> (2) F3-style tactical birdseye preview showing starting point, objective, terrain/roads/towns/forests -> (3) Task Force / allies point spending. |
 | 2026-12-20 | Recorded F1 CITV (`view == 0`) audit findings for later verification without modifying CITV code yet (see backlog below). |
+| 2026-12-21 | Hold missions: scheduled enemy fire missions and smoke through the native artillery call `0x42DF10` (a stock battery only fires when a platoon leader asks, 3 of 59 test runs), extra platoons in slots 16–19, fast BTR-90s on a flank, tank platoons halting by halves to fire, higher odds of an enemy flight. The update screen explains the result, hatches ground gained and lost, and draws unit moves from `LastBattleReport::prevFront`/`prevSector`. |
+| 2026-12-21 | CP buys battle support on the Task Force screen: barrage (3 CP), air cover (3 CP) and recon (2 CP), see `campaign_spending.h`. The support is held with the pending mission, not in the save; recon is stored as 100 % mission intel. |
+| 2026-12-21 | The stock update screen is really gone. `Hook_ShowCampaignMap` already owned both call sites of `0x4010E0`, so the update hook never installed and the stock screen always showed. One hook now covers both. |
+| 2026-12-21 | The planner and tactical maps (`0x454AE0`) shade 7.6 m per step and wrap after 32 steps, which painted ground above 244 m dark green. Heights are now fitted to the 10 km around the view and clamped, and the planner uses a sand ramp in the desert. |
+| 2026-12-21 | Shell impacts are drawn by `src/impacts.h` without game objects. The stock hit sprite is an object, and burning wrecks held every slot open to effects (one logged mission skipped 9,369). Stock impact sprites may now also use 32 of the 48 reserved slots. |
 
 ## Recorded Follow-Ups / Backlog (2026-12-20)
 

@@ -1,4 +1,5 @@
 #include "proving_grounds.h"
+#include "strongpoint.h"
 #include "overlay_ui.h"
 #include "video_sdl.h"
 #include "glide_gl.h"
@@ -290,24 +291,24 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
         DirectorTheaterSummary th{};
         CampaignDirectorGetTheaterSummary(th);
         if (th.valid && g_cfg.enhancedCampaignMissions) {
-            ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater Operations Status");
+            ImGui::TextColored(ImVec4(0.65f, 0.94f, 0.74f, 1.0f), "Theater");
             if (th.iadsStatus == 2 && th.iadsTurns > 0) {
                 ImGui::TextColored(ImVec4(0.32f, 0.96f, 0.50f, 1.0f), "SAMs suppressed for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else if (th.iadsStatus == 1 && th.iadsTurns > 0) {
                 ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.28f, 1.0f), "NATO helicopters only on Hard for %d %s", th.iadsTurns, th.iadsTurns == 1 ? "battle" : "battles");
             } else {
-                ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "IADS: ACTIVE (Hard Air Locked)");
+                ImGui::TextColored(ImVec4(1.00f, 0.42f, 0.36f, 1.0f), "SAMs active. No air support on hard missions");
             }
             if (th.artyDisruptedTurns > 0)
-                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "OPFOR Arty: DISRUPTED (%dt)", th.artyDisruptedTurns);
+                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "Enemy artillery silenced for %d %s", th.artyDisruptedTurns, th.artyDisruptedTurns == 1 ? "battle" : "battles");
             else
-                ImGui::TextDisabled("OPFOR Arty: Operational");
+                ImGui::TextDisabled("Enemy artillery operational");
             if (th.fuelDegradedTurns > 0)
-                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "Fuel shortage limits OPFOR armor and flights (%dt)", th.fuelDegradedTurns);
+                ImGui::TextColored(ImVec4(0.42f, 0.92f, 0.62f, 1.0f), "Enemy fuel shortage for %d %s", th.fuelDegradedTurns, th.fuelDegradedTurns == 1 ? "battle" : "battles");
             if (th.airbaseControlTurns > 0)
-                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Airbase support bonus (%dt, +1t)", th.airbaseControlTurns);
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Airbase in use for %d %s", th.airbaseControlTurns, th.airbaseControlTurns == 1 ? "battle" : "battles");
             if (th.reconIntelTurns > 0)
-                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Recon Intel: UAV Ready (%dt)", th.reconIntelTurns);
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.00f, 1.0f), "Recon UAV ready for %d %s", th.reconIntelTurns, th.reconIntelTurns == 1 ? "battle" : "battles");
             ImGui::Separator();
         }
         DirectorOpInfo op{};
@@ -318,16 +319,16 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
             ImVec4 postCol = (dIdx == 2) ? ImVec4(1.0f, 0.46f, 0.38f, 1.0f)
                            : (dIdx == 0) ? ImVec4(0.40f, 0.94f, 0.56f, 1.0f)
                            : ImVec4(0.98f, 0.82f, 0.42f, 1.0f);
-            ImGui::TextColored(postCol, "[%s | %s] %s", kDiffNames[dIdx], op.posture, op.title);
-            if (op.landmark[0])    ImGui::TextColored(ImVec4(0.76f, 0.88f, 0.78f, 1.0f), "Site: %s", op.landmark);
+            ImGui::TextColored(postCol, "%s  /  %s  /  %s", kDiffNames[dIdx], op.posture, op.title);
+            if (op.landmark[0])    ImGui::TextColored(ImVec4(0.76f, 0.88f, 0.78f, 1.0f), "Objective: %s", op.landmark);
             if (op.supportNote[0]) {
                 ImVec4 sCol = (op.airPolicy == AIR_POLICY_DENIED) ? ImVec4(1.0f, 0.42f, 0.36f, 1.0f)
                             : (op.airPolicy == AIR_POLICY_HELI_ONLY) ? ImVec4(1.0f, 0.82f, 0.32f, 1.0f)
                             : (op.airPolicy == AIR_POLICY_FULL) ? ImVec4(0.35f, 0.96f, 0.54f, 1.0f)
                             : ImVec4(0.58f, 0.86f, 0.98f, 1.0f);
-                ImGui::TextColored(sCol, "Air/Sup: %s", op.supportNote);
+                ImGui::TextColored(sCol, "Support: %s", op.supportNote);
             }
-            if (op.hvts[0])        ImGui::TextWrapped("HVTs: %s", op.hvts);
+            if (op.hvts[0])        ImGui::TextWrapped("Targets: %s", op.hvts);
             if (op.allies[0])      ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies: %s", op.allies);
             if (op.rewardNote[0]) {
                 if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
@@ -335,7 +336,7 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
                     if (dynamic::activeMission(am))
                         ImGui::TextWrapped("Reward: +%d CP (%s)", am.rewardCp, am.sectorName);
                 } else {
-                    ImGui::TextWrapped("Payoff: %s", op.rewardNote);
+                    ImGui::TextWrapped("Reward: %s", op.rewardNote);
                 }
             }
             ImGui::Separator();
@@ -480,6 +481,15 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         g_missionModalState = 3;
         return;
     }
+    if (action.recon) {
+        // Paid for now, so the purchase stays even if the player backs out.
+        dynamic::buyRecon(campaign_ui::selectedMission(slot));
+        return;
+    }
+    if (action.support) {
+        CampaignDirectorSetSupport(board.support ^ action.support);
+        return;
+    }
     if (action.toggleRepairs) {
         g_rushRepairs = !input.rushRepairs;
         return;
@@ -492,6 +502,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
                 if (matched >= 0) CampaignDirectorSelectOffer(matched);
                 if (action.mission != campaign_ui::selectedMission(slot)) {
                     g_rushRepairs = false;
+                    CampaignDirectorSetSupport(0);
                     if (matched == board.selectedIdx && board.reqSpent > board.reqBudget)
                         CampaignDirectorApplyRequisitionPreset(0);
                     return;
@@ -507,6 +518,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     if (action.rest) {
         dynamic::restAndRefit(action.rest);
         g_rushRepairs = false;
+        CampaignDirectorSetSupport(0);
         SyncCommandSelection(board);
         if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
         return;
@@ -521,8 +533,8 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
             CampaignSyncNativeFronts();
             const bool built = CampaignDirectorRebuildForSelectedMission();
             const int extra = std::max(0, board.reqSpent - board.reqBudget);
-            if ((extra || input.rushRepairs) &&
-                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs))) {
+            if ((extra || input.rushRepairs || board.support) &&
+                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
                 OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
                 return;
             }
@@ -542,9 +554,9 @@ static void DrawHvtStatusPill(int winW, const DirectorHvtStatus& hvt) {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.04f, 0.07f, 0.06f, 0.82f));
     ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(col.x, col.y, col.z, 0.88f));
     if (ImGui::Begin("##M1HvtPill", nullptr, pf)) {
-        ImGui::TextColored(col, "HVT: %s  [%d / %d Destroyed]%s",
+        ImGui::TextColored(col, "%s   %d of %d destroyed%s",
                            hvt.label, hvt.destroyed, hvt.total,
-                           hvt.thresholdMet ? " - THRESHOLD MET" : "");
+                           hvt.thresholdMet ? "   -   enough for a partial result" : "");
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -585,10 +597,10 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
     ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(postCol.x, postCol.y, postCol.z, 0.85f));
     if (ImGui::Begin("##M1BattleOpToast", nullptr, pf)) {
         ImGui::PushTextWrapPos(maxW - 20.0f);
-        ImGui::TextColored(postCol, "[%s | %s]  %s", kDiffTag[dIdx], op.posture, op.title);
+        ImGui::TextColored(postCol, "%s  /  %s  /  %s", kDiffTag[dIdx], op.posture, op.title);
         ImGui::Separator();
         if (op.landmark[0]) {
-            ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.82f, 1.0f), "Target: %s   |   Grid %d %d",
+            ImGui::TextColored(ImVec4(0.84f, 0.90f, 0.82f, 1.0f), "Objective: %s   /   Grid %d %d",
                                op.landmark, op.objGridX, op.objGridZ);
         }
         if (op.supportNote[0]) {
@@ -599,7 +611,19 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
             ImGui::TextColored(sCol, "Support: %s", op.supportNote);
         }
         if (op.hvts[0]) {
-            ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.64f, 1.0f), "HVTs:    %s", op.hvts);
+            ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.64f, 1.0f), "Targets: %s", op.hvts);
+        }
+        if (const auto& line = strongpoint::planned; line.count || line.dugCount || line.trenchCount) {
+            dynamic::ActiveMission am{};
+            const int intel = dynamic::activeMission(am) && am.intel ? am.intel : 75;
+            char text[128];
+            if (line.friendly || line.count) {
+                line.describe(text, sizeof text, intel);
+                ImGui::TextColored(line.friendly ? ImVec4(0.54f, 0.86f, 1.0f, 1.0f) : ImVec4(1.0f, 0.62f, 0.52f, 1.0f),
+                                   line.friendly ? "Your line: %s" : "Dug in:  %s", text);
+            }
+            line.describeCover(text, sizeof text, intel);
+            if (text[0]) ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.52f, 1.0f), "Cover:   %s", text);
         }
         if (op.allies[0]) {
             ImGui::TextColored(ImVec4(0.54f, 0.86f, 1.0f, 1.0f), "Allies:  %s", op.allies);
@@ -610,10 +634,10 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
                 if (dynamic::activeMission(am))
                     ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  +%d CP (%s)", am.rewardCp, am.sectorName);
             } else {
-                ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Payoff:  %s", op.rewardNote);
+                ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  %s", op.rewardNote);
             }
         }
-        ImGui::TextDisabled("Press F12 -> Campaign & Mods anytime to review this briefing");
+        ImGui::TextDisabled("F12, Campaign & Mods shows this again");
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
@@ -769,6 +793,7 @@ static void DrawDisplayWindow() {
     changed |= ImGui::Checkbox("Burning wreck light", &g_cfg.wreckLighting);
     changed |= ImGui::Checkbox("Weather-dependent sunlight", &g_cfg.weatherLighting);
     changed |= ImGui::Checkbox("Atmospheric haze", &g_cfg.atmosphericHaze);
+    changed |= ImGui::Checkbox("Vehicle dust", &g_cfg.vehicleDust);
     changed |= ImGui::Checkbox("M1IP/M1A2 TIS thermal optics & muzzle blind", &g_cfg.realisticThermal);
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Authentic green-phosphor TIS FLIR pixelation, scanlines & bloom.\n"
@@ -1095,7 +1120,7 @@ static void DrawCampaignModsWindow() {
     if (curOp.active) {
         ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.42f, 1.0f), "Op [%s]: %s", curOp.posture, curOp.title);
         if (curOp.landmark[0]) ImGui::Text("Landmark: %s  |  Grid: %d %d", curOp.landmark, curOp.objGridX, curOp.objGridZ);
-        if (curOp.hvts[0])     ImGui::TextWrapped("HVTs: %s", curOp.hvts);
+        if (curOp.hvts[0])     ImGui::TextWrapped("Targets: %s", curOp.hvts);
         if (curOp.allies[0])   ImGui::Text("Allies: %s", curOp.allies);
         ImGui::TextWrapped("%s", curOp.summary);
         if (g_stats.inGlide3D && curOp.opKind > 0 && ImGui::SmallButton("Flash Op Brief Banner")) {
@@ -1438,6 +1463,7 @@ void OverlayRender(int winW, int winH) {
     if (!g_inited || winW <= 0 || winH <= 0) return;
 
     range::onFrame();
+    strongpoint::frame();
     campaign_worker::frame();
     CampaignSnapshot cs;
     bool showCampHud = false;

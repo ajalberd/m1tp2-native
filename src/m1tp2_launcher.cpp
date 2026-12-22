@@ -41,7 +41,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.0-rc.2";
+constexpr const char* kLauncherVersion = "2.0.0-rc.3";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 struct LauncherCfg {
@@ -70,6 +70,7 @@ struct LauncherCfg {
     bool wreckLighting = true;
     bool weatherLighting = true;
     bool atmosphericHaze = true;
+    bool vehicleDust = true;
     bool realisticSight = true;
     int  terrainRelief = 1;
     bool terrainDetail = true;
@@ -225,6 +226,7 @@ static void LoadIni(const std::string& path, LauncherCfg& c) {
             if (_stricmp(k, "WreckLighting") == 0) c.wreckLighting = std::atoi(v) != 0;
             if (_stricmp(k, "WeatherLighting") == 0) c.weatherLighting = std::atoi(v) != 0;
             if (_stricmp(k, "AtmosphericHaze") == 0) c.atmosphericHaze = std::atoi(v) != 0;
+            if (_stricmp(k, "VehicleDust") == 0) c.vehicleDust = std::atoi(v) != 0;
             if (_stricmp(k, "RealisticSight") == 0) c.realisticSight = std::atoi(v) != 0;
             if (_stricmp(k, "TerrainRelief") == 0)   c.terrainRelief   = std::clamp(std::atoi(v), 0, 2);
             if (_stricmp(k, "TerrainDetail") == 0)   c.terrainDetail   = std::atoi(v) != 0;
@@ -320,6 +322,7 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "WreckLighting = %d\n", c.wreckLighting ? 1 : 0);
     std::fprintf(f, "WeatherLighting = %d\n", c.weatherLighting ? 1 : 0);
     std::fprintf(f, "AtmosphericHaze = %d\n", c.atmosphericHaze ? 1 : 0);
+    std::fprintf(f, "VehicleDust = %d\n", c.vehicleDust ? 1 : 0);
     std::fprintf(f, "RealisticSight = %d\n", c.realisticSight ? 1 : 0);
     std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
     std::fprintf(f, "TerrainRelief = %d\n", c.terrainRelief);
@@ -1741,6 +1744,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Burning wreck light", &cfg.wreckLighting);
                         ImGui::Checkbox("Weather-dependent sunlight", &cfg.weatherLighting);
                         ImGui::Checkbox("Atmospheric haze", &cfg.atmosphericHaze);
+                        ImGui::Checkbox("Vehicle dust", &cfg.vehicleDust);
                         ImGui::Separator();
                         ImGui::Combo("Terrain Hills & Valleys", &cfg.terrainRelief,
                                      "Stock (1x flat)\0Enhanced (2x rolling ridges)\0Dramatic (3x hills & valleys)\0");
@@ -2003,13 +2007,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     rangeModal = true;
                     ImGui::OpenPopup("Proving Grounds");
                 }
-                ImGui::SetNextWindowSize({S(542),0},ImGuiCond_Appearing);
-                if (ImGui::BeginPopupModal("Proving Grounds",&rangeModal,ImGuiWindowFlags_AlwaysAutoResize)) {
+                const auto space = ImGui::GetMainViewport()->Size;
+                ImGui::SetNextWindowSize({std::min(S(780),space.x-S(20)),std::min(S(690),space.y-S(20))},ImGuiCond_Appearing);
+                ImGui::SetNextWindowPos({space.x*.5f,space.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+                if (ImGui::BeginPopupModal("Proving Grounds",&rangeModal,ImGuiWindowFlags_NoSavedSettings)) {
                     ImGui::TextColored(launcher::sand,"SINGLE PLAYER    /    GUNNERY RANGE");
                     ImGui::TextWrapped("In the game, choose Training, then Proving Grounds. This replaces the first training exercise for this session only.");
-                    ImGui::Spacing();
+                    // The launch buttons stay visible while the setup scrolls.
+                    ImGui::BeginChild("##rangeSetup",{0,-(S(38)+ImGui::GetTextLineHeight()*2+ImGui::GetStyle().ItemSpacing.y*5)});
                     m1::range::controls(rangeSetup);
-                    ImGui::Spacing();
+                    ImGui::EndChild();
                     ImGui::TextWrapped("Protected hits show predicted damage. Press F12 in the range to change settings, reset or review impacts.");
                     ImGui::Spacing();
                     ImGui::BeginDisabled(!hasGame);

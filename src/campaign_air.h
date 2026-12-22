@@ -16,7 +16,7 @@ struct EnemyFlight {
             case 62: return "2 Mi-28";
             case 63: return "2 Ka-36";
             case 65: case 96: return "2 Su-25";
-            default: return intercepted ? "Intercepted" : "None assigned";
+            default: return intercepted ? "Intercepted" : "none";
         }
     }
 };
@@ -78,12 +78,13 @@ struct AirSituation {
         return (x ^ (x >> 16)) % 100;
     }
 
-    EnemyFlight plan(int difficulty, int sector) const {
+    // An attack on the player's line is when the enemy most wants its aircraft up.
+    EnemyFlight plan(int difficulty, int sector, bool holding = false) const {
         if (difficulty == 0 || weather == FlightWeather::Storm) return {};
         const bool hard = difficulty == 2;
         // One flight at most. Attack helicopters operate from forward sites.
-        int rotary = (hard ? 40 : 22) * wing.helicopters / AirWing::maxHelos;
-        int fixed = (hard ? 32 : 15) * wing.jets / AirWing::maxJets;
+        int rotary = (holding ? (hard ? 55 : 42) : hard ? 40 : 22) * wing.helicopters / AirWing::maxHelos;
+        int fixed = (holding ? (hard ? 35 : 25) : hard ? 32 : 15) * wing.jets / AirWing::maxJets;
         if (fuelShort) { rotary /= 2; fixed /= 2; }
         if (weather == FlightWeather::Overcast) { rotary = rotary * 2 / 3; fixed = 0; }
         if (runwayShort) fixed /= 3;
@@ -100,6 +101,12 @@ struct AirSituation {
             return {stockPid == 65 ? 65 : 96};
         }
         return {};
+    }
+
+    // With NATO fighters on patrol the planned flight never reaches the battle.
+    EnemyFlight plan(int difficulty, int sector, bool holding, bool cover) const {
+        const auto flight = plan(difficulty, sector, holding);
+        return cover && flight.pid ? EnemyFlight{0, true} : flight;
     }
 };
 

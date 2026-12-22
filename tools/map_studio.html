@@ -201,6 +201,18 @@
       <button class="tool-btn" data-tool="landmark"><span class="swatch" style="background:#ffd76a;border-radius:99px"></span>Landmark Pin</button>
     </div>
 
+    <div class="sec-title">Fieldworks</div>
+    <div class="tool-grid">
+      <button class="tool-btn" data-tool="trench"><span class="swatch" style="background:#ce9157"></span>Trench</button>
+      <button class="tool-btn" data-tool="net"><span class="swatch" style="background:#91b96d"></span>Camo net</button>
+      <button class="tool-btn" data-tool="revet"><span class="swatch" style="background:#b8a27c"></span>Revetment</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5">
+      Click two ends for a 4–500 m trench. Nearby ends join automatically. In campaign battles the enemy mans trenches whose higher bank faces your attack.
+      Click once for a 12 × 8 m net or a vehicle revetment. Set its angle in the inspector.
+      Banks stop everything but sabot. Nets hide units from AI beyond 800 m.
+    </div>
+    <button id="nextWork" style="margin-top:6px;width:100%">Find next fieldwork</button>
     <div class="sec-title">Tips</div>
     <div style="font-size:11px;color:var(--muted);line-height:1.45">
       • <b>Wheel</b> zooms toward cursor<br>
@@ -215,7 +227,7 @@
   <div id="tab-layers" class="pane">
     <div class="sec-title">Roads &amp; Terrain</div>
     <div id="filterTerrain"></div>
-    <div class="sec-title">Objects (objects.txt)</div>
+    <div class="sec-title">Objects &amp; fieldworks</div>
     <div id="filterObjects"></div>
     <div class="sec-title">Strategic Overlay</div>
     <div id="filterStrat"></div>
@@ -286,7 +298,7 @@
     undoStack: [],
     redoStack: [],
     filters: {
-      road1: true, road2: true, hedgerows: true, grid: true, buildings: true,
+      trench: true, net: true, revet: true, road1: true, road2: true, hedgerows: true, grid: true, buildings: true,
       town1: true, town2: true, town3: true, town4: true,
       town6: true, town7: true, town8: true, town9: true, town10: true,
       sectors: true, frontlines: true, landmarks: true, battleBoxes: true, campaignBoxes: false,
@@ -385,7 +397,7 @@
   function zoomAt(sx, sy, factor) {
     const [wx, wz] = s2w(sx, sy);
     const minP = Math.min(window.innerWidth, window.innerHeight) / (WORLD_M * 1.15);
-    const maxP = 2.0; // zoom all the way down to 0.5 m/px rooftop Google Earth view!
+    const maxP = 6.0; // Resolve individual trench banks and net supports.
     state.pxPerM = Math.max(minP, Math.min(maxP, state.pxPerM * factor));
     const [wx2, wz2] = s2w(sx, sy);
     state.camX += wx - wx2;
@@ -414,6 +426,7 @@
       towns: state.data.towns,
       roads: state.data.roads,
       landmarks: state.data.landmarks,
+      fieldworks: state.data.fieldworks,
     });
   }
   function pushUndo() {
@@ -427,6 +440,8 @@
     state.data.towns = obj.towns;
     state.data.roads = obj.roads;
     state.data.landmarks = obj.landmarks;
+    state.data.fieldworks = obj.fieldworks;
+    state.roadStart = null;
     state.selected = null;
     updateInspector();
     refreshCounts();
@@ -444,10 +459,14 @@
       opt.textContent = `${w.name} (${w.towns}T / ${w.roads}R${w.modActive ? ' ★' : ''})`;
       sel.appendChild(opt);
     }
-    const pol = json.worlds.find(w => w.name.toLowerCase() === 'poland');
+    const params = new URLSearchParams(location.search);
+    const requested = (params.get('world') || 'Poland').toLowerCase();
+    const pol = json.worlds.find(w => w.name.toLowerCase() === requested)
+      || json.worlds.find(w => w.name.toLowerCase() === 'poland');
     state.world = pol ? pol.name : (json.worlds[0]?.name || 'Poland');
     sel.value = state.world;
     await loadWorld(state.world);
+    if (params.has('fieldworks') && state.data.fieldworks.length) document.getElementById('nextWork').click();
   }
 
   async function loadWorld(name) {
@@ -509,6 +528,9 @@
       mkRow(fo, 'town' + tp, TOWN_META[tp].label, TOWN_META[tp].color, countByType(state.data.towns, tp));
     }
 
+    mkRow(fo, 'trench', 'Trenches', '#ce9157', state.data.fieldworks.filter(f => f.kind === 'trench').length);
+    mkRow(fo, 'net', 'Camouflage nets', '#91b96d', state.data.fieldworks.filter(f => f.kind === 'net').length);
+    mkRow(fo, 'revet', 'Revetments', '#b8a27c', state.data.fieldworks.filter(f => f.kind === 'revet').length);
     const fs = document.getElementById('filterStrat'); fs.innerHTML = '';
     mkRow(fs, 'landmarks', 'Named Landmarks', '#ffd76a', state.data.landmarks.length);
     mkRow(fs, 'sectors', 'Campaign Sectors', '#46a0ff', state.data.sectors.length);
@@ -524,6 +546,7 @@
     set('road2', countByType(state.data.roads, 2));
     for (const tp of [1,2,3,4,6,7,8,9,10]) set('town' + tp, countByType(state.data.towns, tp));
     set('landmarks', state.data.landmarks.length);
+    for (const k of ['trench','net','revet']) set(k, state.data.fieldworks.filter(f => f.kind === k).length);
     renderLandmarkList();
   }
 
@@ -574,7 +597,26 @@
 
   function pickAt(sx, sy) {
     if (!state.data) return null;
-    // Landmarks first
+    // Nets sit over trenches. Prefer their footprint when picking overlaps.
+    for (const kind of ['net','revet','trench']) {
+      if (!state.filters[kind]) continue;
+      for (let i=state.data.fieldworks.length-1; i>=0; --i) {
+        const f=state.data.fieldworks[i];
+        if (f.kind !== kind) continue;
+        const [x,y]=w2s(f.x,f.z), dx=sx-x, dy=sy-y;
+        if (kind !== 'trench') {
+          const a=f.angle*Math.PI/180, c=Math.cos(a), s=Math.sin(a), net=kind==='net';
+          if (Math.abs(dx*c+dy*s)>Math.max(7,(net?6:8.5)*state.pxPerM) ||
+              Math.abs(dy*c-dx*s)>Math.max(6,(net?4:7)*state.pxPerM)) continue;
+        } else {
+          const [ex,ey]=w2s(f.x2,f.z2), u=ex-x, v=ey-y;
+          const t=Math.max(0,Math.min(1,(dx*u+dy*v)/(u*u+v*v)));
+          if (Math.hypot(dx-u*t,dy-v*t)>Math.max(6,3.7*state.pxPerM)) continue;
+        }
+        return {kind:'work',idx:i};
+      }
+    }
+    // Landmarks take priority over town and road markers.
     if (state.filters.landmarks) {
       for (let i = state.data.landmarks.length - 1; i >= 0; i--) {
         const lm = state.data.landmarks[i];
@@ -600,6 +642,71 @@
       if (Math.hypot(sx - (ax + vx * u), sy - (ay + vy * u)) < 7) return { kind: 'road', idx: i };
     }
     return null;
+  }
+
+  const clampM = n => Math.max(0, Math.min(WORLD_M, Math.round(n)));
+  const trenchLength = f => Math.hypot(f.x2-f.x, f.z2-f.z);
+  function trenchPoint(x,z) {
+    let best={x:clampM(x),z:clampM(z)}, dist=Math.min(8,9/state.pxPerM);
+    if (!state.filters.trench) return best;
+    for (const f of state.data.fieldworks) if (f.kind==='trench') {
+      for (const [a,b] of [[f.x,f.z],[f.x2,f.z2]]) {
+        const d=Math.hypot(a-x,b-z);
+        if (d<dist) { best={x:a,z:b}; dist=d; }
+      }
+    }
+    return best;
+  }
+
+  function drawWork(f,selected,preview=false) {
+    const [x,y]=w2s(f.x,f.z), k=state.pxPerM;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.globalAlpha=preview ? .7 : 1;
+    if (f.kind==='revet') {
+      // Open at the rear. The arrow shows the direction the vehicle faces.
+      ctx.rotate(f.angle*Math.PI/180);
+      const s=Math.max(k,.8);
+      ctx.lineJoin='miter';
+      for (const [color,width] of [[selected?'#fff09a':'#442f1b',4.2*s+2],['#b8a27c',4.2*s],['#d9c79f',.9*s]]) {
+        ctx.strokeStyle=color; ctx.lineWidth=width;
+        ctx.beginPath(); ctx.moveTo(-7.5*s,-5*s); ctx.lineTo(7*s,-5*s); ctx.lineTo(7*s,5*s); ctx.lineTo(-7.5*s,5*s); ctx.stroke();
+      }
+      ctx.fillStyle=selected?'#fff09a':'#59462c';
+      ctx.beginPath(); ctx.moveTo(4*s,0); ctx.lineTo(-1.5*s,-1.8*s); ctx.lineTo(-1.5*s,1.8*s); ctx.fill();
+    } else if (f.kind==='net') {
+      ctx.rotate(f.angle*Math.PI/180);
+      const a=Math.max(5,k*6),b=Math.max(4,k*4);
+      ctx.fillStyle='#586835'; ctx.fillRect(-a,-b,a*2,b*2);
+      for (let i=0;i<6;i++) for (let j=0;j<4;j++) {
+        ctx.fillStyle=['#859159','#414a2a','#a3925b'][(i*7+j*5+i*j)%3];
+        ctx.fillRect(-a+i*a/3,-b+j*b/2,a/3,b/2);
+      }
+      ctx.lineWidth=selected?2:1;
+      ctx.strokeStyle=selected?'#fff09a':'#182411'; ctx.strokeRect(-a,-b,a*2,b*2);
+      ctx.fillStyle='#e7dfad';
+      for (const u of [-a,0,a]) for (const v of [-b,b]) ctx.fillRect(u-1,v-1,2,2);
+    } else {
+      ctx.rotate(Math.atan2(f.z2-f.z,f.x2-f.x));
+      const len=trenchLength(f)*k;
+      ctx.lineCap='round';
+      for (const [color,width] of [[selected?'#fff09a':'#442f1b',Math.max(6,6.7*k)+2],
+          ['#ce9157',Math.max(5,6.7*k)],['#422e23',Math.max(2,1.8*k)]]) {
+        ctx.strokeStyle=color; ctx.lineWidth=width;
+        ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(len,0); ctx.stroke();
+      }
+      if (k>1) {
+        ctx.strokeStyle='#a08056'; ctx.lineWidth=.6*k;
+        ctx.setLineDash([.28*k,.6*k]); ctx.stroke();
+        ctx.fillStyle='#efcc8d';
+        for (let u=0;u<len;u+=12*k) ctx.fillRect(u,1.1*k,Math.min(4*k,len-u),.72*k);
+      }
+      if (selected) {
+        ctx.fillStyle='#fff09a';
+        for (const u of [0,len]) ctx.fillRect(u-3,-3,6,6);
+      }
+    }
+    ctx.restore();
   }
 
   function render() {
@@ -804,7 +911,7 @@
     }
 
     // Active road preview
-    if (state.roadStart && state.hover) {
+    if (state.roadStart && state.hover && state.tool !== "trench") {
       const [ax, ay] = w2s(state.roadStart.x, state.roadStart.z);
       const [bx, by] = w2s(state.hover.x, state.hover.z);
       ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 2.5; ctx.setLineDash([6, 4]);
@@ -956,7 +1063,10 @@
     // 10 km Battle Box around selected object or hovered landmark
     if (state.filters.battleBoxes && state.showBattleBox && state.selected) {
       let bx = null, bz = null;
-      if (state.selected.kind === 'town') {
+      if (state.selected.kind==='work') {
+        const f=state.data.fieldworks[state.selected.idx];
+        bx=(f.x+(f.x2??f.x))/2; bz=(f.z+(f.z2??f.z))/2;
+      } else if (state.selected.kind === 'town') {
         const t = state.data.towns[state.selected.idx]; if (t) { bx = t.x; bz = t.z; }
       } else if (state.selected.kind === 'landmark') {
         const lm = state.data.landmarks[state.selected.idx]; if (lm) { bx = lm.gx * 100; bz = lm.gz * 100; }
@@ -1022,6 +1132,24 @@
       }
     }
 
+    for (const kind of ['trench','revet','net']) if (state.filters[kind]) {
+      state.data.fieldworks.forEach((f,i) => {
+        if (f.kind===kind) drawWork(f,state.selected?.kind==='work' && state.selected.idx===i);
+      });
+    }
+    if (state.hover && state.tool==='trench' && state.roadStart) {
+      const end=trenchPoint(state.hover.x,state.hover.z);
+      const f={...state.roadStart,kind:'trench',x2:end.x,z2:end.z};
+      const len=trenchLength(f);
+      drawWork(f,true,true);
+      const [x,y]=w2s(end.x,end.z);
+      ctx.fillStyle='#171d16';ctx.fillRect(x+10,y-28,80,22);
+      ctx.fillStyle=len>=4 && len<=500?'#ffed9a':'#ff9687';
+      ctx.font='12px sans-serif'; ctx.fillText(len.toFixed(1)+' m',x+15,y-12);
+    }
+    if (state.hover && (state.tool==='net' || state.tool==='revet') && canvas.matches(':hover'))
+      drawWork({kind:state.tool,x:state.hover.x,z:state.hover.z,angle:0},false,true);
+
     // Scale bar (bottom-right above zoom buttons)
     const zoomRatio = state.pxPerM / 0.004;
     document.getElementById('stZoom').textContent = `${zoomRatio.toFixed(1)}×`;
@@ -1041,7 +1169,44 @@
     const el = document.getElementById('inspector');
     if (!state.selected || !state.data) { el.classList.remove('open'); return; }
     const { kind, idx } = state.selected;
-    if (kind === 'town') {
+    if (kind === 'work') {
+      const f=state.data.fieldworks[idx], net=f.kind!=='trench'; // placed at a point, with an angle
+      const field=(key,label)=>`<div class="field"><label>${label}</label><input data-coord="${key}" type="number" step="1" value="${f[key]}"></div>`;
+      el.innerHTML=`
+        <div class="sec-title" style="margin-top:0">${f.kind==='net'?'Camouflage net · 12 × 8 m':net?'Vehicle revetment · 17 × 14 m':'Trench · '+trenchLength(f).toFixed(1)+' m'}</div>
+        <div class="row2">${field('x','X (m)')}${field('z','Z (m)')}</div>
+        ${net?field('angle',f.kind==='net'?'Rotation (° clockwise from east)':'Facing (° clockwise from east)'):`<div class="row2">${field('x2','End X (m)')}${field('z2','End Z (m)')}</div>`}
+        <div style="display:flex;gap:5px;margin-top:8px">
+          <button id="insTurn">${net?'Rotate 45°':'Flip banks'}</button>
+          <button id="insZoom">Focus</button><button id="insDel" class="danger">Delete</button>
+        </div><div id="insSuit" class="suit-box">Sampling terrain…</div>`;
+      el.classList.add('open');
+      const center=net?f:{x:(f.x+f.x2)/2,z:(f.z+f.z2)/2};
+      for (const input of el.querySelectorAll('[data-coord]')) input.onchange=()=>{
+        const key=input.dataset.coord, n=Math.round(input.valueAsNumber);
+        const next={...f,[key]:key==='angle'?((n%360)+360)%360:clampM(n)};
+        if (!Number.isFinite(n) || (!net && (trenchLength(next)<4 || trenchLength(next)>500))) {
+          input.value=f[key]; showToast('Use whole metres and trench lengths of 4–500 m.',true); return;
+        }
+        pushUndo(); Object.assign(f,next); updateInspector(); render();
+      };
+      el.querySelector('#insTurn').onclick=()=>{
+        pushUndo();
+        if (net) f.angle=(f.angle+45)%360;
+        else [f.x,f.z,f.x2,f.z2]=[f.x2,f.z2,f.x,f.z];
+        updateInspector(); render();
+      };
+      el.querySelector('#insZoom').onclick=()=>{
+        state.camX=center.x; state.camZ=center.z;
+        state.pxPerM=net?6:Math.min(6,Math.max(150,window.innerWidth-660)/(trenchLength(f)+20));
+        render(); scheduleDetailRefresh();
+      };
+      el.querySelector('#insDel').onclick=()=>{
+        pushUndo(); state.data.fieldworks.splice(idx,1); state.selected=null;
+        refreshCounts(); updateInspector(); render();
+      };
+      sampleSuit(center.x,center.z);
+    } else if (kind === 'town') {
       const t = state.data.towns[idx]; if (!t) { el.classList.remove('open'); return; }
       el.innerHTML = `
         <div class="sec-title" style="margin-top:0">Map Object #${idx}</div>
@@ -1152,10 +1317,11 @@
       const hit = pickAt(e.clientX, e.clientY);
       if (hit && hit.kind !== 'road') {
         state.selected = hit;
+        if (hit.kind==='work') state.workDrag={...state.data.fieldworks[hit.idx],wx,wz,moved:false};
         state.dragging = true;
         state.dragItem = true;
         state.dragStart = [e.clientX, e.clientY];
-        pushUndo();
+        if (hit.kind!=='work') pushUndo();
         updateInspector();
         render();
         return;
@@ -1174,7 +1340,8 @@
       const hit = pickAt(e.clientX, e.clientY);
       if (!hit) return;
       pushUndo();
-      if (hit.kind === 'town') state.data.towns.splice(hit.idx, 1);
+      if (hit.kind === 'work') state.data.fieldworks.splice(hit.idx,1);
+      else if (hit.kind === 'town') state.data.towns.splice(hit.idx, 1);
       else if (hit.kind === 'road') state.data.roads.splice(hit.idx, 1);
       else if (hit.kind === 'landmark') state.data.landmarks.splice(hit.idx, 1);
       state.selected = null;
@@ -1192,6 +1359,24 @@
         refreshCounts();
       }
       render();
+      return;
+    }
+    if (['trench','net','revet'].includes(state.tool)) {
+      let f;
+      if (state.tool==='trench') {
+        const point=trenchPoint(wx,wz);
+        if (!state.roadStart) { state.roadStart=point; render(); return; }
+        f={kind:'trench',...state.roadStart,x2:point.x,z2:point.z};
+        if (trenchLength(f)<4 || trenchLength(f)>500) {
+          showToast('Choose an endpoint 4–500 m from the start. Esc cancels.', true);
+          return;
+        }
+        state.roadStart=null;
+      } else f={kind:state.tool,x:clampM(wx),z:clampM(wz),angle:0};
+      pushUndo(); state.data.fieldworks.push(f);
+      state.selected={kind:'work',idx:state.data.fieldworks.length-1};
+      if (!state.filters[f.kind]) { state.filters[f.kind]=true; buildFilters(); }
+      refreshCounts(); updateInspector(); render();
       return;
     }
     if (state.tool.startsWith('town')) {
@@ -1220,7 +1405,14 @@
     if (state.dragging && state.dragItem && state.selected) {
       const clampedX = Math.max(0, Math.min(WORLD_M, Math.round(wx)));
       const clampedZ = Math.max(0, Math.min(WORLD_M, Math.round(wz)));
-      if (state.selected.kind === 'town') {
+      if (state.selected.kind==='work') {
+        const a=state.workDrag, f=state.data.fieldworks[state.selected.idx];
+        const delta=(u,v,d)=>Math.max(-Math.min(u,v),Math.min(WORLD_M-Math.max(u,v),Math.round(d)));
+        const dx=delta(a.x,a.x2??a.x,wx-a.wx), dz=delta(a.z,a.z2??a.z,wz-a.wz);
+        if (!a.moved && (dx || dz)) { pushUndo(); a.moved=true; }
+        f.x=a.x+dx; f.z=a.z+dz;
+        if (f.kind==='trench') { f.x2=a.x2+dx; f.z2=a.z2+dz; }
+      } else if (state.selected.kind === 'town') {
         state.data.towns[state.selected.idx].x = clampedX;
         state.data.towns[state.selected.idx].z = clampedZ;
       } else if (state.selected.kind === 'landmark') {
@@ -1237,7 +1429,7 @@
       scheduleDetailRefresh();
       return;
     }
-    if (state.roadStart) render();
+    if (state.roadStart || state.tool==='net' || state.tool==='revet') render();
     const cx = Math.max(0, Math.min(WORLD_M, Math.round(wx)));
     const cz = Math.max(0, Math.min(WORLD_M, Math.round(wz)));
     document.getElementById('stGrid').textContent = `${String(Math.floor(cx/100)).padStart(4,'0')} ${String(Math.floor(cz/100)).padStart(4,'0')}`;
@@ -1258,6 +1450,9 @@
     canvas.classList.remove('dragging');
   });
 
+  canvas.addEventListener('mouseleave', () => {
+    if (['trench','net','revet'].includes(state.tool)) { state.hover=null; render(); }
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18);
@@ -1300,6 +1495,20 @@
       render();
     };
   });
+  document.getElementById('nextWork').onclick=()=>{
+    if (!state.data) return;
+    const works=state.data.fieldworks;
+    if (!works.length) { showToast('No fieldworks in this theater yet.'); return; }
+    const idx=state.selected?.kind==='work'?(state.selected.idx+1)%works.length:0;
+    const f=works[idx];
+    document.querySelector('[data-tool="select"]').click();
+    if (!state.filters[f.kind]) { state.filters[f.kind]=true; buildFilters(); }
+    state.selected={kind:'work',idx};
+    state.camX=(f.x+(f.x2??f.x))/2;
+    state.camZ=(f.z+(f.z2??f.z))/2;
+    state.pxPerM=Math.min(2.5,Math.max(150,window.innerWidth-660)/(f.kind!=='trench'?60:trenchLength(f)+40));
+    updateInspector(); render(); scheduleDetailRefresh();
+  };
   document.getElementById('fitBtn').onclick = fitWorld;
   document.getElementById('zoomInBtn').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.35);
   document.getElementById('zoomOutBtn').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.35);
@@ -1320,19 +1529,19 @@
     try {
       const res = await fetch(`/api/world/${encodeURIComponent(state.world)}/save`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ towns: state.data.towns, roads: state.data.roads, landmarks: state.data.landmarks }),
+        body: snapshot(),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || 'Save failed');
       setDirty(false);
-      showToast(`Saved ${json.savedTowns} towns, ${json.savedRoads} roads, ${json.savedLandmarks} landmarks (backup created).`);
+      showToast(`Saved ${json.savedTowns} towns, ${json.savedRoads} roads, ${json.savedLandmarks} landmarks, ${json.savedFieldworks} fieldworks.`);
     } catch (err) {
       showToast('Save error: ' + err.message, true);
     }
   };
 
   document.getElementById('exportBtn').onclick = () => {
-    const blob = new Blob([JSON.stringify({ world: state.world, towns: state.data.towns, roads: state.data.roads, landmarks: state.data.landmarks }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ world: state.world, towns: state.data.towns, roads: state.data.roads, landmarks: state.data.landmarks, fieldworks: state.data.fieldworks }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `${state.world}_map.json`;
@@ -1345,7 +1554,7 @@
     const gm = q.match(/^(\d{1,4})\s+(\d{1,4})$/);
     if (gm) {
       state.camX = +gm[1] * 100; state.camZ = +gm[2] * 100; state.pxPerM = 0.024;
-      render(); return;
+      render(); scheduleDetailRefresh(); return;
     }
     const low = q.toLowerCase();
     const lmIdx = state.data.landmarks.findIndex(l => l.name.toLowerCase().includes(low));

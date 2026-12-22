@@ -103,6 +103,13 @@ namespace addr {
     constexpr size_t   kUnitTypeStride       = 0x80;
 
     // Tactical map and terrain
+    constexpr uint32_t DrawMapTerrain         = 0x454AE0; // void __cdecl DrawMapTerrain(surf, wx, wz, scale, view), height-shaded ground
+    constexpr uint32_t CallDrawMapTerrain1    = 0x435834; // call 0x454AE0 (tactical map / IVIS view)
+    constexpr uint32_t CallDrawMapTerrain2    = 0x455BB4; // call 0x454AE0 (battleplanner / main 2D map)
+    constexpr uint32_t MapTerrainHeight       = 0x43F080; // int __cdecl TerrainHeight(x, z)
+    constexpr uint32_t CallMapTerrainHeight1  = 0x454BAB; // call 0x43F080 inside DrawMapTerrain
+    constexpr uint32_t CallMapTerrainHeight2  = 0x424BCD; // call 0x43F080 inside its 16-bit variant
+    constexpr uint32_t g_MapHeightRamp        = 0x565960; // uint8[64] palette indices, only the first 32 are used
     constexpr uint32_t DrawMapOverlayPoly     = 0x4547B0; // void __cdecl DrawMapOverlayPoly(surf, MapPoly*, wx, wz, scale, isNight)
     constexpr uint32_t DrawMapOverlays        = 0x454950; // void __cdecl DrawMapOverlays(surf, wx, wz, scale, isNight)
     constexpr uint32_t CallDrawMapPoly1       = 0x454A06; // call 0x4547B0 inside DrawMapOverlays (lower tri list)
@@ -384,6 +391,7 @@ struct Config {
     bool wreckLighting = true;
     bool weatherLighting = true;
     bool atmosphericHaze = true;
+    bool vehicleDust = true;
     bool realisticThermal = true; // Authentic M1IP/M1A2 green-phosphor TIS FLIR optics + longer muzzle smoke blinding thermal
     bool realisticSight = true;   // Gunner's primary sight: true 18/6 deg field, larger eyepiece, GPS data line, exit-pupil shading
     bool enhancedDamage = true;

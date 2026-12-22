@@ -9,6 +9,16 @@ inline constexpr int kMaxExtra = 3;
 inline constexpr int kRepairCost = 4;
 inline constexpr int kRepairHours = 12;
 
+// Support for one battle, on top of what the mission already has. Settled with the platoons.
+enum Support : int { Barrage = 1, AirCover = 2 };
+inline constexpr int kBarrageCp = 3, kAirCoverCp = 3;
+// Recon is paid at once: it shows the enemy before the player commits.
+inline constexpr int kReconCp = 2, kReconIntel = 100;
+
+inline int supportCost(int support) {
+    return (support & Barrage ? kBarrageCp : 0) + (support & AirCover ? kAirCoverCp : 0);
+}
+
 inline int extraBudget(int cp) {
     return std::clamp(cp / kCpPerPoint, 0, kMaxExtra);
 }
@@ -42,9 +52,12 @@ struct Pending {
     int battle = 0, mission = -1, sector = -1;
     int extra = 0;
     bool rush = false, applied = false;
+    int support = 0;
+
+    int cp() const { return extra * kCpPerPoint + supportCost(support); }
 
     bool affordable(const DynamicEconomy& eco) const {
-        return extra >= 0 && extra <= extraBudget(eco.commandPoints) &&
+        return extra >= 0 && extra <= kMaxExtra && cp() <= eco.commandPoints &&
                (!rush || eco.salvage >= kRepairCost);
     }
 
@@ -61,9 +74,21 @@ struct Pending {
         if (!order.campaign || order.campaign != key || completed != order.battle + 1 ||
             order.mission != index || order.sector != target || !order.affordable(eco))
             return false;
-        eco.commandPoints -= order.extra * kCpPerPoint;
+        eco.commandPoints -= order.cp();
         if (order.rush && order.applied) eco.salvage -= kRepairCost;
         return true;
     }
 };
+
+inline bool canRecon(const DynamicEconomy& eco, const DynamicMission& m) {
+    return m.valid && m.intelConfidence < kReconIntel && eco.commandPoints >= kReconCp;
+}
+
+inline bool recon(DynamicEconomy& eco, DynamicMission& m, int enemyVehicles) {
+    if (!canRecon(eco, m)) return false;
+    eco.commandPoints -= kReconCp;
+    m.intelConfidence = kReconIntel;
+    m.estimatedEnemy = int16_t(enemyVehicles);
+    return true;
+}
 } // namespace m1::dynamic::spending

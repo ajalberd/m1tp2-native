@@ -30,6 +30,9 @@ void WorldInfraInit();
 void WorldInfraShutdown();
 bool WorldInfraReady();
 void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain);
+// Earth banks stop rounds. Camouflage nets hide what is under them from distant observers.
+bool WorldFieldworkBlocks(plants::Vec from, plants::Vec to, const plants::Vec* shooter, float& entry);
+bool WorldFieldworkConceals(plants::Vec from, plants::Vec to);
 bool WorldInfraInPowerlineCut(float xM, float zM);
 void WorldInfraCollectCasters(plants::Vec eye, float range, std::vector<plants::Vec>& outVerts);
 void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles);

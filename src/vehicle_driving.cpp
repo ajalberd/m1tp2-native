@@ -4,6 +4,7 @@
 #include "glide_gl.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "strongpoint.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -706,7 +707,27 @@ int reverseBrake(int speed,int dt,int acceleration) {
     if (speed>=-227 || dt<=0 || acceleration<2 || -int64_t(speed)*dt>=acceleration/2) return speed;
     return std::min(0,speed+std::max(1,1140*std::min(dt,20)/300));
 }
+// SA-3, P15 and ZPU-23 have zero top speed and a zero acceleration divisor.
+// 0x41c51e divides by half of it, the native MulDiv saturates to INT_MAX and
+// the emplacement leaves the map on the first tick. Give it a brake, keep its
+// spawn heading and skip the route logic. Towed sites never drive.
+bool holdEmplacement(uint32_t self) {
+    unsigned unit = mem<unsigned>(self + 0x74);
+    if (mem<int>(self + 0x38) != 1 || unit >= unsigned(addr::kUnitTypeCount) ||
+        mem<int>(0x479A50 + unit * 128) != 0) return false;
+    auto td = mem<uint32_t>(self + 0x288);
+    if (!td) return false;
+    auto& divisor = mem<int>(td + 0xa4);
+    if (divisor < 2) divisor = 1000;
+    mem<int>(self + 0x70) = 0;
+    mem<int>(self + 0x98) = mem<int>(self + 0x4c);
+    return true;
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
+    if (holdEmplacement(self) || strongpoint::hold(self)) {
+        *yield = *contact = 0;
+        return 0;
+    }
     if (installed && mem<unsigned>(self)==mem<unsigned>(addr::g_PlayerVehicleId) &&
         mem<int>(self+0x294)==0x22 && !NetLanSessionActive()) {
         auto td=mem<unsigned>(self+0x288);

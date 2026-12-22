@@ -1,4 +1,5 @@
 #include "patch.h"
+#include "campaign_director.h"
 #include "common.h"
 #include <windows.h>
 #include <algorithm>
@@ -226,6 +227,72 @@ static void __cdecl Hook_DrawMapOverlayPoly(void* surfPtr, const MapOverlayPoly*
         surfPtr, poly, worldX, worldZ, scale, isNight);
 }
 
+// The stock map shades one step per 7.6 m above the lowest point and masks the step with 31.
+// Ground more than 244 m up wrapped back to the lowest colour, with hard edges where it did.
+constexpr int kMapStep = 0x79E, kMapSteps = 32;
+static int g_mapLow = 0, g_mapSpan = kMapStep * (kMapSteps - 1);
+
+static int32_t __cdecl Hook_MapTerrainHeight(int32_t x, int32_t z) {
+    const int h = reinterpret_cast<int32_t(__cdecl*)(int32_t, int32_t)>(
+        static_cast<uintptr_t>(addr::MapTerrainHeight))(x, z);
+    // Stay just inside the last step: the shading interpolates between samples.
+    constexpr int top = kMapStep * (kMapSteps - 1);
+    const int shade = static_cast<int>(static_cast<int64_t>(std::max(0, h - g_mapLow)) * top / g_mapSpan);
+    return mem<int32_t>(addr::g_WorldMinHeight) + std::min(shade, top);
+}
+
+// Fit the shades to the 10 km around the view, leaving out the few extreme corners.
+// The whole theater spans far more height than any one battlefield, which then looks flat.
+static void FitMapHeights(int32_t worldX, int32_t worldZ, int32_t scale) {
+    constexpr int side = 65, area = 0x271000, least = kMapStep * 12; // 90 m
+    static int sorted[side * side];
+    const int* heights = &mem<int>(addr::g_WorldHeights);
+    const int cell = std::max(1, mem<int32_t>(addr::g_WorldTileSize));
+    const int middle = area / std::max(1, scale) / 2;
+    const int left = worldX + middle - area / 2 - mem<int32_t>(addr::g_WorldOriginX);
+    const int top = worldZ + middle - area / 2 - mem<int32_t>(addr::g_WorldOriginZ);
+    int count = 0;
+    for (int z = std::max(0, top / cell); z <= std::min(side - 1, (top + area) / cell); ++z)
+        for (int x = std::max(0, left / cell); x <= std::min(side - 1, (left + area) / cell); ++x)
+            sorted[count++] = heights[z * side + x];
+    if (!count) return;
+    std::sort(sorted, sorted + count);
+    const int low = sorted[count / 50], high = sorted[count - 1 - count / 100];
+    g_mapSpan = std::max(least, high - low);
+    g_mapLow = low - (g_mapSpan - (high - low)) / 2; // gentle ground sits mid-ramp
+}
+
+using DrawMapTerrainFn = void(__cdecl*)(void* surf, int32_t worldX, int32_t worldZ, int32_t scale, int32_t view);
+
+static void __cdecl Hook_DrawMapTerrain(void* surf, int32_t worldX, int32_t worldZ, int32_t scale, int32_t view) {
+    FitMapHeights(worldX, worldZ, scale);
+    reinterpret_cast<DrawMapTerrainFn>(static_cast<uintptr_t>(addr::DrawMapTerrain))(surf, worldX, worldZ, scale, view);
+}
+
+// The battle planner. Its stock ramp starts at dark olive, which reads as forest in a desert.
+static void __cdecl Hook_DrawPlannerTerrain(void* surf, int32_t worldX, int32_t worldZ, int32_t scale, int32_t view) {
+    auto* ramp = &mem<uint8_t>(addr::g_MapHeightRamp);
+    uint8_t stock[kMapSteps];
+    std::memcpy(stock, ramp, sizeof stock);
+    if (CampaignDirectorDesertWorld()) {
+        // One warm hue only: the palette also holds olive shades of the same brightness.
+        const auto* pal = &mem<uint8_t>(addr::g_Palette768);
+        for (int i = 0; i < kMapSteps; ++i) {
+            const auto mix = [&](int low, int high) { return low + (high - low) * i / (kMapSteps - 1); };
+            int best = 3 * 40 * 40;
+            for (int c = 1; c < 255; ++c) {
+                const int r = pal[c * 3], g = pal[c * 3 + 1], b = pal[c * 3 + 2];
+                if (r * 100 < g * 124) continue;
+                const int dr = r - mix(117, 212), dg = g - mix(91, 168), db = b - mix(59, 118);
+                const int d = dr * dr + dg * dg + db * db;
+                if (d < best) { best = d; ramp[i] = static_cast<uint8_t>(c); }
+            }
+        }
+    }
+    Hook_DrawMapTerrain(surf, worldX, worldZ, scale, view);
+    std::memcpy(ramp, stock, sizeof stock);
+}
+
 static bool g_loggedMapLakes = false;
 static bool g_loggedMapRoads = false;
 
@@ -373,6 +440,16 @@ bool InstallCallVerified(uint32_t site, uint32_t expectedTarget, void* target) {
 }
 
 void InstallMapLakesHook() {
+    bool okT1 = InstallCallVerified(addr::CallDrawMapTerrain1, addr::DrawMapTerrain,
+                                    reinterpret_cast<void*>(&Hook_DrawMapTerrain));
+    bool okT2 = InstallCallVerified(addr::CallDrawMapTerrain2, addr::DrawMapTerrain,
+                                    reinterpret_cast<void*>(&Hook_DrawPlannerTerrain));
+    bool okH1 = InstallCallVerified(addr::CallMapTerrainHeight1, addr::MapTerrainHeight,
+                                    reinterpret_cast<void*>(&Hook_MapTerrainHeight));
+    bool okH2 = InstallCallVerified(addr::CallMapTerrainHeight2, addr::MapTerrainHeight,
+                                    reinterpret_cast<void*>(&Hook_MapTerrainHeight));
+    LogPrintf("[PATCH] 2D map height shading: draw=%s/%s height=%s/%s\n", okT1 ? "OK" : "SKIP",
+              okT2 ? "OK" : "SKIP", okH1 ? "OK" : "SKIP", okH2 ? "OK" : "SKIP");
     bool ok1 = InstallCallVerified(addr::CallDrawMapOverlays1, addr::DrawMapOverlays,
                                    reinterpret_cast<void*>(&Hook_DrawMapOverlays));
     bool ok2 = InstallCallVerified(addr::CallDrawMapOverlays2, addr::DrawMapOverlays,

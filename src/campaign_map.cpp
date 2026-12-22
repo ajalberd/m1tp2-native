@@ -289,6 +289,7 @@ struct Map {
     const Ink& p;
     const char* worldName;
     const LastBattleReport* lastReport;
+    bool showMoves;
     View& view;
     ImVec2 pos, size;
     float e, scale;
@@ -331,6 +332,12 @@ struct Map {
     void base();
     void front();
     void symbol(ImVec2 at, const Formation& unit, bool reserve = false);
+    ImVec2 frontPin(int sector, bool blue) const {
+        const auto at = point(sector);
+        return {at.x + (blue ? -1.f : 1.f) * (classic ? 2.55f : 2.42f) * e, at.y - (classic ? .48f : .23f) * e};
+    }
+    ImVec2 reservePin(bool blue, int slot) const;
+    void moves();
     int overlay(bool hovered, bool click);
     void marginalia(bool hovered);
 };
@@ -487,7 +494,7 @@ void Map::base() {
 
 // Interpolate the line of contact smoothly from each corridor's sector control (0..100%),
 // shade NATO (west) blue and OPFOR (east) red, and highlight round-over-round territory
-// gains in a lighter/brighter team tint so progress across all 4 fronts reads at a glance.
+// gains in green and losses in orange so progress across all 4 fronts reads at a glance.
 void Map::front() {
     auto buildCurve = [&](const uint8_t ctrl[kMaxSectors], std::array<ImVec2, 4>& outPts) -> bool {
         for (int f = 0; f < 4; ++f) {
@@ -554,10 +561,15 @@ void Map::front() {
     // Translucent team control washes + brighter/lighter round-over-round delta strip.
     const Color blueWash  = alpha(paper ? rgb(0x2870c8) : rgb(0x2674d8), paper ? 38 : classic ? 46 : 42);
     const Color redWash   = alpha(paper ? rgb(0xc43a32) : rgb(0xd4362e), paper ? 36 : classic ? 44 : 40);
-    const Color blueDelta = alpha(paper ? rgb(0x52c4ff) : rgb(0x7ee2ff), paper ? 105 : 118);
-    const Color redDelta  = alpha(paper ? rgb(0xff8478) : rgb(0xff9e92), paper ? 105 : 118);
-    const Color blueHatch = alpha(rgb(0xc8f4ff), paper ? 95 : 130);
-    const Color redHatch  = alpha(rgb(0xffd2cc), paper ? 95 : 130);
+    const Color gain = paper ? rgb(0x2f7d1e) : gainColor, loss = paper ? rgb(0xc2540a) : lossColor;
+    // The owner's wash with a diagonal hatch over it, so the terrain still shows.
+    auto changed = [&](float x0, float x1, float y, float y2, Color wash, Color mark) {
+        dl->AddRectFilled({x0, y}, {x1, y2}, wash);
+        dl->AddRectFilled({x0, y}, {x1, y2}, alpha(mark, 34));
+        const float gap = .62f * e, h = y2 - y;
+        for (float x = std::ceil((x0 + y) / gap) * gap - y; x < x1; x += gap)
+            dl->AddLine({x, y}, {std::max(x0, x - h), y2}, alpha(mark, 165), std::max(1.f, .07f * e));
+    };
     const Color prevLineC = alpha(paper ? rgb(0x3a3228) : rgb(0xf0ead2), 135);
 
     float step = .22f * e;
@@ -572,17 +584,15 @@ void Map::front() {
             float pmid = std::clamp((pa.x + pb.x) * .5f, pos.x, end().x);
             float diff = mid - pmid;
             if (diff > 1.5f) {
-                // NATO gained territory: steady blue west of old FEBA, lighter sky-blue in [old..new], red east.
+                // NATO gained territory: steady blue west of old FEBA, green hatch in [old..new], red east.
                 if (pmid > pos.x) dl->AddRectFilled({pos.x, y}, {pmid, y2}, blueWash);
-                dl->AddRectFilled({pmid, y}, {mid, y2}, blueDelta);
-                if (i % 3 == 0) dl->AddLine({pmid, y}, {mid, y}, blueHatch, 1.f);
+                changed(pmid, mid, y, y2, blueWash, gain);
                 if (mid < end().x) dl->AddRectFilled({mid, y}, {end().x, y2}, redWash);
                 if (i % 4 < 2) dl->AddLine(pa, pb, prevLineC, std::max(1.f, .09f * e));
             } else if (diff < -1.5f) {
-                // OPFOR gained territory: blue west of new FEBA, lighter coral-red in [new..old], steady red east.
+                // OPFOR gained territory: blue west of new FEBA, orange hatch in [new..old], steady red east.
                 if (mid > pos.x) dl->AddRectFilled({pos.x, y}, {mid, y2}, blueWash);
-                dl->AddRectFilled({mid, y}, {pmid, y2}, redDelta);
-                if (i % 3 == 0) dl->AddLine({mid, y}, {pmid, y}, redHatch, 1.f);
+                changed(mid, pmid, y, y2, redWash, loss);
                 if (pmid < end().x) dl->AddRectFilled({pmid, y}, {end().x, y2}, redWash);
                 if (i % 4 < 2) dl->AddLine(pa, pb, prevLineC, std::max(1.f, .09f * e));
             } else {
@@ -656,6 +666,66 @@ void Map::symbol(ImVec2 at, const Formation& unit, bool reserve) {
         dl->AddRect(pt(-.61f, -.31f), pt(.61f, .31f), ink, .31f * r, 0, l);
     }
     if (reserve) text({at.x, at.y - r * 1.28f}, "RES", .58f * e, paper ? rgb(0x8c3812) : rgb(0xffd478));
+}
+
+// Reserves wait behind the northern (corridors 0-1) or southern (corridors 2-3) wing.
+ImVec2 Map::reservePin(bool isBlue, int slot) const {
+    const int cA = (slot % 2 == 0) ? 0 : 2;
+    const int cB = cA + 1;
+    const int dIdx = isBlue ? 0 : 4;
+    const auto& sA = s.sectors[cA * kSectorsPerFront + dIdx];
+    const auto& sB = s.sectors[cB * kSectorsPerFront + dIdx];
+    float kmX = (sA.valid && sB.valid) ? ((sA.gx + sB.gx) * 0.05f + (isBlue ? -16.f : 12.f))
+                                       : (isBlue ? 24.f : 168.f);
+    float kmZ = (sA.valid && sB.valid) ? ((sA.gz + sB.gz) * 0.05f + (slot >= 2 ? 12.f : 0.f))
+                                       : (slot % 2 == 0 ? 58.f : 138.f);
+    return project({std::clamp(kmX, 14.f, 178.f), std::clamp(kmZ, 18.f, 174.f)});
+}
+
+// An arrow for every unit that changed place since the battle, from a ghost of its old counter.
+void Map::moves() {
+    if (!showMoves || !lastReport || !view.units) return;
+    UnitMove list[kMaxFormations];
+    const int n = unitMoves(*lastReport, s, list);
+    auto slotOf = [&](int unit, bool before) {
+        int slot = 0;
+        for (int i = 0; i < unit; ++i) {
+            const auto& f = s.formations[i];
+            slot += f.valid && f.side == s.formations[unit].side && f.totalAlive() > 0 &&
+                    (before ? lastReport->prevFront[i] : f.front) == kFrontReserve;
+        }
+        return slot;
+    };
+    for (int i = 0; i < n; ++i) {
+        const auto& m = list[i];
+        const bool blue = s.formations[m.unit].side == uint8_t(Side::Blue);
+        const ImVec2 a = m.from == kNoSector ? reservePin(blue, slotOf(m.unit, true)) : frontPin(m.from, blue);
+        const ImVec2 b = m.to == kNoSector ? reservePin(blue, slotOf(m.unit, false)) : frontPin(m.to, blue);
+        const float length = std::hypot(b.x - a.x, b.y - a.y);
+        if (length < 1.2f * e) continue;
+        const ImVec2 d{(b.x - a.x) / length, (b.y - a.y) / length};
+        // Stop at the edge of the counter, which is wider than it is tall.
+        const float stop = std::min(length * .4f, 1.f / std::max(std::abs(d.x) / (1.05f * e), std::abs(d.y) / (1.45f * e)));
+        const ImVec2 tip{b.x - d.x * stop, b.y - d.y * stop};
+        const float head = std::min(.95f * e, (length - stop) * .55f);
+        const ImVec2 neck{tip.x - d.x * head, tip.y - d.y * head};
+        const Color side = blue ? (paper ? p.blue : rgb(0x6cc0ff)) : (paper ? p.red : rgb(0xff6a60));
+        for (int pass = 0; pass < 2; ++pass) {
+            const float grow = pass ? 0.f : .11f * e;
+            const Color c = pass ? side : backing();
+            // Narrow at the tail, broad at the neck.
+            const float w0 = .13f * e + grow, w1 = .26f * e + grow, wh = .62f * e + grow * 1.6f;
+            const ImVec2 shaft[] = {{a.x + d.y * w0, a.y - d.x * w0}, {neck.x + d.y * w1, neck.y - d.x * w1},
+                                    {neck.x - d.y * w1, neck.y + d.x * w1}, {a.x - d.y * w0, a.y + d.x * w0}};
+            dl->AddConvexPolyFilled(shaft, 4, c);
+            const ImVec2 top{tip.x + d.x * grow * 1.5f, tip.y + d.y * grow * 1.5f};
+            const ImVec2 back{neck.x - d.x * grow, neck.y - d.y * grow};
+            dl->AddTriangleFilled(top, {back.x + d.y * wh, back.y - d.x * wh}, {back.x - d.y * wh, back.y + d.x * wh}, c);
+        }
+        const ImVec2 g0{a.x - .62f * e, a.y - .41f * e}, g1{a.x + .62f * e, a.y + .41f * e};
+        dl->AddRectFilled(g0, g1, alpha(backing(), 170));
+        dl->AddRect(g0, g1, side, 0, 0, std::max(1.f, .08f * e));
+    }
 }
 
 int Map::overlay(bool hovered, bool click) {
@@ -752,15 +822,16 @@ int Map::overlay(bool hovered, bool click) {
                     dl->AddLine({at.x, at.y - .53f * e}, {at.x, at.y + .53f * e}, side, e * .13f);
                 }
             }
+            if (sec.owner != 0) fortMark(dl, at, r + .27f * e, sec.fortified, e, side, backing());
         } else {
             const auto& m = s.missions[mission];
             bool on = mission == selected;
+            if (sec.owner != 0) fortMark(dl, at, r + (on ? .52f : .30f) * e, sec.fortified, e, p.red, backing());
             if (view.units) {
                 for (int f : {int(m.blueFormation), int(m.redFormation)}) {
                     if (f >= kMaxFormations || !s.formations[f].valid) continue;
                     auto& unit = s.formations[f];
-                    float sign = unit.side == 0 ? -1.f : 1.f;
-                    ImVec2 pin{at.x + sign * (classic ? 2.55f : 2.42f) * e, at.y - (classic ? .48f : .23f) * e};
+                    const ImVec2 pin = frontPin(i, unit.side == 0);
                     if (!visible(pin, e)) continue;
                     used.push_back({pin.x, pin.y, .95f * e, (classic ? 1.25f : .83f) * e});
                     symbol(pin, unit);
@@ -790,19 +861,7 @@ int Map::overlay(bool hovered, bool click) {
             if (!unit.valid || unit.front != kFrontReserve || unit.totalAlive() <= 0) continue;
             const bool isBlue = (unit.side == uint8_t(Side::Blue));
             const int slot = isBlue ? bRes++ : rRes++;
-            // Anchor reserves behind the northern (corridors 0-1) or southern (corridors 2-3) wings.
-            const int cA = (slot % 2 == 0) ? 0 : 2;
-            const int cB = cA + 1;
-            const int dIdx = isBlue ? 0 : 4;
-            const auto& sA = s.sectors[cA * kSectorsPerFront + dIdx];
-            const auto& sB = s.sectors[cB * kSectorsPerFront + dIdx];
-            float kmX = (sA.valid && sB.valid) ? ((sA.gx + sB.gx) * 0.05f + (isBlue ? -16.f : 12.f))
-                                               : (isBlue ? 24.f : 168.f);
-            float kmZ = (sA.valid && sB.valid) ? ((sA.gz + sB.gz) * 0.05f + (slot >= 2 ? 12.f : 0.f))
-                                               : (slot % 2 == 0 ? 58.f : 138.f);
-            kmX = std::clamp(kmX, 14.f, 178.f);
-            kmZ = std::clamp(kmZ, 18.f, 174.f);
-            ImVec2 pin = project({kmX, kmZ});
+            const ImVec2 pin = reservePin(isBlue, slot);
             if (!visible(pin, e)) continue;
             used.push_back({pin.x, pin.y, .88f * e, (classic ? 1.15f : .82f) * e});
             symbol(pin, unit, true);
@@ -916,8 +975,10 @@ int Map::overlay(bool hovered, bool click) {
                  alpha(ownerCol, classic ? 42 : 34));
 
         char metaL[64], metaR[64];
-        std::snprintf(metaL, sizeof metaL, "%s",
-                      (sec.kind == int(SectorKind::City) && sec.value >= 3) ? "Major City" : sectorKindName(sec.kind));
+        const char* kindText =
+            (sec.kind == int(SectorKind::City) && sec.value >= 3) ? "Major City" : sectorKindName(sec.kind);
+        if (sec.fortified) std::snprintf(metaL, sizeof metaL, "%s  ·  Dug in %d/3", kindText, sec.fortified);
+        else std::snprintf(metaL, sizeof metaL, "%s", kindText);
         if (sec.damage > 0)
             std::snprintf(metaR, sizeof metaR, "Grid %04d %04d  ·  Dmg %d%%", sec.gx, sec.gz, sec.damage);
         else
@@ -1110,7 +1171,7 @@ void Map::marginalia(bool hovered) {
         // Compact NATO/OPFOR symbol & map shading key tucked above the scale bar.
         const float lw = std::min(15.2f * e, size.x - 1.2f * e);
         const float rowH = 1.26f * e;
-        const float lh = 6.55f * e;
+        const float lh = 7.75f * e;
         const ImVec2 k0{pos.x + .48f * e, y - .92f * e - lh};
         const ImVec2 k1{k0.x + lw, k0.y + lh};
         dl->AddRectFilled(k0, k1, alpha(backing(), 238), classic ? 0.f : .14f * e);
@@ -1147,13 +1208,16 @@ void Map::marginalia(bool hovered) {
         dl->AddText(fnt, fs, {k0.x + .45f * e, ry0 - fs * .45f}, alpha(p.ink, 215),
                     "II = Bn / Div    III = Regiment    RES = Rear");
         ry0 += rowH;
+        fortMark(dl, {c1 + .34f * e, ry0}, .56f * e, 3, e, rFill, backing());
+        dl->AddText(fnt, fs, {c1 + .82f * e, ry0 - fs * .5f}, p.ink, "Dug in, one tooth per level");
+        ry0 += rowH;
         // Territory & delta swatches
         dl->AddRectFilled({k0.x + .45f * e, ry0 - .26f * e}, {k0.x + 1.15f * e, ry0 + .26f * e}, rgb(0x2674d8, 175));
         dl->AddRectFilled({k0.x + 1.25f * e, ry0 - .26f * e}, {k0.x + 1.95f * e, ry0 + .26f * e}, rgb(0xd4362e, 175));
         dl->AddText(fnt, fs, {k0.x + 2.25f * e, ry0 - fs * .5f}, p.ink, "Control");
-        dl->AddRectFilled({c2 - .55f * e, ry0 - .26f * e}, {c2 + .15f * e, ry0 + .26f * e}, rgb(0x7ee2ff, 210));
-        dl->AddRectFilled({c2 + .25f * e, ry0 - .26f * e}, {c2 + .95f * e, ry0 + .26f * e}, rgb(0xff9e92, 210));
-        dl->AddText(fnt, fs, {c2 + 1.20f * e, ry0 - fs * .5f}, p.ink, "Last turn");
+        dl->AddRectFilled({c2 - .55f * e, ry0 - .26f * e}, {c2 + .15f * e, ry0 + .26f * e}, alpha(gainColor, 210));
+        dl->AddRectFilled({c2 + .25f * e, ry0 - .26f * e}, {c2 + .95f * e, ry0 + .26f * e}, alpha(lossColor, 210));
+        dl->AddText(fnt, fs, {c2 + 1.20f * e, ry0 - fs * .5f}, p.ink, "Won, lost");
     }
     if (hovered) {
         auto mouse = ImGui::GetIO().MousePos;
@@ -1353,6 +1417,140 @@ static void drawDashed(ImDrawList* dl, ImVec2 a, ImVec2 b, Color col, float dash
     }
 }
 
+void fortMark(ImDrawList* dl, ImVec2 at, float r, int level, float em, ImU32 color, ImU32 backing) {
+    if (level <= 0) return;
+    constexpr float west = 3.14159265f, half = .95f;
+    for (int pass = 0; pass < 2; ++pass) {
+        const ImU32 col = pass ? color : backing;
+        const float w = (pass ? .11f : .24f) * em;
+        dl->PathArcTo(at, r, west - half, west + half, 18);
+        dl->PathStroke(col, 0, w);
+        for (int i = 0; i < level; ++i) {
+            const float a = west + (i - (level - 1) * .5f) * .62f;
+            dl->AddLine({at.x + std::cos(a) * r, at.y + std::sin(a) * r},
+                        {at.x + std::cos(a) * (r + .27f * em), at.y + std::sin(a) * (r + .27f * em)}, col, w);
+        }
+    }
+}
+
+// Prepared positions on the approach. Good intelligence gives the exact trace and the
+// arcs its bunkers cover. Weak intelligence only gives an area to search.
+template <class Project>
+static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Project toPx, float pxPerKm, Color enemy,
+                             Color own, bool dark, float font, ImVec2 lo, ImVec2 hi, ImVec4 objLabel) {
+    const Color red = L.line.friendly ? own : enemy;
+    const Color backing = dark ? rgb(0x141414, 200) : rgb(0xfff8e6, 215);
+    const bool scouted = L.intel() >= strongpoint::Plan::knownIntel, known = scouted || L.line.friendly;
+    std::vector<ImVec4> taken{objLabel};
+    // Put a label beside its symbol, on whichever side is clear of the objective and other labels.
+    auto place = [&](ImVec2 mid, float reach, const char* label, Color color, Color pale) {
+        const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(font, FLT_MAX, 0.f, label);
+        const ImVec2 obj = toPx(L.objGridX * .1f, L.objGridZ * .1f);
+        const ImVec2 start = toPx(L.blueGridX * .1f, L.blueGridZ * .1f);
+        const float objR = L.line.friendly ? 0 : pxPerKm;
+        const ImVec2 spots[] = {{mid.x - reach - ts.x, mid.y - ts.y * .5f}, {mid.x + reach, mid.y - ts.y * .5f},
+                                {mid.x - ts.x * .5f, mid.y + reach}, {mid.x - ts.x * .5f, mid.y - reach - ts.y}};
+        float x = 0, y = 0, best = -1e9f;
+        for (auto spot : spots) {
+            const float px = std::clamp(spot.x, lo.x + 8.f, hi.x - ts.x - 10.f);
+            const float py = std::clamp(spot.y, lo.y + 8.f, hi.y - ts.y - 12.f);
+            const float nx = std::clamp(obj.x, px, px + ts.x) - obj.x, ny = std::clamp(obj.y, py, py + ts.y) - obj.y;
+            float score = std::min(0.f, std::hypot(nx, ny) - objR) - std::hypot(px - spot.x, py - spot.y);
+            auto overlaps = [&](const ImVec4& r) { return px < r.z + 8 && r.x < px + ts.x + 8 && py < r.w + 6 && r.y < py + ts.y + 6; };
+            for (const auto& r : taken) if (overlaps(r)) score -= 200;
+            // The start marker and its label sit just above the start.
+            if (overlaps({start.x - 58, start.y - 32, start.x + 58, start.y + 10})) score -= 200;
+            if (score > best) { best = score; x = px; y = py; }
+        }
+        taken.push_back({x, y, x + ts.x, y + ts.y});
+        dl->AddRectFilled({x - 4, y - 2}, {x + ts.x + 4, y + ts.y + 2}, rgb(0x141414, 210), 2.f);
+        dl->AddText(ImGui::GetFont(), font, {x, y}, dark ? color : pale, label);
+    };
+    const Color paleRed = rgb(0xff8f86), paleBlue = rgb(0x9fd0ff);
+    for (int i = 0; i < L.line.count; ++i) {
+        const auto& post = L.line.posts[i];
+        auto at = [&](float u, float v) {
+            auto w = post.point(u, v);
+            return toPx(w.first * .001f, w.second * .001f);
+        };
+        ImVec2 mid = at(0, 0);
+        char label[48];
+        if (!known) {
+            // The estimate is off by up to 300 m, the same way each time this order is viewed.
+            mid = at(float((int(post.x) * 7) % 500 - 250), float((int(post.z) * 5) % 300 - 150));
+            const float r = pxPerKm * .42f;
+            for (int k = 0; k < 14; ++k) {
+                const float a = k * 6.2831853f / 14;
+                dl->PathArcTo(mid, r, a, a + .27f, 4);
+                dl->PathStroke(red, 0, 2.f);
+            }
+            dl->AddText(ImGui::GetFont(), font * 1.5f, {mid.x - font * .4f, mid.y - font * .8f}, red, "?");
+            std::snprintf(label, sizeof label, "SUSPECTED POSITION");
+        } else {
+            // Bunkers traverse 40 degrees each way. AT-4 reaches 2 km, the PKM 500 m.
+            auto fan = [&](float u, float metres, int opacity) {
+                constexpr int steps = 14;
+                const ImVec2 o = at(u, 0);
+                dl->PathLineTo(o);
+                for (int k = 0; k <= steps; ++k) {
+                    const float a = (-40.f + 80.f * k / steps) * .01745329f;
+                    dl->PathLineTo(at(u + std::sin(a) * metres, std::cos(a) * metres));
+                }
+                dl->PathFillConvex(alpha(red, opacity));
+                for (int side : {-1, 1}) {
+                    const float a = side * 40 * .01745329f;
+                    drawDashed(dl, o, at(u + std::sin(a) * metres, std::cos(a) * metres), alpha(red, 150), 5, 5, 1.2f);
+                }
+            };
+            if (post.at) fan(-strongpoint::bunkerOffset, 2000, dark ? 26 : 20);
+            fan(strongpoint::bunkerOffset, 500, dark ? 48 : 38);
+            // Toothed trace, drawn wider than the real 46 m so it reads at this scale.
+            constexpr float half = 190, tooth = 75;
+            for (int pass = 0; pass < 2; ++pass) {
+                const Color c = pass ? red : backing;
+                const float w = pass ? 2.4f : 5.f;
+                dl->AddLine(at(-half, 0), at(half, 0), c, w);
+                for (int k = -2; k <= 2; ++k) dl->AddLine(at(k * half * .5f, 0), at(k * half * .5f, tooth), c, w);
+            }
+            std::snprintf(label, sizeof label, post.at ? "AT + MG BUNKERS" : "MG BUNKER");
+        }
+        // LINE TO HOLD already names our own positions.
+        if (!L.line.friendly) place(mid, (known ? pxPerKm * .24f : pxPerKm * .45f) + 8, label, red, paleRed);
+    }
+    // Both kinds of cover below are drawn larger than life, like the strongpoints.
+    for (int i = 0; i < L.line.trenchCount; ++i) {
+        const auto& t = L.line.trenches[i];
+        if (!t.friendly && !scouted) continue;
+        const Color c = t.friendly ? own : enemy;
+        auto at = [&](float u, float v) { return toPx((t.x + t.fz * u + t.fx * v) * .001f, (t.z - t.fx * u + t.fz * v) * .001f); };
+        for (int pass = 0; pass < 2; ++pass) {
+            const Color col = pass ? c : backing;
+            dl->AddLine(at(-130, 0), at(130, 0), col, pass ? 2.f : 4.5f);
+            for (int k = -1; k <= 1; ++k) dl->AddLine(at(k * 100.f, 0), at(k * 100.f, 60), col, pass ? 2.f : 4.5f);
+        }
+        place(at(0, 0), pxPerKm * .16f + 6, t.friendly ? "OUR TRENCH" : "TRENCH", c, t.friendly ? paleBlue : paleRed);
+    }
+    for (int i = 0; scouted && i < L.line.dugCount; ++i) {
+        const auto& d = L.line.dug[i];
+        if (!d.bays) continue;
+        // One open-backed revetment per vehicle, hatched when it has a net.
+        for (int k = 0; k < d.bays; ++k) {
+            const float mid = (k - (d.bays - 1) * .5f) * 170;
+            auto at = [&](float u, float v) {
+                u += mid;
+                return toPx((d.x + d.fz * u + d.fx * v) * .001f, (d.z - d.fx * u + d.fz * v) * .001f);
+            };
+            const ImVec2 bay[] = {at(-55, -70), at(-55, 60), at(55, 60), at(55, -70)};
+            dl->AddPolyline(bay, 4, backing, 0, 4.5f);
+            dl->AddPolyline(bay, 4, enemy, 0, 2.f);
+            if (k < d.nets) for (int h = -1; h <= 1; ++h) dl->AddLine(at(-55, h * 40.f - 15), at(55, h * 40.f + 15), alpha(enemy, 190), 1.2f);
+        }
+        char label[48];
+        std::snprintf(label, sizeof label, "%d %s%s", d.bays, d.tanks ? "TANKS" : "IFV", d.nets ? " NETTED" : " DUG IN");
+        place(toPx(d.x * .001f, d.z * .001f), pxPerKm * (.09f * d.bays + .06f) + 6, label, enemy, paleRed);
+    }
+}
+
 void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
                   ImVec2 pos, ImVec2 size, float em) {
     constexpr float kSpanZKm = 11.8f; // 10 km exact battle box + margin top/bottom
@@ -1489,7 +1687,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     drawDashed(dl, {bx1.x, bx0.y}, {bx1.x, bx1.y}, alpha(gold, 210), 8, 5, 1.8f);
     drawDashed(dl, {bx1.x, bx1.y}, {bx0.x, bx1.y}, alpha(gold, 210), 8, 5, 1.8f);
     drawDashed(dl, {bx0.x, bx1.y}, {bx0.x, bx0.y}, alpha(gold, 210), 8, 5, 1.8f);
-    dl->AddText(ImGui::GetFont(), lblSz, {bx0.x + 6, bx1.y - lblSz - 5}, gold, "10 KM BATTLE AREA (EXACT F3 BOX)");
+    dl->AddText(ImGui::GetFont(), lblSz, {bx0.x + 6, bx1.y - lblSz - 5}, gold, "10 KM BATTLE AREA");
 
     ImVec2 blueP = toPx(L.blueGridX * 0.1f, L.blueGridZ * 0.1f);
     ImVec2 objP  = toPx(L.objGridX * 0.1f,  L.objGridZ * 0.1f);
@@ -1534,7 +1732,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
             drawDashed(dl, blueP, {blueP.x + std::sin(a) * eaR, blueP.y - std::cos(a) * eaR},
                        alpha(blue, 210), 7, 5, 1.8f);
         }
-        dl->AddText(ImGui::GetFont(), lblSz, {blueP.x + 12, blueP.y + 10}, blue, "DEFENSIVE LINE / EA");
+        dl->AddText(ImGui::GetFont(), lblSz, {blueP.x + 12, blueP.y + 10}, blue, "LINE TO HOLD");
     } else {
         drawDashed(dl, blueP, objP, alpha(blue, 225), 9, 5, 2.2f);
         float ang = std::atan2(objP.y - blueP.y, objP.x - blueP.x);
@@ -1545,12 +1743,8 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
             {tip.x + std::cos(ang - 2.4f) * 8, tip.y + std::sin(ang - 2.4f) * 8}, blue);
     }
 
-    // Exact Objective 1 km circle (OBJECTIVE_ONEKRADIUS = 10 grid units) with non-clipping label pill.
-    float objR = pxPerKm * 1.0f;
-    dl->AddCircleFilled(objP, objR, alpha(gold, 24), 40);
-    dl->AddCircle(objP, objR, gold, 40, 2.2f);
-    dl->AddLine({objP.x - 10, objP.y}, {objP.x + 10, objP.y}, gold, 1.6f);
-    dl->AddLine({objP.x, objP.y - 10}, {objP.x, objP.y + 10}, gold, 1.6f);
+    // Reserve the objective label first, so nothing lands on it.
+    const float objR = pxPerKm;
     const char* siteName = (L.siteType == 6) ? " (SA-3)"
                          : (L.siteType == 7) ? " (DEPOT)"
                          : (L.siteType == 8) ? " (FUEL)"
@@ -1562,6 +1756,14 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     float olx = std::clamp(objP.x - ots.x * 0.5f, mapPos.x + 8.f, mapEnd.x - ots.x - 12.f);
     float oly = (redP.y <= objP.y) ? (objP.y + objR + 5.f) : (objP.y - objR - ots.y - 9.f);
     oly = std::clamp(oly, mapPos.y + 8.f, mapEnd.y - ots.y - 12.f);
+    drawStrongpoints(dl, L, toPx, pxPerKm, red, blue, dark || classic, lblSz, mapPos, mapEnd,
+                     {olx, oly, olx + ots.x, oly + ots.y});
+
+    // Exact Objective 1 km circle (OBJECTIVE_ONEKRADIUS = 10 grid units) with non-clipping label pill.
+    dl->AddCircleFilled(objP, objR, alpha(gold, 24), 40);
+    dl->AddCircle(objP, objR, gold, 40, 2.2f);
+    dl->AddLine({objP.x - 10, objP.y}, {objP.x + 10, objP.y}, gold, 1.6f);
+    dl->AddLine({objP.x, objP.y - 10}, {objP.x, objP.y + 10}, gold, 1.6f);
     dl->AddRectFilled({olx - 4, oly - 2}, {olx + ots.x + 4, oly + ots.y + 2}, rgb(0x141814, 210), 2.f);
     dl->AddText(ImGui::GetFont(), lblSz, {olx, oly}, gold, objLbl);
 
@@ -1584,8 +1786,8 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     if (nearLm) {
         Color bc = nearLm->tier >= 3 ? rgb(0xffd76a) : nearLm->tier == 2 ? rgb(0x7cc4ff) : rgb(0xd8dfd4);
         char bLine1[96], bLine2[140];
-        std::snprintf(bLine1, sizeof bLine1, "%s: %s  (%.1f km)",
-                      landmarks::tierBadge(nearLm->tier), nearLm->name, lmDistKm);
+        if (lmDistKm < .3f) std::snprintf(bLine1, sizeof bLine1, "%s", nearLm->name);
+        else std::snprintf(bLine1, sizeof bLine1, "%s, %.1f km from the objective", nearLm->name, lmDistKm);
         std::snprintf(bLine2, sizeof bLine2, "%s", nearLm->bonus[0] ? nearLm->bonus : "Strategic sector objective");
         ImVec2 s1 = ImGui::GetFont()->CalcTextSizeA(lblSz * 1.08f, FLT_MAX, 0.f, bLine1);
         ImVec2 s2 = ImGui::GetFont()->CalcTextSizeA(lblSz * 0.90f, FLT_MAX, 0.f, bLine2);
@@ -1663,11 +1865,12 @@ int draw(const Input& in, int theme, View& view, ImVec2 pos, ImVec2 size, float 
     bound(view.center.x, size.x);
     bound(view.center.y, size.y);
     Map m{*in.strategic, in.board.offers[in.board.selectedIdx], inks[theme - FieldMap], in.board.world,
-          in.lastReport, view,                                   pos,                    size,
+          in.lastReport, in.showMoves, view,                     pos,                    size,
           em,            scale,                                  theme == FieldMap,      theme == Classic1998};
     m.dl->PushClipRect(pos, m.end(), true);
     m.base();
     m.front();
+    m.moves();
     auto delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
     int choice = m.overlay(hovered && !drag, click && !delta.x && !delta.y);
     m.marginalia(hovered && !drag);

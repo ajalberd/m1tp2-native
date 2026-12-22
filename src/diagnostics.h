@@ -7,6 +7,12 @@ constexpr int kDiagObjectPoolSlots = 512;
 constexpr int kDiagObjectTypes     = 16; // SpawnObject types 0..14, [15] = out-of-range
 constexpr int kDiagPoolReserveSlots = 48; // slots cosmetic effects may not use (kept for shells/missiles/vehicles)
 
+constexpr int kDiagImpactReserveSlots = 16; // slots left once shell impacts have used part of that reserve
+
+// Set while a round goes off. Burning wrecks can hold every slot open to effects, and
+// then a hit showed nothing at all.
+inline bool g_diagImpact = false;
+
 struct DiagSnapshot {
     // World object pool (sampled once per 3D frame; mission-scoped)
     int      poolUsed           = 0;

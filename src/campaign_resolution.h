@@ -1,6 +1,7 @@
 #pragma once
 // Strategic rules shared by the running campaign and the standalone simulator.
 #include "dynamic_campaign.h"
+#include "strongpoint.h"
 
 namespace m1::dynamic {
 
@@ -21,6 +22,22 @@ inline ActiveMission missionAt(const DynamicCampaignSlot& s, int idx) {
     out.rewardCp      = m.rewardCp;
     out.gx            = sec.gx;
     out.gz            = sec.gz;
+    // Attacks come from the sector behind this one, enemy offensives from the one beyond it.
+    // At either end of a corridor, continue the line through the only neighbour.
+    const int step = m.opKind == 2 ? 1 : -1;
+    auto neighbour = [&](int d) { return sectorIndex(sec.front, sec.depth + d); };
+    if (int i = neighbour(step); i >= 0 && s.sectors[i].valid) {
+        out.axisX = int16_t(s.sectors[i].gx - sec.gx);
+        out.axisZ = int16_t(s.sectors[i].gz - sec.gz);
+    } else if (i = neighbour(-step); i >= 0 && s.sectors[i].valid) {
+        out.axisX = int16_t(sec.gx - s.sectors[i].gx);
+        out.axisZ = int16_t(sec.gz - s.sectors[i].gz);
+    }
+    out.fortified     = sec.fortified;
+    out.owner         = sec.owner;
+    out.control       = sec.control;
+    out.damage        = sec.damage;
+    out.intel         = m.intelConfidence;
     std::snprintf(out.title, sizeof out.title, "%s", m.title);
     std::snprintf(out.sectorName, sizeof out.sectorName, "%s", sec.name);
     if (m.redFormation < kMaxFormations && s.formations[m.redFormation].valid)
@@ -34,6 +51,7 @@ struct BattleResult {
     bool won = false, kia = false, bonusAdvance = false;
     int blueTotal = 0, redTotal = 0, airKills = 0;
     BattleLoss blueRoster{}, redRoster{};
+    int strongpoints = 0;
 };
 
 struct Resolution {
@@ -86,6 +104,12 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
     };
     charge(Side::Blue, mission.blueFormation, battle.blueRoster);
     const bool wiped = charge(Side::Red, mission.redFormation, battle.redRoster);
+    // Broken positions stay broken, win or lose. The enemy digs new ones over time.
+    // Settle this first, so the ground gained counts the works that are left.
+    rep.strongpoints = uint8_t(std::clamp(battle.strongpoints, 0, strongpoint::maxPosts));
+    rep.fortBefore = sec.fortified;
+    sec.fortified = uint8_t(std::max(0, sec.fortified - rep.strongpoints));
+    rep.fortAfter = sec.fortified;
     auto out = applyBattleToSectorIndex(s.sectors, sector, victory, battle.blueTotal + battle.redTotal,
                                         battle.bonusAdvance || wiped, wiped);
     rep.ctrlAfter = sec.control;

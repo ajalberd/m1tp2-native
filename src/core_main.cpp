@@ -222,6 +222,7 @@ void LoadConfig() {
             if (_stricmp(key, "WreckLighting") == 0) g_cfg.wreckLighting = std::atoi(val) != 0;
             if (_stricmp(key, "WeatherLighting") == 0) g_cfg.weatherLighting = std::atoi(val) != 0;
             if (_stricmp(key, "AtmosphericHaze") == 0) g_cfg.atmosphericHaze = std::atoi(val) != 0;
+            if (_stricmp(key, "VehicleDust") == 0) g_cfg.vehicleDust = std::atoi(val) != 0;
             if (_stricmp(key, "RealisticThermal") == 0) g_cfg.realisticThermal = std::atoi(val) != 0;
             if (_stricmp(key, "RealisticSight") == 0) g_cfg.realisticSight = std::atoi(val) != 0;
             if (_stricmp(key, "EnhancedDamage") == 0) g_cfg.enhancedDamage = std::atoi(val) != 0;
@@ -332,6 +333,7 @@ void SaveConfig() {
     std::fprintf(f, "WreckLighting = %d\n", g_cfg.wreckLighting ? 1 : 0);
     std::fprintf(f, "WeatherLighting = %d\n", g_cfg.weatherLighting ? 1 : 0);
     std::fprintf(f, "AtmosphericHaze = %d\n", g_cfg.atmosphericHaze ? 1 : 0);
+    std::fprintf(f, "VehicleDust = %d\n", g_cfg.vehicleDust ? 1 : 0);
     std::fprintf(f, "RealisticThermal = %d\n", g_cfg.realisticThermal ? 1 : 0);
     std::fprintf(f, "# RealisticSight: gunner's primary sight with true optical field, larger eyepiece and GPS data line\n");
     std::fprintf(f, "RealisticSight = %d\n", g_cfg.realisticSight ? 1 : 0);

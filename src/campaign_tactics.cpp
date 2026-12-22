@@ -3,6 +3,7 @@
 #include "common.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "strongpoint.h"
 #include <algorithm>
 #include <cmath>
 
@@ -52,6 +53,18 @@ bool open(int ax,int az,int bx,int bz) {
     return true;
 }
 
+// Firing on the move at 2 km mostly misses. In an attack on the player's line each
+// tank stops to shoot while its neighbour drives, then they swap. Close in they press on.
+bool bounding(unsigned p,int now) {
+    constexpr int bound=1500; // ticks, a tank needs a few seconds to stop and lay the gun
+    if (!strongpoint::planned.assault || !tank(mem<int>(p+0x74))) return false;
+    if (((now/bound+int(mem<unsigned>(p)&0xffff))&1)==0) return false;
+    const auto target=find(mem<unsigned>(p+0x88));
+    if (!liveVehicle(target,0x8000)) return false;
+    const double distance=std::hypot(double(x(target)-x(p)),double(z(target)-z(p)));
+    return distance>900*metre && distance<2900*metre;
+}
+
 // Only the movement calculation sees a local goal. The platoon, formations,
 // mission waypoints, fire orders and contact selection remain native.
 void __cdecl move(unsigned p) {
@@ -76,6 +89,11 @@ void __cdecl move(unsigned p) {
         gz=plan->settled ? z(p) : plan->z;
         mode=(mode&~127)|(plan->settled?0:2);
     }
+    const bool halt=!local && bounding(p,now);
+    if (halt) {
+        gx=x(p); gz=z(p);
+        mode&=~127;
+    }
     // Native short firing pauses can leave a nonzero formation goal.
     if ((!canMove || (x(p)==gx && z(p)==gz)) && !mem<int>(p+0x70) && tank(mem<int>(p+0x74))) {
         auto target=find(mem<unsigned>(p+0x88));
@@ -83,9 +101,9 @@ void __cdecl move(unsigned p) {
         if (liveVehicle(target,0x8000))
             facing=unsigned(int64_t(std::atan2(double(x(p)-x(target)),double(z(p)-z(target)))*(4294967296./6.28318530718)));
         else if (!facing || local) facing=mem<unsigned>(p+0x4c);
-    } else if (!local) return stock(p);
+    } else if (!local && !halt) return stock(p);
     stock(p);
-    if (local) { gx=ox; gz=oz; mode=om; }
+    if (local || halt) { gx=ox; gz=oz; mode=om; }
     facing=of;
 }
 

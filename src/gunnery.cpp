@@ -328,6 +328,7 @@ extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
         // Non-player AI vehicles: apply OPFOR night/low-visibility gunnery degradation when active.
         return CombatAIWrapAiFireWeapon(vehicle, fire);
     }
+    if (!range::prepareBunkerDrill(vehicle)) return 0;
     if (!g_cfg.keepAmmoAfterAiFire) {
         return CombatAIWrapAiFireWeapon(vehicle,fire);
     }

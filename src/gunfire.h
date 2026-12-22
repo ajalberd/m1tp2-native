@@ -43,12 +43,13 @@ struct Pool {
         while (count && now - recent(count - 1).tick >= lifetime) --count;
     }
     void record(uint32_t now, uint32_t shooter, int type, int ammo, Vec muzzle) {
-        int mm = calibre(ammo);
-        if (!mm || (type != 1 && type != 9 && type != 14)) return;
+        bool pkm=type==13 && (ammo==67 || ammo==63);
+        int mm = pkm ? 10 : calibre(ammo);
+        if (!mm || (!pkm && type != 1 && type != 9 && type != 14)) return;
         expire(now);
         // Fast rotary guns still flicker on each shot. Limit lingering gas
         // per vehicle, and don't leave stationary clouds behind passing jets.
-        bool smoke = type != 14;
+        bool smoke = !pkm && type != 14;
         for (unsigned i = 0; i < count && now - recent(i).tick < 18; ++i) {
             auto& prev = recent(i);
             if (prev.shooter != shooter) continue;

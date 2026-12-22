@@ -167,7 +167,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.rewardCp      = int16_t(sec.value >= 2 ? 3 : 2);
             m.expiryPenalty = int16_t(std::clamp(8 + 2 * sec.value + (outnumbered ? 2 : 0) + (bleeding ? 2 : 0), 8, 16));
             std::snprintf(m.title, sizeof m.title, "Hold %s", sec.name);
-            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl (%s probes)", m.expiryPenalty, redF.name);
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% control (%s attacks)", m.expiryPenalty, redF.name);
         } else if (isHub) {
             m.opKind        = 3; // High-value supply hub / airfield
             m.priority      = 2;
@@ -175,7 +175,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.rewardCp      = int16_t(sec.kind == uint8_t(SectorKind::Airfield) ? 5 : 4);
             m.expiryPenalty = int16_t(sec.control >= 40 ? 6 : 4);
             std::snprintf(m.title, sizeof m.title, "Seize %s", sec.name);
-            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% ctrl at supply hub", m.expiryPenalty);
+            std::snprintf(m.consequence, sizeof m.consequence, "Ignore: -%d%% control", m.expiryPenalty);
         } else if (allowRaid) {
             m.opKind        = 1; // Spoiling Raid (high payoff, low urgency, optional)
             ++raidsOnBoard;
@@ -185,7 +185,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.expiryPenalty = int16_t(bleeding ? 3 : 0);
             std::snprintf(m.title, sizeof m.title, "Raid %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
-                          m.expiryPenalty > 0 ? "Optional strike (-%d%% ctrl if skipped)" : "Opportunity raid: safe to defer",
+                          m.expiryPenalty > 0 ? "Ignore: -%d%% control" : "Ignore: no loss",
                           m.expiryPenalty);
         } else {
             m.opKind        = 0; // Maneuver / Push
@@ -195,7 +195,7 @@ inline int generateMissionBoard(DynamicMission out[kMaxMissions],
             m.expiryPenalty = int16_t(bleeding ? 7 : (sec.owner == uint8_t(SectorOwner::Contested) ? 4 : 0));
             std::snprintf(m.title, sizeof m.title, "Push %s", sec.name);
             std::snprintf(m.consequence, sizeof m.consequence,
-                          m.expiryPenalty > 0 ? "Ignore: -%d%% ctrl" : "Quiet sector: allied units hold",
+                          m.expiryPenalty > 0 ? "Ignore: -%d%% control" : "Ignore: no loss",
                           m.expiryPenalty);
         }
     }
@@ -217,7 +217,7 @@ inline int expireMissions(DynamicMission board[kMaxMissions],
             if (sec.control <= 30) sec.owner = uint8_t(SectorOwner::Red);
             else if (sec.control < 70) sec.owner = uint8_t(SectorOwner::Contested);
             char msg[96];
-            std::snprintf(msg, sizeof msg, "Expired: %s (-%d%% ctrl -> %d%%)", m.title, m.expiryPenalty, sec.control);
+            std::snprintf(msg, sizeof msg, "Missed %s. Control fell %d%% to %d%%.", m.title, m.expiryPenalty, sec.control);
             eco.setEvent(EventKind::MissionExpire, msg);
         }
         m.valid = 0;
@@ -313,7 +313,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                     ++sum.reservesCommitted;
                     eco.aiLastActionTick = currentTick;
                     char msg[96];
-                    std::snprintf(msg, sizeof msg, "OPFOR committed %s to front %d", oob[r].name, f + 1);
+                    std::snprintf(msg, sizeof msg, "OPFOR sent %s to front %d.", oob[r].name, f + 1);
                     eco.setEvent(EventKind::AiReserve, msg);
                     break;
                 }
@@ -330,7 +330,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                     oob[bi].front  = kFrontReserve;
                     oob[bi].posture = uint8_t(Posture::Reserve);
                     char msg[96];
-                    std::snprintf(msg, sizeof msg, "NATO rotated %s onto front %d", oob[r].name, f + 1);
+                    std::snprintf(msg, sizeof msg, "NATO sent %s to front %d.", oob[r].name, f + 1);
                     eco.setEvent(EventKind::Reinforce, msg);
                     break;
                 }
@@ -342,6 +342,17 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
             sectors[sIdx].fortified < 3 && (stratRand(eco.rngSeed) % 100) < (difficulty == 0 ? 22u : 12u)) {
             ++sectors[sIdx].fortified;
             ++sum.fortified;
+        }
+        // Contested ground left alone gets works too, so waiting has a price.
+        else if (sIdx >= 0 && sectors[sIdx].owner == uint8_t(SectorOwner::Contested) &&
+                 sectors[sIdx].fortified < 3 && (stratRand(eco.rngSeed) % 100) < 4u) {
+            const int level = ++sectors[sIdx].fortified;
+            ++sum.fortified;
+            char msg[96];
+            std::snprintf(msg, sizeof msg, level >= 3 ? "Enemy armor at %s is dug in and under nets."
+                                         : level == 2 ? "The enemy is digging in more tanks at %s."
+                                                      : "The enemy is digging in at %s.", sectors[sIdx].name);
+            eco.setEvent(EventKind::SectorPress, msg);
         }
     }
 
@@ -391,13 +402,13 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
         if (ev == 0) {
             eco.commandPoints = int16_t(std::min(500, int(eco.commandPoints) + 3));
             eco.intelAccuracy = uint8_t(std::min(98, int(eco.intelAccuracy) + 8));
-            eco.setEvent(EventKind::IntelWindfall, "Intel windfall: recon flights updated (+3 CP, sharper estimates).");
+            eco.setEvent(EventKind::IntelWindfall, "Recon flights gained 3 CP and better intel.");
         } else if (ev == 1) {
             int bi = pickEngagedFormation(oob, Side::Blue, playerFront);
             if (bi >= 0) {
                 oob[bi].readiness = uint8_t(std::min(100, int(oob[bi].readiness) + 12));
                 char msg[96];
-                std::snprintf(msg, sizeof msg, "Veteran crew rotation raised %s readiness (+12).", oob[bi].name);
+                std::snprintf(msg, sizeof msg, "Veteran crews raised %s readiness by 12.", oob[bi].name);
                 eco.setEvent(EventKind::VetRecovery, msg);
             }
         } else if (ev == 2) {
@@ -406,7 +417,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                     if (!oob[i].poolCount || oob[i].pools[0].count == oob[i].pools[0].maxCount) continue;
                     oob[i].addVehicle(oob[i].pools[0].unitType, 1);
                     char msg[96];
-                    std::snprintf(msg, sizeof msg, "Theater logistics reinforced %s (+1 veh).", oob[i].name);
+                    std::snprintf(msg, sizeof msg, "%s received a replacement vehicle.", oob[i].name);
                     eco.setEvent(EventKind::Reinforce, msg);
                     break;
                 }
@@ -419,7 +430,7 @@ inline AiTickSummary tickStrategicAi(Formation oob[kMaxFormations],
                 if (sectors[sIdx].control <= 30) sectors[sIdx].owner = uint8_t(SectorOwner::Red);
                 else if (sectors[sIdx].control < 70) sectors[sIdx].owner = uint8_t(SectorOwner::Contested);
                 char msg[96];
-                std::snprintf(msg, sizeof msg, "Enemy probing attack pressured %s (-8 ctrl).", sectors[sIdx].name);
+                std::snprintf(msg, sizeof msg, "An enemy probe took 8%% control in %s.", sectors[sIdx].name);
                 eco.setEvent(EventKind::SectorPress, msg);
             }
         }

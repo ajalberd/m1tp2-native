@@ -2,6 +2,7 @@
 
 #include "campaign_air.h"
 #include "campaign_manifest.h"
+#include "strongpoint.h"
 #include <cstdint>
 #include <string>
 
@@ -77,6 +78,16 @@ struct DirectorBoardState {
     DirectorOpOffer offers[4]{};
     DirectorTheaterSummary theater{};
     AirSituation air{};
+    int  support = 0;       // dynamic::spending::Support bought for this battle
+    bool stockHelos = false, stockJets = false; // NATO aircraft the mission already has
+
+    // Aircraft that air cover would add to the battle: 0 none, 1 helicopters, 2 jets.
+    // Hard missions depend on the SAM campaign instead, so cover only stops the enemy there.
+    int coverAdds(int difficulty) const {
+        if (difficulty >= OP_DIFF_HARD || air.weather == FlightWeather::Storm) return 0;
+        if (!stockHelos) return 1;
+        return !stockJets && air.weather == FlightWeather::Normal ? 2 : 0;
+    }
 
     // Weighted Task Force Requisition (replaces stock M1TP2's random Blue platoon rolls)
     bool useStockAllies = false;
@@ -163,6 +174,8 @@ struct BattleLayoutPreview {
     float landmarkDistKm = 0.0f;
     char landmarkName[48] = {};
     char landmarkBonus[112] = {};
+    strongpoint::Plan line{};        // prepared enemy positions on the approach
+    int intel() const { return intelConfidencePct > 0 ? intelConfidencePct : 75; }
 };
 
 // Query / select on the interactive Pre-Battle Ops Tasking Board.
@@ -176,6 +189,10 @@ int  CampaignDirectorGetRequisitionCatalog(int serviceBranch, const char* world,
                                            RequisitionUnit* out, int maxOut);
 void CampaignDirectorApplyRequisitionPreset(int presetIdx);
 void CampaignDirectorAdjustRequisitionUnit(int pid, int delta);
+// Buy or drop support for the next battle (dynamic::spending::Support bits).
+void CampaignDirectorSetSupport(int support);
+// The current battle is in Iraq, Egypt, Libya or the NTC.
+bool CampaignDirectorDesertWorld();
 void CampaignDirectorGetTheaterSummary(DirectorTheaterSummary& out);
 
 // Query the currently active director operation & live 3D HVT progress.

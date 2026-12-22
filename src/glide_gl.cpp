@@ -11,6 +11,9 @@
 #include "diagnostics.h"
 #include "radio_chatter.h"
 #include "proving_grounds.h"
+#include "bunker.h"
+#include "dust.h"
+#include "impacts.h"
 #include "combat_ai.h"
 #include "combat_ai.h"
 #include "hit_feedback.h"
@@ -1183,6 +1186,8 @@ FxBool __stdcall gl_grSstWinOpen(uint32_t, int32_t res, int32_t, int32_t, int32_
     EnsureMsaaFbo();
     ClearLfbOverlay();
     gunfire::pool = {};
+    dust::pool.clear();
+    impacts::pool.clear();
     DiagnosticsOnMissionStart();
     RadioOnMissionStart();
     CombatAIOnMissionStart();
@@ -1701,6 +1706,30 @@ static void ApplyThermalPolarityRouting() {
               want ? "WHOT palette + TIS display inversion for BHOT" : "stock palettes");
 }
 
+// Each model row (56 bytes: id, flag, four 12-byte levels of kind, limit in 1/256 m, data)
+// swaps the full vehicle for a one-piece block at 100-200 m of unzoomed range,
+// about 2.2 km through the 11x sight. All the T-series tanks share one block.
+// Scale that first switch along with the terrain.
+static void ApplyVehicleLod(int scale) {
+    constexpr uint32_t table = 0x4EADE0;
+    constexpr int rows = 128;
+    static int32_t stock[rows] = {};
+    static bool ready = false;
+    if (!ready) {
+        for (int id = 0; id < rows; ++id) {
+            const uint32_t row = table + id * 56;
+            const int32_t kind = mem<int32_t>(row + 8), limit = mem<int32_t>(row + 12);
+            if (mem<int32_t>(row) == id && (kind == 1 || kind == 2 || kind == 4) &&
+                limit >= 100 * 256 && limit <= 200 * 256 && mem<int32_t>(row + 20) == 1 &&
+                mem<int32_t>(row + 24) == 8000 * 256)
+                stock[id] = limit;
+        }
+        ready = true;
+    }
+    for (int id = 0; id < rows; ++id)
+        if (stock[id]) mem<int32_t>(table + id * 56 + 12) = stock[id] * scale;
+}
+
 static void ApplyDrawDistanceAndLod() {
     int mode = std::clamp(g_cfg.drawDistMode, 0, 3);
     // 0x4447D6: mov eax, imm32 (added to 0x177000 for total terrain + vehicle render box half-extent)
@@ -1719,6 +1748,8 @@ static void ApplyDrawDistanceAndLod() {
     uint32_t imm = kDrawBaseImm[mode];
     WriteBytes(addr::PatchDrawRadiusImm, &imm, sizeof(imm));
     mem<int32_t>(addr::g_TerrainLodStep) = kLodStep[mode];
+    static const int kVehicleLod[4] = {1, 2, 4, 6};
+    ApplyVehicleLod(kVehicleLod[mode]);
 }
 
 static int32_t ComputeHorPlusFocalX() {
@@ -2036,6 +2067,110 @@ struct GunfireBatch {
         puff(smoke, p, radius, {grey,grey,grey}, opacity);
     }
 
+    // Airborne dirt under the current sky.
+    Vec groundDust() const {
+        auto& s = lighting3d::scene;
+        const auto theater = WorldDynamicGetTheater();
+        const bool desert = theater == WorldTheater::GulfOil || theater == WorldTheater::NorthAfrica;
+        Vec base = desert ? Vec{.89f,.785f,.63f} : Vec{.66f,.58f,.465f};
+        if (s.night) base = {.80f,.80f,1.15f}; // moonlit, like the ground around it
+        // The stock palettes darken the ground along with the sky colour.
+        const auto& air = s.sky.horizon;
+        const float glow = (air.x+air.y+air.z)/3;
+        const float light = s.night || mem<int>(addr::g_SkyPreset) == 11 ? .2f : std::clamp(.1f+1.45f*glow,.22f,1.f);
+        base = {base.x*light*s.sky.tint.x, base.y*light*s.sky.tint.y, base.z*light*s.sky.tint.z};
+        if (s.thermal) {
+            float grey = blackHot ? .58f : .42f; // slightly warmer than the ground
+            base = {grey,grey,grey};
+        }
+        return base;
+    }
+
+    // Where rounds land. Flash and plume keep a least size on screen, so a gunner
+    // can still see the fall of shot at long range.
+    void striking(uint32_t now, Vec ground) {
+        auto& s = lighting3d::scene;
+        auto& pool = impacts::pool;
+        pool.expire(now);
+        for (unsigned n = pool.count; n-- > 0;) {
+            const auto& hit = pool.recent(n);
+            const auto l = impacts::look(hit.kind);
+            const float t = float(now-hit.tick)/l.life;
+            Point p;
+            const float flash = hit.flash(now);
+            if (flash > 0) {
+                // In front of the plate it struck, which would hide a flash at its centre.
+                Vec at = hit.at;
+                const float dx = s.eye.x-at.x, dz = s.eye.z-at.z, d = std::max(1.f,std::hypot(dx,dz));
+                const float out = std::min(d*.5f,3.5f);
+                at.x += dx/d*out; at.z += dz/d*out; at.y += .4f;
+                if (project(at, p)) {
+                    const float radius = std::max(l.flashPixels*pixel,l.flash*p.pixelsPerMetre)*(.8f+.4f*hit.variation);
+                    puff(cores, p, radius, s.thermal ? hot : Vec{1,.5f,.12f}, flash);
+                    puff(cores, p, radius*.45f, s.thermal ? hot : Vec{1,.85f,.5f}, flash);
+                }
+            }
+            if (t >= 1) continue;
+            // Fresh earth is darker than the dust that settles out of it. A struck hull gives off grey smoke.
+            const float dark = .5f+.35f*t;
+            Vec color{ground.x*dark,ground.y*dark,ground.z*dark};
+            if (hit.vehicle || hit.kind == impacts::Size::Burst || hit.kind == impacts::Size::Shell) {
+                const float grey = (s.night ? .06f : .2f)+(hit.vehicle ? .16f : .1f)*t, k = hit.vehicle ? .9f : .45f;
+                color = {color.x+(grey-color.x)*k,color.y+(grey-color.y)*k,color.z+(grey-color.z)*k};
+            }
+            if (s.thermal) {
+                const float warm = .8f-.35f*t, grey = blackHot ? 1-warm : warm;
+                color = {grey,grey,grey};
+            }
+            for (int i = 0; i < l.puffs; ++i) {
+                if (!project(hit.position(i,t), p)) continue;
+                const float depth = 512.f/p.pixelsPerMetre;
+                // Half the haze of the ground around it: a burst has to stand out at long range.
+                const float fade = s.sky.haze > 0 ? .5f*(1-std::exp(-s.sky.haze*std::max(0.f,depth-120)*.001f)) : 0;
+                const auto& sky = s.sky.horizon;
+                const float radius = std::max(l.dustPixels*pixel*(.5f+.5f*std::sqrt(t)),hit.radius(t)*p.pixelsPerMetre);
+                puff(smoke, p, radius, {color.x+(sky.x-color.x)*fade,color.y+(sky.y-color.y)*fade,
+                                        color.z+(sky.z-color.z)*fade}, hit.opacity(t));
+            }
+        }
+    }
+
+    void dusting(uint32_t now) {
+        auto& s = lighting3d::scene;
+        auto& pool = dust::pool;
+        pool.expire(now);
+        const Vec base = groundDust();
+        striking(now, base);
+        if (!g_cfg.vehicleDust) return;
+        const auto theater = WorldDynamicGetTheater();
+        const bool desert = theater == WorldTheater::GulfOil || theater == WorldTheater::NorthAfrica;
+        // Farmland is damper, and under low cloud it barely smokes at all.
+        const int preset = mem<int>(addr::g_SkyPreset);
+        const float dryness = desert ? 1.f : preset == 4 || preset == 5 ? .22f : .5f;
+        int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+        for (int i = 0; i < n; ++i) {
+            uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + i*4);
+            if (p < 0x10000 || p >= 0x80000000u || mem<int>(p + 0x38) != 1) continue;
+            pool.move(now, mem<unsigned>(p),
+                      {mem<int>(p+0x40)/256.f, mem<int>(p+0x44)/256.f, mem<int>(p+0x48)/256.f}, dryness);
+        }
+        for (unsigned i = pool.count; i-- > 0;) { // oldest and widest first
+            const auto& d = pool.recent(i);
+            const float t = d.age(now);
+            Point p;
+            if (!project(d.position(t), p)) continue;
+            const float depth = 512.f/p.pixelsPerMetre;
+            // Thin it near the camera, or the chase view loses the player's own tank.
+            float alpha = d.opacity(t)*std::clamp((depth-4)/28,.0f,1.f)*(s.thermal ? .45f : 1.f);
+            if (alpha < .008f) continue;
+            const float fade = s.sky.haze > 0 ? 1-std::exp(-s.sky.haze*std::max(0.f,depth-120)*.001f) : 0;
+            const float shade = .88f+.17f*d.variation;
+            auto mix = [&](float a, float b) { return a*shade+(b-a*shade)*fade; };
+            auto& sky = s.sky.horizon;
+            puff(smoke, p, d.radius(t)*p.pixelsPerMetre, {mix(base.x,sky.x),mix(base.y,sky.y),mix(base.z,sky.z)}, alpha);
+        }
+    }
+
     void burning(const damage::Flame& f) {
         auto& scene=lighting3d::scene;
         Point p;
@@ -2107,6 +2242,7 @@ struct GunfireBatch {
         pixel = std::max(.32f, 480.f / std::max(h, 1));
         constexpr float ranges[] = {2000,3000,4000,6000};
         range = ranges[std::clamp(g_cfg.drawDistMode, 0, 3)];
+        dusting(now);
         auto& shots = gunfire::pool;
         for (unsigned i=0;i<damage::flameCount;i++) burning(damage::flames[i]);
         for (unsigned i = 0; i < shots.count; ++i) muzzle(shots.recent(i), now);
@@ -2114,7 +2250,9 @@ struct GunfireBatch {
         for (int i = 0; i < n; ++i) {
             uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + i*4);
             if (p < 0x10000 || p >= 0x80000000u || mem<int>(p + 0x38) != 5) continue;
-            int mm = gunfire::calibre(mem<int>(p + 0x74));
+            int ammo=mem<int>(p+0x74);
+            int mm = gunfire::calibre(ammo);
+            if (bunker::beltFed(ammo) && !bunker::sites.empty() && !(mem<unsigned>(p)%5)) mm=10;
             if (mm) tracer(p, mm);
         }
         return !smoke.empty() || !tails.empty() || !cores.empty();

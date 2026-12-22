@@ -1,4 +1,5 @@
 // Standalone 32-bit renderer regression test. No game process or executable required.
+#include "../src/impacts.h"
 #include "common.h"
 #include "crew.h"
 #include "proving_grounds.h"
@@ -12,6 +13,7 @@
 #include <cstdarg>
 #include <fstream>
 #include <cstdio>
+namespace m1::strongpoint { bool hold(uint32_t) { return false; } }
 namespace m1 {
 alignas(16) unsigned char fixture[0x800000];
 template <class T> T& testMem(uint32_t address) {
@@ -19,6 +21,7 @@ template <class T> T& testMem(uint32_t address) {
     return *reinterpret_cast<T*>(fixture + address);
 }
 void range::collectLabels(Project) {}
+bool range::levelIraqRange() { return false; }
 const crew::Skills* crew::skills(unsigned) { return nullptr; }
 Config g_cfg;
 FrameStats g_stats;
@@ -94,10 +97,13 @@ bool WriteBytes(uint32_t, const void*, size_t) { return false; }
 #undef STB_IMAGE_IMPLEMENTATION
 #define mem testMem
 #include "../src/world_dynamic.cpp"
+std::string m1::VfsFieldworksPath() { return {}; }
 #include "../src/foliage_3d.cpp"
 #include "../src/glide_gl.cpp"
 #include "../src/vehicle_driving.cpp"
 #include "../src/forest_cover.cpp"
+void m1::range::bunkerHit(unsigned,uint32_t) {}
+bool m1::RadioShooterPosition(uint32_t, float&, float&) { return false; }
 #undef mem
 using namespace m1;
 using namespace m1::plants;
@@ -727,11 +733,151 @@ static void checkCrew(const char* world) {
     LogPrintf("Roster copies checked %d, eligible for extra practice %d\n",checked,gained);
 }
 
+static void checkFieldworks() {
+    std::ofstream("test-fieldworks.txt") << "# test\nNET 110 100 90\nTRENCH 120 100 160 130\n"
+        "TRENCH 100 100 101 100\nREVET 200 200 0\nREVET 1 1 360\nNET 120 110 360\nNET 9999 9999 0\nTRENCH 1 1 800 1\n";
+    auto sites=fieldworks::load("test-fieldworks.txt",0,0,500);
+    std::remove("test-fieldworks.txt");
+    assert(sites.size()==3 && sites[0].kind==fieldworks::Kind::Net && sites[1].kind==fieldworks::Kind::Trench);
+    assert(std::abs(sites[0].dz-1)<.0001 && sites[1].length==50);
+    for (auto& p:sites) {
+        auto ground=[](float x,float z){return x*.08f+z*.02f;};
+        std::vector<world_dyn::WireVert> nearMesh,farMesh;
+        fieldworks::mesh(p,nearMesh,ground,true,true,false,false);
+        fieldworks::mesh(p,farMesh,ground,false,false,true,false);
+        assert(nearMesh.size()>farMesh.size() && !farMesh.empty());
+        for (auto v:nearMesh) {
+            float h=v.pos.y-ground(v.pos.x,v.pos.z);
+            assert(h>-.2f && h<(p.kind==fieldworks::Kind::Net?4.f:1.85f));
+        }
+    }
+    // Banks on sloping ground: height is measured from the terrain.
+    auto slope=[](float x,float z){return x*.08f+z*.02f;};
+    auto shoot=[&](const fieldworks::Placement& p,float u0,float v0,float h0,float u1,float v1,float h1,float& t) {
+        auto world=[&](float u,float v,float h) {
+            float x=p.x+u*p.dx-v*p.dz,z=p.z+u*p.dz+v*p.dx;
+            return Vec{x,slope(x,z)+h,z};
+        };
+        return fieldworks::blocks(p,world(u0,v0,h0),world(u1,v1,h1),slope,t);
+    };
+    float t;
+    const auto& trench=sites[1];
+    const auto& bay=sites[2];
+    assert(shoot(trench,0,100,.9f,0,0,.9f,t) && t>.96f && t<.99f);
+    assert(!shoot(trench,0,100,1.6f,0,0,1.6f,t));      // over the parapet
+    assert(!shoot(trench,0,0,1.1f,0,100,1.1f,t));      // occupant firing out
+    assert(shoot(trench,0,-60,.5f,0,0,.5f,t) && !shoot(trench,0,-60,1.1f,0,0,1.1f,t)); // lower rear bank
+    assert(!shoot(trench,30,100,.5f,30,-20,.5f,t));    // beyond its end
+    assert(shoot(bay,200,0,.9f,0,0,.9f,t) && !shoot(bay,200,0,1.7f,0,0,1.7f,t));
+    assert(shoot(bay,0,80,.9f,0,0,.9f,t) && !shoot(bay,-80,0,.9f,0,0,.9f,t)); // side, open rear
+    assert(!shoot(bay,2,0,1.2f,300,0,1.2f,t));
+    auto net=sites[0];
+    Vec under{110,0,103},distant{110,0,1000},close{110,0,850};
+    assert(fieldworks::conceals(net,distant,under,50) && !fieldworks::conceals(net,close,under,50));
+    assert(!fieldworks::conceals(net,distant,{117,0,100},50) && !fieldworks::conceals(net,under,distant,50));
+    fieldworks::active={net};
+    fieldworks::reveal(110,100,50);
+    assert(!fieldworks::conceals(fieldworks::active[0],distant,under,1549) && fieldworks::conceals(fieldworks::active[0],distant,under,1550));
+    assert(trench.mans({trench.x,0,trench.z}) && !trench.mans({trench.x-12*trench.dz,0,trench.z+12*trench.dx}));
+    assert(bay.mans({bay.x,0,bay.z}) && !bay.mans({bay.x+30,0,bay.z}) && !net.mans({net.x,0,net.z}));
+    fieldworks::active={trench};
+    Vec man{trench.x,0,trench.z};
+    assert(!fieldworks::shelters(man,{man.x+2,0,man.z}) && fieldworks::shelters(man,{man.x+5,0,man.z}));
+    assert(!fieldworks::shelters({man.x-4*trench.dz,0,man.z+4*trench.dx},{man.x+9,0,man.z}));
+    fieldworks::active.clear();
+}
+
+static void checkBunker() {
+    int grid[65*65];
+    for (int i=0;i<65*65;i++) grid[i]=i*23;
+    const int edge=grid[0];
+    m1::world_dyn::levelRange(grid,90000,124500,114000,148500);
+    assert(grid[0]==edge && grid[32*65+32]==grid[40*65+32] && grid[32*65+32]==grid[32*65+24]);
+    using namespace m1;
+    bunker::Site s;
+    s.id=1;
+    float t;
+    assert(s.intersect({0,1,200},{0,1,-200},t) && std::abs(t-.49525f)<.0001f);
+    assert(!s.intersect({0,1,0},{0,1,100},t)); // outgoing
+    assert(!s.intersect({0,3,20},{0,3,-20},t));
+    assert(!s.intersect({3,1,20},{3,1,-20},t));
+    for (float a:{-39.f,0.f,39.f}) assert(s.covers({500*std::sin(a*.0174533f),1,500*std::cos(a*.0174533f)}));
+    for (float a:{-90.f,-42.f,42.f,90.f,180.f}) assert(!s.covers({500*std::sin(a*.0174533f),1,500*std::cos(a*.0174533f)}));
+    assert(!s.covers({0,40,60}) && s.covers({0,33,600}));
+    for (unsigned n=1;n<200;n++) s.track({100,1,200},n);
+    assert(std::abs(s.aim-std::atan2(100.f,199.55f))<.001f);
+    auto muzzle=s.local(s.barrel(1.45f,1.4f));
+    assert(std::abs(muzzle.x)<1.36f);
+    s.track({-100,1,-200},300); // behind: hold the last aim
+    assert(s.aim>.4f);
+    s.aim=0;
+    s.fx=1; s.fz=0;
+    s.base={114000,312,148200};
+    assert(s.intersect(s.world(1,1,9),s.world(1,1,-8),t));
+    s.strike(49,10,false);
+    assert(!s.suppressed(10));
+    s.strike(22,100,false);
+    assert(s.suppressed(899) && !s.suppressed(900) && !s.destroyed());
+    s.strike(23,920,true);
+    assert(s.suppressed(920) && !s.destroyed());
+    std::vector<world_dyn::WireVert> nearMesh,farMesh,rubble;
+    bunker::mesh(s,nearMesh,true,false,false);
+    bunker::mesh(s,farMesh,false,false,false);
+    assert(!farMesh.empty() && nearMesh.size()>farMesh.size());
+    s.strike(23,930,false);
+    assert(s.destroyed() && !s.intersect(s.world(0,1,9),s.world(0,1,-8),t));
+    bunker::mesh(s,rubble,true,false,false);
+    assert(!rubble.empty());
+    for (auto& v:rubble) assert(v.pos.y<s.base.y+2);
+    s.reinforced=true;
+    s.breaches=0;
+    s.strike(24,1000,false);
+    assert(!s.destroyed() && s.breaches==1);
+    s.strike(22,1300,false);
+    assert(!s.destroyed() && s.suppressed(2099) && !s.suppressed(2100));
+    s.strike(23,2300,false);
+    assert(s.destroyed());
+}
+
+static void checkForces() {
+    namespace pg = m1::range;
+    pg::Setup s;
+    // Each force carries its own cover, and bunkers can sit anywhere in the list.
+    assert(s.decode("14,2,0,0,9,0,0,0,1,1,0,2;4,2,13,345,0,3;15,2,11,20,0;29,2,15,40,1"));
+    assert(s.cover==2 && s.groups[0].cover==3 && !s.groups[1].cover && s.groups[2].move);
+    assert(s.rosters().size()==6 && s.rosters()[1].force==0 && s.rosters()[2].force==1 && s.rosters()[4].force==2);
+    assert(!s.decode("4,1,0,0,9,0,0,0,1,1;4,1,9,20,1,1") && !s.decode("4,1,0,0,9,0,0,0,1,1;4,1,9,20,0,0")); // moving, not canonical
+    assert(!s.decode("4,1,0,0,9,0,0,0,1,1;16,1,9,20,0,3") && !s.decode("4,1,0,0,9,0,0,0,1,1;35,1,9,20,0,1"));
+    // The main target can patrol, and removing it promotes the next enemy.
+    assert(s.decode("29,2,0,0,9,0,0,0,1,1,2;38,2,20,180,0;2,3,12,20,0,1") && s.move && !s.drill());
+    assert(s.battle().find("ADDWAYPT:")!=std::string::npos);
+    s.remove(0);
+    assert(s.enemy==2 && s.count==3 && s.cover==1 && !s.move && s.groups.size()==1 && s.valid());
+    s.remove(0); // only a friendly flight left to promote
+    assert(s.forces()==2 && !s.removable(0));
+    s.remove(1);
+    assert(s.forces()==1);
+    int seen[std::size(pg::enemies)]{};
+    for (auto& c : pg::categories) for (int i : c.types) ++seen[i];
+    for (int n : seen) assert(n==1);
+    bunker::sites.resize(3);
+    for (int i=0;i<3;i++) { bunker::sites[i].id=i+1; bunker::sites[i].base={0,0,float(i*-50)}; }
+    float t;
+    assert(bunker::struck({0,1,200},{0,1,-200},t)->id==1 && bunker::find(3)==&bunker::sites[2] && !bunker::find(0));
+    bunker::sites[0].breaches=1;
+    assert(bunker::struck({0,1,200},{0,1,-200},t)->id==2 && !bunker::struck({50,1,200},{50,1,-200},t));
+    bunker::sites.clear();
+}
+
 static void checkRange() {
     namespace pg = m1::range;
     pg::Setup s, copy;
     for (int i=0; i<int(std::size(pg::enemies)); ++i) {
         s.enemy = i;
+        if (pg::isFriendly(i)) {
+            assert(!s.valid() && s.battle().empty()); // never the opponent
+            continue;
+        }
         for (int sky=0; sky<7; ++sky) {
             s.sky = sky;
             assert(copy.decode(s.encode().c_str()) && copy.battle() == s.battle());
@@ -772,7 +918,78 @@ static void checkRange() {
     auto battle = s.battle();
     assert(battle.find("BATTLEFIELD: poland 210 1625 0 23 10 0") != std::string::npos);
     assert(battle.find("PLATOON: 56 230 1625 90 ") != std::string::npos);
-    assert(!copy.decode("10,1,0,1,30,1,1,0,1,1,extra") && !copy.decode("14,1,0,1,30,1,1,0,1,1"));
+    assert(!copy.decode("10,1,0,1,30,1,1,0,1,1,extra") && !copy.decode((std::to_string(std::size(pg::enemies))+",1,0,1,30,1,1,0,1,1").c_str()));
+    assert(pg::enemies[14].platoon == 98 && pg::enemies[14].unit == 72 && pg::isBunker(14));
+    assert(pg::enemies[15].platoon == 98 && pg::enemies[15].unit == 71 && pg::isBunker(15));
+    assert(!pg::isBunker(13) && !pg::isBunker(0));
+    for (int b : {14, 15}) {
+        assert(!copy.decode((std::to_string(b) + ",5,0,1,30,1,1,0,1,1").c_str()));
+        for (bool m : {false, true}) {
+            pg::Setup bs{};
+            bs.enemy = b;
+            bs.count = 1;
+            bs.maneuver = m;
+            assert(bs.valid() && !bs.split());
+            assert(copy.decode(bs.encode().c_str()) && copy.enemy == b && copy.count == 1 && copy.maneuver == m);
+            auto btext = bs.battle();
+            auto countOccurrences = [&](const std::string& needle) {
+                int c = 0;
+                for (size_t n = 0; (n = btext.find(needle, n)) != std::string::npos; n += needle.size()) ++c;
+                return c;
+            };
+            assert(countOccurrences("PLATOON: 98 ") == 1);
+            assert(btext.find("ORDER_HALT:\r\nORDER_FIRE:\r\n") != std::string::npos);
+            assert(btext.find("ADDWAYPT:") == std::string::npos);
+            assert(btext.find("ORDER_MODE_WAYPT:") == std::string::npos);
+            assert(btext.find("ORDER_TRVL_BYPASS:") == std::string::npos);
+            assert(btext.find("ORDER_TRVL_ASSAULT:") == std::string::npos);
+            // Every bunker is a platoon line of its own, a grid square apart.
+            bs.count = 3;
+            btext = bs.battle();
+            assert(bs.valid() && countOccurrences("PLATOON: 98 ") == 3 && bs.rosters().size() == 3 && bs.rosters()[2].count == 1);
+            for (int x : {1139, 1140, 1141}) assert(countOccurrences("PLATOON: 98 " + std::to_string(x) + " 1473 180 ") == 1);
+        }
+    }
+    for (int enemy:{4,14,16}) for (int c=0;c<5;c++) for (bool m:{false,true}) {
+        pg::Setup covered{};
+        covered.enemy=enemy; covered.cover=c; covered.maneuver=m;
+        assert(copy.decode(covered.encode().c_str())==covered.valid());
+        assert(covered.valid()==(c<3 || enemy==4));
+        if (covered.valid()) assert(copy.cover==c && copy.maneuver==m);
+    }
+    assert(!copy.decode("4,1,0,1,30,1,1,0,1,1,0") && !copy.decode("4,1,0,1,30,1,1,0,1,1,0,5"));
+    checkForces();
+    // Mixed forces: one PLATOON line per roster, in the same order.
+    for (auto& preset : pg::presets) {
+        pg::Setup mixed{};
+        pg::apply(preset,mixed);
+        assert(mixed.valid() && copy.decode(mixed.encode().c_str()) && copy.battle()==mixed.battle());
+        auto text=mixed.battle();
+        size_t at=text.find("PLATOON: 104 ")+1;
+        for (auto& r : mixed.rosters()) {
+            at=text.find("PLATOON: ",at);
+            assert(at!=std::string::npos && !text.compare(at,9+std::to_string(r.platoon).size()+1,"PLATOON: "+std::to_string(r.platoon)+" "));
+            ++at;
+        }
+        assert(text.find("PLATOON: ",at)==std::string::npos);
+    }
+    assert(copy.decode("17,5,0,0,14,0,0,0,1,1;18,2,16,0,0;13,2,12,20,1") && copy.groups.size()==2 && copy.groups[1].move);
+    assert(copy.battle().find("PLATOON: 70 1140 1471 180 8 ")!=std::string::npos);
+    assert(!copy.decode("17,5,0,0,14,0,0,0,1,1;18,2,16,0,1")); // radar cannot move
+    assert(!copy.decode("4,5,0,0,14,0,0,0,1,1") && !copy.decode("4,1,0,0,14,0,0,0,1,1;14,1,12,0,1"));
+    assert(!copy.decode("4,1,0,0,14,0,0,0,1,1;4,1,12,0") && !copy.decode("4,1,0,0,14,0,0,0,1,1;"));
+    assert(!copy.decode("4,1,0,0,14,0,0,0,1,1;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0;4,1,9,0,0"));
+    // Aircraft: enemy flights make for the player, friendly ones for the main target.
+    assert(pg::enemies[pg::firstAircraft].unit == 66 && pg::enemies[pg::firstFriendly].unit == 55);
+    assert(copy.decode("4,2,0,0,20,0,0,0,1,1;35,2,40,90,0;38,2,30,180,0;36,1,15,180,0"));
+    battle = copy.battle();
+    assert(battle.find("PLATOON: 65 1180 1485 90 6 1140 1485 1 2\r\nORDER_FIRE:") != std::string::npos);
+    assert(battle.find("PLATOON: 19 1140 1515 0 6 1140 1465 1 3\r\nORDER_FIRE:") != std::string::npos);
+    assert(battle.find("PLATOON: 17 1140 1500 0 6 1140 1465 1 4\r\n") != std::string::npos);
+    assert(battle.find("2 x friendly A-10 ") != std::string::npos);
+    assert(copy.decode("31,3,0,0,30,0,0,0,1,1") && copy.battle().find("PLATOON: 61 1140 1455 180 6 1140 1485 1 1\r\nORDER_FIRE:") != std::string::npos);
+    assert(!copy.decode("36,2,0,0,30,0,0,0,1,1") && !copy.decode("31,2,0,0,30,0,0,0,1,1,0,1")); // side, cover
+    assert(!copy.decode("4,2,0,0,20,0,0,0,1,1;38,2,30,180,1") && !copy.decode("4,2,0,0,20,0,0,0,1,1;38,5,30,180,0"));
     int calls = 0;
     auto roll = [&] { ++calls; return 24; };
     assert(!pg::predict(80, 7, 100, 100, roll).bits && !calls);
@@ -973,6 +1190,55 @@ static void checkDamage() {
     LogPrintf("Damage transitions, angle, ERA, crew, fires and campaign repair checks OK\n");
 }
 
+static void checkDust() {
+    static dust::Pool d;
+    auto drive = [&](uint32_t id, float speed, int step, float dryness) { // one second
+        d.clear();
+        for (int t=0;t<=100;t+=step) d.move(1000+t,id,{100,5,200-speed*t*.01f},dryness);
+        return d.count;
+    };
+    assert(!drive(1,0,1,1) && !drive(1,1,1,1));       // parked or creeping
+    const auto fine = drive(1,12,1,1), coarse = drive(1,12,5,1);
+    assert(fine >= 6 && std::abs(int(fine-coarse)) <= 4); // frame rate independent
+    auto& p = d.recent(0);
+    assert(p.at.z > 200-12 && p.dz < -.99f && std::abs(p.at.x-100) < 2.1f); // behind it
+    assert(p.strength > .5f && p.opacity(0) == 0 && p.opacity(.1f) > .1f && p.radius(.9f) > p.radius(.1f));
+    const float dry = p.strength;
+    drive(1,12,1,.22f);
+    assert(d.recent(0).strength < dry*.5f);
+    drive(1,12,1,1);
+    const auto before = d.count;
+    d.move(1101,1,{9000,5,200},1);                    // repositioned, no streak across the map
+    assert(d.count == before);
+    d.expire(1100+dust::lifetime);
+    assert(!d.count);
+    for (int i=0;i<4000;++i) d.move(2000+i,7,{0,0,float(i)*.12f*20},1);
+    assert(d.count <= dust::capacity);
+}
+
+static void checkImpacts() {
+    using impacts::Size;
+    static impacts::Pool p;
+    assert(impacts::size(38) == Size::Shot && impacts::size(29) == Size::Autocannon && impacts::size(24) == Size::Burst);
+    assert(impacts::size(52) == Size::Shell && impacts::size(48) == Size::Bullet && impacts::size(63) == Size::None);
+    p.record(100,63,{},false);                          // smoke draws its own cloud
+    p.record(100,48,{},true);                           // coax on armor
+    assert(!p.count);
+    p.record(100,38,{10,2,20},true);
+    p.record(100,38,{10,2,20},false);
+    p.record(100,24,{10,2,20},false);
+    assert(p.count == 3);
+    auto& hit = p.recent(2); auto& miss = p.recent(1); auto& burst = p.recent(0);
+    assert(hit.flash(100) == 1 && hit.flash(115) > .5f && hit.flash(200) == 0);
+    assert(miss.flash(100) == 0 && burst.flash(100) == 1); // dirt hides the flash of a solid shot
+    assert(miss.opacity(.05f) > .6f && miss.opacity(1) == 0 && miss.radius(.9f) > miss.radius(.1f));
+    assert(miss.position(4,.3f).y > miss.position(0,.3f).y + 5); // a column
+    p.expire(100+impacts::longest);
+    assert(!p.count);
+    for (unsigned i=0;i<impacts::capacity+9;++i) p.record(1000,29,{float(i),0,0},false);
+    assert(p.count == impacts::capacity && p.recent(0).at.x == impacts::capacity+8);
+}
+
 static void checkGunfire() {
     auto saved = g_cfg;
     auto& pool = gunfire::pool;
@@ -986,6 +1252,9 @@ static void checkGunfire() {
         pool.record(0, 1, 1, ammo, muzzle);
     pool.record(0, 2, 13, 44, muzzle);
     assert(!pool.count);
+    pool.record(0, 2, 13, 67, muzzle);
+    assert(pool.count==1 && !pool.recent(0).smoke && pool.recent(0).scale<.5f);
+    pool={};
     pool.record(0xfffffffcu, 3, 1, 57, muzzle);
     pool.record(2, 3, 1, 57, muzzle);
     assert(pool.recent(1).smoke && !pool.recent(0).smoke && pool.recent(1).flash(4) == 0);
@@ -1456,6 +1725,7 @@ static void checkDistantFires() {
 }
 
 static void checkCrushing() {
+    g_cfg.vehicleDust = false; // the car below would hide the bare ground
     auto& tile = world.tiles[0];
     auto saved = tile.plants;
     tile.plants.clear();
@@ -1481,6 +1751,7 @@ static void checkCrushing() {
     pos[1] = 80;
     assert(render(3200) == 0xff0000); // stays below the hull
     world.pass(0, 123, 114, 100, 2, 0);
+    g_cfg.vehicleDust = true;
     assert(tile.plants[2].instance.fallTime < 0 && tile.plants[3].instance.fallTime == 2);
     testMem<int>(addr::g_ObjectCount) = 0;
     testMem<uint32_t>(addr::g_ObjectSlots) = 0;
@@ -2682,8 +2953,12 @@ int main(int argc, char** argv) {
     checkMoon(640, 480);
     checkMoon(3440, 1440);
     checkCrew(argc==2?argv[1]:nullptr);
+    checkFieldworks();
+    checkBunker();
     checkRange();
     checkGunfire();
+    checkDust();
+    checkImpacts();
     for (int samples : {0, 4})
         for (int zoom : {1, 3, 10}) {
             g_cfg.msaaSamples = samples;

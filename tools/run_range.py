@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,7 +11,15 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ENEMIES = ("btr90", "shilka", "bmp2", "bmp3", "t72", "t80", "t90", "2s6", "btr80", "bmp1", "target", "brdm2", "brdm3", "shilka-static")
+ENEMIES = ("btr90", "shilka", "bmp2", "bmp3", "t72", "t80", "t90", "2s6", "btr80", "bmp1", "target", "brdm2", "brdm3", "shilka-static", "bunker-mg", "bunker-at", "infantry",
+           "sa3", "p15", "zpu23", "sa13", "sa15", "t72m1", "mtlb", "srbm", "smerch", "bm24", "2s19", "sm240", "zil", "fueler",
+           "mi24", "mi28", "ka36", "mi8", "su25")
+FRIENDLY = ("ah64a", "ah64d", "a10", "uav", "oh58d", "rah66", "ah1w", "av8b")
+UNITS = ENEMIES + FRIENDLY  # indices match proving_grounds.h
+AIRCRAFT = UNITS[ENEMIES.index("mi24"):]
+STATIC = ("sa3", "p15", "zpu23")
+BUNKERS = ("bunker-mg", "bunker-at")
+COVERS = ("none", "net", "trench", "revetment", "revetment-net")
 SITES = ("iraq", "poland", "ntc")
 SKIES = ("midday", "overcast", "dawn", "dusk", "twilight", "night", "sandstorm")
 
@@ -33,14 +42,20 @@ def summarize(path, observer=None):
     result["enhanced_damage"] = any(r.get("enhanced_damage") == "1" for r in rows if r["event"]=="state")
     result["fire_events"] = [(r["event"],r["id"],int(r["tick"])/100) for r in rows
                              if r["event"] in ("fire","test fire","extinguished","abandoned","cookoff","burnout")]
+    events = [r for r in rows if r["event"].startswith("bunker_")]
+    if events:
+        result["bunker_events"] = [(r["event"], int(r["tick"])/100, r["weapon"]) for r in events]
     for side in ("blue", "red"):
         shots = [r for r in rows if r["side"] == side and r["event"] == "shot"]
         hits = [r for r in rows if r["side"] == side and r["event"] == "hit"]
+        if side == "blue":
+            hits += [r for r in events if r["event"] != "bunker_ready"]
+            hits.sort(key=lambda r: int(r["tick"]))
         struck = {r["projectile"] for r in hits}
         states = [r for r in rows if r["side"] == side and r["event"] == "state"]
         selected = next((r for r in states if r["target_side"] in ("blue", "red")
                          and r["target_side"] != side), None)
-        kills = [r for r in hits if r["killed"] == "1" and r["predicted"] == "0"]
+        kills = [r for r in hits if r["event"] == "bunker_destroyed" or (r["killed"] == "1" and r["predicted"] == "0")]
         delayed = [r for r in rows if r["event"] in ("abandoned","burnout","cookoff")
                    and r["projectile"] in struck and r["projectile"] != "0"]
         kills = sorted(kills + delayed, key=lambda r: int(r["tick"]))
@@ -54,7 +69,7 @@ def summarize(path, observer=None):
     return result
 
 
-def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None):
+def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None, sight=False, sabot=False, facing=None):
     output = output.resolve()
     assets = ("Art", "BATTLES", "Campaign", "Cockpits", "Game", "World", "mods", "SOUND", "Napalm", "foliage")
     if any((game / name).resolve() in (output, *output.parents) for name in assets):
@@ -96,6 +111,15 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
         env.pop("M1TP2_RANGE_SEED", None)
         env.pop("M1TP2_RANGE_FIRES", None)
         env.pop("M1TP2_RANGE_INTERIOR", None)
+        env.pop("M1TP2_RANGE_SABOT", None)
+        if sabot:
+            env["M1TP2_RANGE_SABOT"] = "1"
+        env.pop("M1TP2_RANGE_BUNKER_YAW", None)
+        if facing:
+            env["M1TP2_RANGE_BUNKER_YAW"] = facing
+        env.pop("M1TP2_RANGE_SIGHT", None)
+        if sight:
+            env["M1TP2_RANGE_SIGHT"] = str(sight)
         if interior:
             env["M1TP2_RANGE_INTERIOR"] = "1"
         if fire_test:
@@ -106,7 +130,7 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
         if seed is not None:
             env["M1TP2_RANGE_SEED"] = str(seed)
         if snapshot:
-            env["M1TP2_RANGE_SNAPSHOT"] = "1"
+            env["M1TP2_RANGE_SNAPSHOT"] = str(snapshot)
         info = subprocess.STARTUPINFO()
         info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         info.wShowWindow = subprocess.SW_HIDE
@@ -155,7 +179,7 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
                 if [int(r["drive_scan"]) for r in rows if r["event"] == event] != [48,31,80,31]:
                     raise RuntimeError(f"Unexpected {event} sequence")
             states = [r for r in rows if r["event"]=="state" and r["side"]=="blue"]
-            samples = [next(r for r in states if int(r["tick"])>=t) for t in (600,1200,1700,2300)]
+            samples = [next(r for r in states if int(r["tick"])>=t) for t in (600,1300,1700,2300)]
             speeds = [float(r["speed_mps"]) for r in samples]
             if ([int(r["drive_mode"]) for r in samples] != [3,0,4,0] or
                     not (speeds[0]>0 and speeds[1]==0 and speeds[2]<0 and speeds[3]==0)):
@@ -195,7 +219,8 @@ def main():
     parser.add_argument("--sky", choices=SKIES, default="midday")
     parser.add_argument("--distance", type=int, default=1200, help="100 to 6000 metres in 100 m increments")
     parser.add_argument("--bearing", type=int, default=0)
-    parser.add_argument("--count", type=int, choices=range(1,5), default=1)
+    parser.add_argument("--count", type=int, choices=range(1,6), default=1, help="up to 4 including bunkers, or 5 SA-3 launchers")
+    parser.add_argument("--group", action="append", default=[], metavar="ENEMY:COUNT:METRES:BEARING[:move|:COVER]", help="add another enemy group or a friendly flight (%s), up to seven times" % ", ".join(FRIENDLY))
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--seed", type=int, help="initial game RNG state at planner start, incremented per repeat")
     parser.add_argument("--repeat", type=int, default=1)
@@ -206,8 +231,13 @@ def main():
     parser.add_argument("--ally", type=int, choices=(*range(1,17),31,32,33,34,80,81), help="test campaign attachment by platoon ID, with observer behind it")
     parser.add_argument("--crew", type=int, choices=range(4), help="test an Abrams crew from Poor (0) to Excellent (3) in the worker only")
     parser.add_argument("--fire-test", action="store_true", help="controlled fires on four T-72s and the player, with both sides holding fire")
-    parser.add_argument("--interior", action="store_true", help="request the gunner view instead of exterior")
-    parser.add_argument("--snapshot", action="store_true", help="save a BMP at three seconds")
+    parser.add_argument("--bunker-sabot", action="store_true", help="fire one sabot shot in the bunker recovery drill")
+    parser.add_argument("--cover", choices=COVERS, default="none", help="build cover around the enemy")
+    parser.add_argument("--bunker-facing", metavar="DEG[:DEG]", help="turn the slit away from the player, optionally to a second angle at 15 s")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--interior", action="store_true", help="request the gunner pit instead of exterior")
+    view.add_argument("--sight", nargs="?", type=int, const=1, choices=(1, 10), help="request the gunner primary sight, at 3x or with 10 at 10x")
+    parser.add_argument("--snapshot", type=int, nargs="?", const=3, metavar="SECONDS", help="save a BMP, at three seconds by default")
     parser.add_argument("--drive-test", action="store_true", help="send speed, stop, reverse and stop with overlapping ammo keys")
     parser.add_argument("--hold-blue", action="store_true", help="keep the Abrams AI gunner on hold fire")
     parser.add_argument("--maneuver", action="store_true", help="independent support and moving tanks or relocating BTR-90s")
@@ -219,6 +249,17 @@ def main():
         parser.error("Invalid distance or bearing")
     if args.sky == "sandstorm" and args.site != "iraq":
         parser.error("Sandstorms require Iraq")
+    if args.bunker_sabot and (args.enemy not in BUNKERS or args.fire_test or args.ally or args.battle or args.drive_test or args.hold_blue):
+        parser.error("--bunker-sabot requires a single bunker exercise")
+    if args.bunker_sabot and args.count != 1:
+        parser.error("--bunker-sabot requires --count 1")
+    def can_cover(enemy, cover):
+        return cover == "none" or not (enemy == "shilka" or enemy in AIRCRAFT or
+                                       enemy in (*BUNKERS, "infantry") and cover.startswith("revetment"))
+    if not args.fire_test and not can_cover(args.enemy, args.cover):
+        parser.error(f"{args.enemy} cannot use {args.cover} cover")
+    if args.bunker_facing and (args.enemy not in BUNKERS or not re.fullmatch(r"-?\d{1,3}(:-?\d{1,3})?", args.bunker_facing)):
+        parser.error("--bunker-facing takes degrees and a bunker target")
     if args.battle and (args.ally or args.maneuver or args.drive_test or args.fire_test or args.crew is not None):
         parser.error("Use --battle without scripted tests, formations or --crew")
     if args.campaign_ai and args.maneuver:
@@ -233,17 +274,38 @@ def main():
     if args.fire_test:
         args.enemy, args.count, args.hold_red, args.damage = "t72", 4, True, "enhanced"
         args.seconds = max(10, args.seconds)
+    def limit(enemy):
+        return 1 if enemy == "infantry" else 5 if enemy == "sa3" else 4
+    if args.count > limit(args.enemy):
+        parser.error(f"--count is limited to {limit(args.enemy)} for {args.enemy}")
+    groups = ""
+    for text in args.group:
+        match = re.fullmatch(r"([\w-]+):(\d):(\d+):(\d+)(?::(move|" + "|".join(COVERS[1:]) + "))?", text)
+        enemy, count, metres, bearing = (match[1], *map(int, match.group(2, 3, 4))) if match else ("", 0, 0, 0)
+        if (enemy not in UNITS or not 1 <= count <= limit(enemy) or metres not in range(100,6001,100)
+                or bearing not in range(360) or (match[5] == "move" and enemy in STATIC + BUNKERS + AIRCRAFT)
+                or match[5] in COVERS and not can_cover(enemy, match[5])):
+            parser.error(f"Invalid --group {text}")
+        groups += f";{UNITS.index(enemy)},{count},{metres//100},{bearing},{int(match[5] == 'move')}"
+        if match[5] in COVERS:
+            groups += f",{COVERS.index(match[5])}"
+    if len(args.group) > 7 or groups and (args.fire_test or args.battle or args.drive_test):
+        parser.error("Use at most seven --group options, without scripted tests or --battle")
     protected = int(not args.live)
     setup = ",".join(map(str, (ENEMIES.index("brdm2" if args.enemy == "brdm" else args.enemy), args.count, SITES.index(args.site),
                               SKIES.index(args.sky), args.distance//100, args.bearing,
                               protected, protected, protected, int(not args.hold_red))))
-    if args.maneuver and not args.fire_test:
+    maneuver = int(args.maneuver and not args.fire_test)
+    if args.cover != "none":
+        setup += f",{maneuver},{COVERS.index(args.cover)}"
+    elif maneuver:
         setup += ",1"
+    setup += groups
     if args.seed is not None and not 0 <= args.seed <= 0xffffffff:
         parser.error("Seed must be a 32-bit unsigned integer")
     for i in range(args.repeat):
         seed = None if args.seed is None else (args.seed + i) & 0xffffffff
-        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle)
+        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle, args.sight, args.bunker_sabot, args.bunker_facing)
         if args.damage and report["enhanced_damage"] != (args.damage=="enhanced"):
             raise RuntimeError("Damage model override failed")
         if args.fire_test:

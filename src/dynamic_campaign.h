@@ -21,6 +21,13 @@ struct ActiveMission {
     int16_t rewardCp      = 2;
     int16_t gx            = 0;
     int16_t gz            = 0;
+    int16_t axisX         = 0; // from the sector towards the attacker's side
+    int16_t axisZ         = 0;
+    uint8_t fortified     = 0;
+    uint8_t owner         = 2; // SectorOwner
+    uint8_t control       = 50;
+    uint8_t damage        = 0;
+    uint8_t intel         = 0;
     char    title[36]{};
     char    sectorName[16]{};
     char    redName[24]{};
@@ -54,14 +61,37 @@ struct LastBattleReport {
     int16_t redAlive    = 0;
     int16_t redMax      = 0;
     int16_t ticksFired  = 0;
+    uint8_t strongpoints = 0; // enemy positions broken in this battle
+    uint8_t fortBefore = 0, fortAfter = 0;
     bool    hasPrevControl = false;
     uint8_t prevControl[kMaxSectors]{};
+    uint8_t prevFront[kMaxFormations]{}; // where every unit stood before the battle
+    uint8_t prevSector[4]{};             // and the sector each front was fighting over
     char    title[36]{};
     char    sectorName[16]{};
     char    blueName[24]{};
     char    redName[24]{};
     char    eventText[96]{};
 };
+
+// A unit the player can see change place on the map. Sector indices, or kNoSector for the reserve.
+struct UnitMove { int unit = -1; uint8_t from = kNoSector, to = kNoSector; };
+inline int unitMoves(const LastBattleReport& rep, const DynamicCampaignSlot& s, UnitMove out[kMaxFormations]) {
+    int n = 0;
+    if (!rep.hasPrevControl) return 0;
+    for (int i = 0; i < kMaxFormations; ++i) {
+        const auto& f = s.formations[i];
+        if (!f.valid || !f.totalAlive()) continue;
+        const int was = rep.prevFront[i], now = f.front;
+        const int to = now < 4 ? activeSectorForFront(s.sectors, now) : kNoSector;
+        const int from = was < 4 ? rep.prevSector[was] : kNoSector;
+        if (from == to || to < 0) continue;
+        // Only one unit a side is drawn on each front.
+        if (was < 4 && now < 4 && pickMissionFormation(s.formations, static_cast<Side>(f.side), now) != i) continue;
+        out[n++] = {i, uint8_t(from), uint8_t(to)};
+    }
+    return n;
+}
 
 void install();
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts = nullptr);
@@ -77,7 +107,9 @@ void markReportShown();
 int  restAndRefit(int hours);
 // One order per interactive briefing. Settle inside the post-battle lock before rewards.
 void clearMissionSpending();
-bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush);
+bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush, int support = 0);
+// Pay for recon of a mission on the board. Its intel is exact from then on, and a UAV joins the battle.
+bool buyRecon(int idx);
 void applyMissionRepairs(damage::Repairs& repairs);
 void settleMissionSpending(DynamicCampaignSlot& slot, const ActiveMission& committed);
 // Select a mission offer on the dynamic mission board (0..kMaxMissions-1).

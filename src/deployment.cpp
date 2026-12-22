@@ -7,6 +7,7 @@
 #include "campaign_hud.h"
 #include "net_lan.h"
 #include "proving_grounds.h"
+#include "strongpoint.h"
 #include "imgui.h"
 #include <windows.h>
 #include <algorithm>
@@ -32,6 +33,7 @@ constexpr uint32_t kAddPractice       = 0x429FD0; // (campaign)
 
 unsigned want=15;      // tanks requested for the next battle
 unsigned active=15;    // tanks deployed in the current battle
+bool hooked;           // battle file spawns pass through createPlatoon
 bool spawned;          // player platoon created this battle
 int spawnSlot[4]={0,1,2,3};
 int hulls[4]={0,1,2,3}; // tank each crew took into this battle
@@ -62,10 +64,27 @@ bool eligible() {
 
 using CreateFn=int(__cdecl*)(int,int,int,int,int,int,int,int,int,int,int);
 int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int h,int i,int j) {
+    if (range::beginSpawn(pid)) {
+        int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
+        range::endSpawn(id);
+        return id;
+    }
     bool first=pid==0 && !slotTaken();
-    if (first) reset(); // a new battle's player platoon
+    if (first) { // a new battle's player platoon
+        reset();
+        strongpoint::newBattle();
+    }
+    if (strongpoint::beginSpawn(pid,a,b,f,g)) {
+        int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
+        strongpoint::endSpawn(id);
+        return id;
+    }
     bool mine=first && want!=15 && validMask(want) && eligible();
-    if (!mine) return reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
+    if (!mine) {
+        int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
+        strongpoint::spawned(a,b,id);
+        return id;
+    }
     int n=order(want,spawnSlot);
     int* units=&mem<int>(kPlatoonTable+52*79+8);
     int third=units[2];
@@ -140,11 +159,13 @@ void install() {
     bool okLoop=!std::memcmp(reinterpret_cast<const void*>(kSlotLoop),loop,sizeof loop) &&
                 InstallJump(kSlotLoop,reinterpret_cast<void*>(&Thunk_DeploySlotResults));
     bool okSpawn=InstallCallVerified(kCallCreatePlatoon,kCreatePlatoon,reinterpret_cast<void*>(&createPlatoon));
+    hooked=okSpawn;
     char text[8]{};
     if (GetEnvironmentVariableA("M1TP2_DEPLOY",text,sizeof text) && validMask(parse(text))) want=parse(text);
     LogPrintf("[DEPLOY] Debrief slots %s, platoon spawn %s, next deployment %u tank(s)\n",
               okLoop?"hooked":"FAILED",okSpawn?"hooked":"FAILED",count(want));
 }
+bool spawnHooked() { return hooked; }
 void request(unsigned mask) { if (validMask(mask)) want=mask; }
 unsigned requested() { return want; }
 unsigned deployed() { return active; }

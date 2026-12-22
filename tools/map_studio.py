@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 M1TP2 Map Studio — Google-Maps-style local web GUI & REST API for viewing and
-editing the full 192 km x 192 km theater maps (objects.txt + landmarks.txt).
+editing the full 192 km x 192 km theater maps (objects.txt + landmarks.txt + fieldworks.txt).
 
 Features:
   - Full-theater pan & zoom across all 8 theaters (default: Poland)
@@ -313,9 +313,9 @@ POLAND_SECTORS = [
 # Strategic sector seeds matching src/sectors.h (Iraq / Operation Desert Storm).
 IRAQ_SECTORS = [
     {"name": "Al-Salman FOB",   "front": 0, "depth": 0, "kind": "depot",    "gx": 498,  "gz": 481,  "owner": "blue",      "value": 2},
-    {"name": "Talil Approach",  "front": 0, "depth": 1, "kind": "airbase",  "gx": 728,  "gz": 141,  "owner": "blue",      "value": 2},
-    {"name": "Rumaila North",   "front": 0, "depth": 2, "kind": "depot",    "gx": 1248, "gz": 445,  "owner": "contested", "value": 2},
-    {"name": "Tallil Airbase",  "front": 0, "depth": 3, "kind": "airbase",  "gx": 1305, "gz": 480,  "owner": "red",       "value": 2},
+    {"name": "Tallil Airbase",  "front": 0, "depth": 1, "kind": "airbase",  "gx": 728,  "gz": 141,  "owner": "blue",      "value": 2},
+    {"name": "Jalibah Depot",   "front": 0, "depth": 2, "kind": "depot",    "gx": 1010, "gz": 315,  "owner": "contested", "value": 2},
+    {"name": "Rumaila Airbase", "front": 0, "depth": 3, "kind": "airbase",  "gx": 1305, "gz": 480,  "owner": "red",       "value": 2},
     {"name": "Basra Refinery",  "front": 0, "depth": 4, "kind": "city",     "gx": 1749, "gz": 190,  "owner": "red",       "value": 2},
     {"name": "KKMC Staging",    "front": 1, "depth": 0, "kind": "depot",    "gx": 446,  "gz": 949,  "owner": "blue",      "value": 2},
     {"name": "Al-Batin Ridge",  "front": 1, "depth": 1, "kind": "airbase",  "gx": 485,  "gz": 764,  "owner": "blue",      "value": 2},
@@ -1069,16 +1069,62 @@ class WorldCache:
             self.layer_cache[key] = png_bytes
         return png_bytes
 
+    @staticmethod
+    def fieldwork_line(item: dict[str, Any]) -> str:
+        def coord(key: str) -> int:
+            v = round(float(item[key]))
+            if not 0 <= v <= WORLD_MAX_M:
+                raise ValueError("Fieldwork outside theater")
+            return v
+
+        x, z = coord("x"), coord("z")
+        if item["kind"] == "net":
+            angle = round(float(item["angle"])) % 360
+            return f"NET {x} {z} {angle}"
+        if item["kind"] == "revet":
+            return f"REVET {x} {z} {round(float(item['angle'])) % 360}"
+        if item["kind"] == "trench":
+            x2, z2 = coord("x2"), coord("z2")
+            if not 4 <= math.hypot(x2 - x, z2 - z) <= 500:
+                raise ValueError("Trench length must be 4 to 500 m")
+            return f"TRENCH {x} {z} {x2} {z2}"
+        raise ValueError("Unknown fieldwork type")
+
+    def load_fieldworks(self, world: str) -> list[dict[str, Any]]:
+        path = self.resolve_mod_dir(world) / "fieldworks.txt"
+        works = []
+        if not path.is_file():
+            return works
+        for num, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            parts = line.split()
+            keys = {"TRENCH": ("x", "z", "x2", "z2"), "NET": ("x", "z", "angle"),
+                    "REVET": ("x", "z", "angle")}.get(parts[0])
+            if not keys or len(parts) != len(keys) + 1:
+                raise ValueError(f"Invalid fieldwork at {path} line {num}")
+            item = dict(zip(keys, map(int, parts[1:])))
+            item["kind"] = parts[0].lower()
+            self.fieldwork_line(item)
+            works.append(item)
+        return works
+
     def save_world(self, world: str, towns: list[dict[str, Any]], roads: list[dict[str, Any]],
-                   landmarks: list[dict[str, Any]]) -> dict[str, Any]:
+                   landmarks: list[dict[str, Any]],
+                   fieldworks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        # Older clients omit this key. Preserve any existing placements.
+        records = None if fieldworks is None else [self.fieldwork_line(f) for f in fieldworks]
         mdir = self.resolve_mod_dir(world, create=True)
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         backup_dir = self.game_dir / "mods" / self.mod_name / "_backups" / f"{world}-{stamp}"
 
         obj_path = mdir / "objects.txt"
         lm_path = mdir / "landmarks.txt"
-        if obj_path.exists() or lm_path.exists():
+        fw_path = mdir / "fieldworks.txt"
+        if obj_path.exists() or lm_path.exists() or fw_path.exists():
             backup_dir.mkdir(parents=True, exist_ok=True)
+            if fw_path.exists():
+                (backup_dir / "fieldworks.txt").write_bytes(fw_path.read_bytes())
             if obj_path.exists():
                 (backup_dir / "objects.txt").write_bytes(obj_path.read_bytes())
             if lm_path.exists():
@@ -1141,8 +1187,13 @@ class WorldCache:
 
         lm_path.write_text("\n".join(lm_lines) + "\n", encoding="utf-8")
 
+        if records is not None and (records or fw_path.exists()):
+            header = "# TRENCH x z x2 z2 | NET x z angle | REVET x z facing (metres, degrees clockwise from east)"
+            fw_path.write_text("\n".join([header, *records]) + "\n", encoding="ascii")
+
         return {
             "ok": True,
+            "savedFieldworks": len(records or []),
             "objectsPath": str(obj_path),
             "landmarksPath": str(lm_path),
             "backupDir": str(backup_dir) if backup_dir.exists() else "",
@@ -1219,6 +1270,7 @@ def make_handler(cache: WorldCache, html_path: Path):
                             "borders": borders,
                             "objectsSource": obj_src,
                             "landmarksSource": lm_src,
+                            "fieldworks": cache.load_fieldworks(world),
                             "towns": towns,
                             "roads": roads,
                             "landmarks": lms,
@@ -1302,6 +1354,7 @@ def make_handler(cache: WorldCache, html_path: Path):
                         payload.get("towns", []),
                         payload.get("roads", []),
                         payload.get("landmarks", []),
+                        payload.get("fieldworks"),
                     )
                     print(f"[SAVE] {world}: {res['savedTowns']} towns, {res['savedRoads']} roads, {res['savedLandmarks']} landmarks -> {res['objectsPath']}")
                     self.send_json(res)

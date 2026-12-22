@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", pick_front="", seconds=20, timeout=600, keep=False, capture_board=False):
+def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", pick_front="", seconds=20, timeout=600, keep=False, capture_board=False, overlay=None):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="campaign-", dir=output))
@@ -25,6 +25,8 @@ def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_re
                  "9xheap.dll", "Glide.dll", "Glide2x.dll", "Glide3x.dll", "m1tp2_recomp.ini"):
         if (game / name).is_file():
             shutil.copyfile(game / name, scratch / name)
+    if overlay:
+        shutil.copytree(overlay, scratch, dirs_exist_ok=True)
     exe = scratch / "M1TP2_bin.exe"
     shutil.copyfile(game / ("M1TP2_bin.exe" if (game / exe.name).exists() else "M1TP2.exe"), exe)
     for name in ("ddraw.dll", "SDL3.dll", "m1tp2_recomp.dll"):
@@ -73,10 +75,11 @@ def main():
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--keep", action="store_true", help="keep the scratch game copy")
+    parser.add_argument("--overlay", type=Path, help="folder copied over the scratch game, to try uninstalled map files")
     parser.add_argument("--capture-board", action="store_true", help="save all command screen styles before entering battle")
     args = parser.parse_args()
     code, log = run(args.game, args.output, args.binaries, args.script, args.deploy, args.casualty,
-                    args.wear, args.kill_red, args.pick_front, args.seconds, args.timeout, args.keep, args.capture_board)
+                    args.wear, args.kill_red, args.pick_front, args.seconds, args.timeout, args.keep, args.capture_board, args.overlay)
     print(f"exit {code}")
     if log.exists():
         for line in log.read_text(encoding="cp1252", errors="replace").splitlines():

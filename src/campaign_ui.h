@@ -55,13 +55,15 @@ struct Input {
     bool damaged = false, rushRepairs = false;
     const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for Tactical Map window
     const dynamic::LastBattleReport* lastReport = nullptr; // optional round-over-round delta for map shading
+    bool showMoves = false; // arrows for units that changed place in that report
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
 };
 
 struct Action {
     int mission = -1, preset = -1, pid = -1, delta = 0, rest = 0;
     unsigned crews = 0;
-    bool accept = false, cancel = false, toggleRepairs = false;
+    bool accept = false, cancel = false, toggleRepairs = false, recon = false;
+    int support = 0; // dynamic::spending::Support to buy or drop
 };
 
 Action draw(const Input& in, int& style, int& zoom);

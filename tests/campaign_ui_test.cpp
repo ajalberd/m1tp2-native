@@ -381,6 +381,75 @@ int main(int argc, char** argv) {
         SDL_DestroySurface(image);
     }
     std::printf("Campaign UI update_classic98 1280x720 OK\n");
+    // Iraq: a sector taken, both units on that front move on, and a reserve comes up.
+    {
+        dynamic::DynamicCampaignSlot war{};
+        war.theaterId = 4;
+        war.campaignKey = 3;
+        war.playerFront = 2;
+        war.ensureWorld();
+        dynamic::LastBattleReport r{};
+        r.hasBattle = r.won = r.flipped = r.hasPrevControl = true;
+        r.front = 2; r.sectorIdx = 12; r.opKind = 2;
+        r.ctrlBefore = 50; r.ctrlAfter = 92; r.ownerBefore = 2; r.ownerAfter = 0;
+        r.rewardCp = 3; r.salvage = 13; r.redBattleLosses = 13; r.redLosses = 13; r.blueBattleLosses = 1;
+        for (int i = 0; i < dynamic::kMaxSectors; ++i) r.prevControl[i] = war.sectors[i].control;
+        for (int i = 0; i < dynamic::kMaxFormations; ++i) r.prevFront[i] = war.formations[i].front;
+        for (int f = 0; f < 4; ++f) r.prevSector[f] = uint8_t(dynamic::activeSectorForFront(war.sectors, f));
+        assert(r.prevSector[2] == 12);
+        dynamic::UnitMove moved[dynamic::kMaxFormations];
+        assert(dynamic::unitMoves(r, war, moved) == 0);
+        war.sectors[12].control = 92; war.sectors[12].owner = uint8_t(dynamic::SectorOwner::Blue);
+        war.sectors[13].control = 40; war.sectors[13].owner = uint8_t(dynamic::SectorOwner::Contested);
+        war.sectors[2].control = 40;
+        assert(dynamic::unitMoves(r, war, moved) == 2 && moved[0].from == 12 && moved[0].to == 13);
+        for (auto& f : war.formations)
+            if (f.valid && f.side == 1 && f.front == dynamic::kFrontReserve) { f.front = 0; break; }
+        const int ri = dynamic::pickMissionFormation(war.formations, dynamic::Side::Red, 2);
+        const int bi = dynamic::pickMissionFormation(war.formations, dynamic::Side::Blue, 2);
+        assert(dynamic::unitMoves(r, war, moved) == 3);
+        dynamic::BattleLoss loss{};
+        loss.add(war.formations[ri].pools[0].unitType, 13);
+        dynamic::applyLosses(war.formations[ri], loss, false, 1);
+        for (auto& m : war.missions) m.valid = 0;
+        war.repairMissionBoard();
+        std::strcpy(r.title, "Hold Mutla Ridge");
+        std::strcpy(r.sectorName, war.sectors[12].name);
+        std::snprintf(r.blueName, sizeof r.blueName, "%s", war.formations[bi].name);
+        std::snprintf(r.redName, sizeof r.redName, "%s", war.formations[ri].name);
+        r.blueAlive = r.blueMax = int16_t(war.formations[bi].totalAlive());
+        r.redAlive = int16_t(war.formations[ri].totalAlive()); r.redMax = int16_t(war.formations[ri].totalMax());
+        const auto iraqDir = std::string(argc > 1 ? argv[1] : "World") + "\\iraq\\";
+        campaign_ui::UpdateInput update{war, &r, "iraq", iraqDir.c_str()};
+        struct Shot { int w, h, style; const char* name; };
+        for (auto shot : {Shot{3440, 1440, campaign_ui::Classic1998, "update_iraq.bmp"},
+                          Shot{1280, 720, campaign_ui::Classic1998, "update_iraq_720.bmp"},
+                          Shot{1920, 1080, campaign_ui::FieldMap, "update_iraq_paper.bmp"},
+                          Shot{1920, 1080, campaign_ui::Atlas, "update_iraq_atlas.bmp"}}) {
+            io.DisplaySize = {float(shot.w), float(shot.h)};
+            style = shot.style;
+            for (int f = 0; f < 3; ++f) {
+                ImGui_ImplOpenGL3_NewFrame();
+                ImGui::NewFrame();
+                campaign_ui::drawUpdate(update, style, zoom);
+                ImGui::Render();
+                assert(ImGui::GetDrawData()->TotalVtxCount > 1000);
+            }
+            glViewport(0, 0, shot.w, shot.h);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            assert(glGetError() == GL_NO_ERROR);
+            if (argc > 2) {
+                std::vector<unsigned> pixels(shot.w * shot.h);
+                glReadPixels(0, 0, shot.w, shot.h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                auto* image = SDL_CreateSurfaceFrom(shot.w, shot.h, SDL_PIXELFORMAT_RGBA32, pixels.data(), shot.w * 4);
+                assert(image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) && SDL_SaveBMP(image, shot.name));
+                SDL_DestroySurface(image);
+            }
+        }
+        io.DisplaySize = {1280.f, 720.f};
+        style = campaign_ui::Classic1998;
+    }
     // Pressing Enter dismisses the update screen.
     io.AddKeyEvent(ImGuiKey_Enter, true);
     ImGui_ImplOpenGL3_NewFrame();
@@ -388,6 +457,97 @@ int main(int argc, char** argv) {
     assert(campaign_ui::drawUpdate(uin, style, zoom));
     ImGui::Render();
     io.AddKeyEvent(ImGuiKey_Enter, false);
+    // Iraq with a dug-in sector, known and suspected positions, and a line to hold.
+    {
+        dynamic::DynamicCampaignSlot iraq{};
+        iraq.theaterId = 4;
+        iraq.campaignKey = 2;
+        iraq.playerFront = 1;
+        iraq.ensureWorld();
+        const auto worldDir = std::string(argc > 1 ? argv[1] : "World") + "\\iraq\\";
+        const auto oldBoard = board;
+        std::strcpy(board.world, "iraq");
+        input.strategic = &iraq;
+        input.worldDir = worldDir.c_str();
+        auto& L = samplePrev;
+        const auto* oldPreview = input.preview;
+        input.preview = &L;
+        const auto& sec = iraq.sectors[7];
+        L.objGridX = sec.gx; L.objGridZ = sec.gz;
+        L.blueGridX = sec.gx - 28; L.blueGridZ = sec.gz - 22;
+        L.redGridX = sec.gx + 40; L.redGridZ = sec.gz + 26;
+        L.bfGridX = sec.gx - 14; L.bfGridZ = sec.gz - 11;
+        std::strcpy(L.world, "iraq");
+        std::strcpy(L.sectorName, sec.name);
+        L.line = strongpoint::plan(L.blueGridX, L.blueGridZ, L.objGridX, L.objGridZ, 3, 7u,
+                                   [](float, float, float) { return true; }, [](float, float) { return 0.f; });
+        assert(L.line.count == 2);
+        for (int i = 0; i < 3; ++i) {
+            constexpr int side[] = {-7, 7, 0};
+            const float dx = 28 / 35.6f, dz = 22 / 35.6f, ahead = i == 2 ? -4.f : 5.f;
+            auto& d = L.line.dug[L.line.dugCount++];
+            d.x = (sec.gx - dx * ahead + dz * side[i]) * 100; d.z = (sec.gz - dz * ahead - dx * side[i]) * 100;
+            d.fx = -dx; d.fz = -dz; d.vehicles = 4; d.tanks = i < 2;
+            strongpoint::digIn(d, 2, i);
+        }
+        L.line.trenches[L.line.trenchCount++] = {sec.gx * 100 + 1500.f, sec.gz * 100 - 800.f, -.8f, -.6f};
+        key(ImGuiKey_2);
+        for (int i = 0; i < 7; ++i) {
+            style = i;
+            char name[24];
+            std::snprintf(name, sizeof name, "iraq_map_%c", 'A' + i);
+            render(1280, 720, name);
+        }
+        for (int m = 0; m < dynamic::kMaxMissions; ++m) if (iraq.missions[m].valid && iraq.missions[m].sectorIdx == 7) key(ImGuiKey(ImGuiKey_1 + m));
+        style = campaign_ui::Classic1998;
+        click(1100, 685);
+        render(1280, 720, "iraq_attack");
+        std::snprintf(board.theater.lastAfterAction, sizeof board.theater.lastAfterAction,
+                      "SAMs suppressed for 3 battles. NATO jets and helicopters can support hard missions.");
+        render(1920, 1080, "iraq_hd");
+        render(3440, 1440, "iraq_ultrawide");
+        key(ImGuiKey_KeypadEnter);
+        const int hadCp = iraq.economy.commandPoints;
+        iraq.economy.commandPoints = 9;
+        board.support = 1;
+        render(1920, 1080, "iraq_force_hd");
+        for (int i = 0; i < 7; ++i) {
+            style = i;
+            render(1280, 720, i == 6 ? "iraq_force_720" : "iraq_force_other");
+        }
+        style = campaign_ui::Classic1998;
+        board.support = 0;
+        assert(click(110, 338).support == 1);   // barrage
+        assert(click(110, 377).support == 2);   // air cover
+        assert(click(110, 415).recon);
+        iraq.economy.commandPoints = 2;         // recon is all that 2 CP buys
+        render(1280, 720, "iraq_force_poor");
+        assert(!click(110, 338).support && !click(110, 377).support && click(110, 415).recon);
+        board.support = 0;
+        iraq.economy.commandPoints = int16_t(hadCp);
+        campaign_ui::reset();
+        render(3440, 1440, "iraq_ultrawide_map");
+        key(ImGuiKey_KeypadEnter);
+        board.theater.lastAfterAction[0] = 0;
+        L.intelConfidencePct = 45;
+        for (auto& m : iraq.missions) if (m.valid) m.intelConfidence = 45;
+        render(1280, 720, "iraq_suspected");
+        L.intelConfidencePct = 80;
+        L.defending = true;
+        L.effectiveOpKind = 6;
+        L.blueGridX = sec.gx + 5; L.blueGridZ = sec.gz + 3;
+        L.bfGridX = L.blueGridX + 12; L.bfGridZ = L.blueGridZ + 7;
+        L.line = strongpoint::planLine(L.blueGridX, L.blueGridZ, .86f, .51f, 3, 7u,
+                                       [](float, float, float) { return true; }, [](float, float) { return 0.f; });
+        assert(L.line.friendly && L.line.count == 2 && L.line.ownNets());
+        for (auto& m : iraq.missions) if (m.valid && m.sectorIdx == 7) { m.opKind = 2; std::strcpy(m.title, "Hold 73 Easting"); }
+        render(1280, 720, "iraq_hold");
+        click(100, 685);
+        input.strategic = &state;
+        input.worldDir = dir.c_str();
+        input.preview = oldPreview;
+        board = oldBoard;
+    }
     style = 0;
     zoom = 100;
     render(1920, 1080, "hd");

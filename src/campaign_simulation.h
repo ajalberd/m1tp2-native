@@ -153,7 +153,7 @@ struct CampaignSimulation {
         air.fuelShort = s.theater.fuelDegradedTurns > 0;
         air.natoPatrols = sideControlsAirfield(s.sectors, Side::Blue);
         air.runwayShort = (s.theaterId == 1 || s.theaterId == 4) && !sideControlsAirfield(s.sectors, Side::Red);
-        step.flight = air.plan(raid ? 1 : 2, mission.sectorIdx);
+        step.flight = air.plan(raid ? 1 : 2, mission.sectorIdx, mission.opKind == 2);
         result.flights += step.flight.pid != 0;
 
         BattleResult battle{};
@@ -175,6 +175,12 @@ struct CampaignSimulation {
             battle.won = order.win != 0;
             battle.blueTotal = order.blueKills;
             battle.bonusAdvance = order.bonus;
+        }
+        // One or two strongpoints cover the approach. Assume half are cleared in a win.
+        if (order.win < 0 && mission.opKind != 2) {
+            const int posts = strongpoint::strength(sec.fortified, sec.damage, raid ? 1 : 2) >= 2 ? 2 : 1;
+            for (int i = 0; i < posts; ++i)
+                battle.strongpoints += int(stratRand(random) % 100u) < (battle.won ? 50 : 15);
         }
         battle.redRoster = sample(deployed, kills);
         battle.blueRoster = sample(manifest.deployed(Side::Blue), battle.blueTotal);

@@ -28,6 +28,8 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
                            bool aliveBefore, uint32_t dmgBefore, bool simulatedDamage, bool penetrated);
 
 // Before ImpactExplosion(round, hitVehicleId) runs (round still valid).
+// Draw the impact of a round, after the game placed it on the ground or the target.
+void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId);
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery);
 
 // Once per presented frame: speaks a queued crew callout as soon as the intercom/radio is quiet.

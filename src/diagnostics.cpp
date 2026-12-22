@@ -95,7 +95,7 @@ void* __cdecl Hook_SpawnObject(int32_t type, int32_t x, int32_t y, int32_t z,
     // full, new cosmetic effects are skipped (they would be dropped at 512/512 anyway).
     if (type == kEffectType && g_cfg.reservePoolForShells) {
         int used = CountPoolSlots();
-        if (used >= kDiagObjectPoolSlots - kDiagPoolReserveSlots) {
+        if (used >= kDiagObjectPoolSlots - (g_diagImpact ? kDiagImpactReserveSlots : kDiagPoolReserveSlots)) {
             g_diag.effectsSkippedForReserve++;
             if (!g_compositionLogged) {
                 g_compositionLogged = true;

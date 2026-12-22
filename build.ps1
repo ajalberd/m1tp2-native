@@ -172,7 +172,7 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\foliage_mesh.cpp" `
     "$src\glide_gl.cpp" `
     "$src\diagnostics.cpp" `
-    "$src\radio_chatter.cpp" "$src\proving_grounds.cpp" "$src\vehicle_damage.cpp" `
+    "$src\radio_chatter.cpp" "$src\proving_grounds.cpp" "$src\strongpoint.cpp" "$src\vehicle_damage.cpp" `
     "$src\net_lan.cpp" `
     $imguiObjs `
     "$sdlRoot\lib\libSDL3.dll.a" -lopengl32 -luser32 -lkernel32 -lshell32 -lws2_32 -liphlpapi `

@@ -1,5 +1,10 @@
+#include "bunker.h"
+#include "fieldworks.h"
+#include "radio_chatter.h"
+#include "proving_grounds.h"
 #include "forest_cover.h"
 #include "foliage_3d.h"
+#include "world_dynamic.h"
 #include "net_lan.h"
 #include "common.h"
 #include "patch.h"
@@ -161,9 +166,35 @@ int query(Query native, bool spotting, int* x, int* y, int* z, int sx, int sy, i
     return query(native, spotting, false, x, y, z, sx, sy, sz, self, flags);
 }
 
-template <bool spotting, bool passTreelines>
+template <bool spotting, bool passTreelines, bool nets = false>
 int __cdecl check(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self, int flags) {
-    return query(reinterpret_cast<Query>(checkLos), spotting, passTreelines, x, y, z, sx, sy, sz, self, flags);
+    auto native=reinterpret_cast<Query>(checkLos);
+    const plants::Vec from{sx/256.f,sy/256.f,sz/256.f},to{*x/256.f,*y/256.f,*z/256.f};
+    if constexpr (nets)
+        if (!NetLanSessionActive() && WorldFieldworkConceals(from,to)) return -1;
+    if constexpr (passTreelines) if (self) {
+        float t=1,bank=1;
+        const auto* shelter=bunker::struck(from,to,t);
+        // APFSDS goes through a sand berm. Everything else bursts on it.
+        bool earth=false;
+        if (!fieldworks::active.empty() && mem<int>(self+0x74)!=22 && !NetLanSessionActive()) {
+            plants::Vec shooter;
+            const bool known=RadioShooterPosition(self,shooter.x,shooter.z);
+            earth=WorldFieldworkBlocks(from,to,known?&shooter:nullptr,bank) && (!shelter || bank<t);
+        }
+        if (earth) t=bank;
+        if (shelter || earth) {
+            auto clip=[&](int a,int b){ return a+int(std::lround((b-a)*t)); };
+            *x=clip(sx,*x); *y=clip(sy,*y); *z=clip(sz,*z);
+            if (*x!=sx || *y!=sy || *z!=sz) {
+                int hit=query(native,false,true,x,y,z,sx,sy,sz,self,flags);
+                if (hit && (earth || unsigned(hit)!=shelter->id)) return hit;
+            }
+            if (!earth) range::bunkerHit(self,shelter->id);
+            return -1; // stock terrain impact, including explosion and projectile cleanup
+        }
+    }
+    return query(native,spotting,passTreelines,x,y,z,sx,sy,sz,self,flags);
 }
 } // namespace cover
 
@@ -172,8 +203,10 @@ void InstallForestCoverHooks() {
     // Thin treelines (treerun.dat) block spotting and fire-control when treelineSpotting is off
     // (default, matching 3D hedgerows), or honor native sprite gap checks when on.
     int ok = 0;
-    for (uint32_t site : {0x415E08, 0x4169FF})
-        ok += InstallCallVerified(site, cover::checkLos, reinterpret_cast<void*>(&cover::check<true, false>));
+    // Camouflage nets affect acquisition only. 0x4169FF is the player's aimed designation ray,
+    // which can see through the holes in the mesh.
+    ok += InstallCallVerified(0x415E08, cover::checkLos, reinterpret_cast<void*>(&cover::check<true, false, true>));
+    ok += InstallCallVerified(0x4169FF, cover::checkLos, reinterpret_cast<void*>(&cover::check<true, false>));
     // Range, aircraft and ground-unit fire-control checks: obey treeline & 3D grove cover just like spotting
     // so AI tanks cannot lock on and fire through solid treelines.
     for (uint32_t site : {0x4161F2, 0x405482, 0x405591, 0x405CCC, 0x420F02})
@@ -194,6 +227,8 @@ bool CoverHasLineOfSight(const uint8_t* observer, const uint8_t* target, int32_t
     int ey = *reinterpret_cast<const int32_t*>(target + 0x44) + (targetType == 9 ? 0 : 0x1D4);
     int ez = *reinterpret_cast<const int32_t*>(target + 0x48);
     uint32_t self = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(observer));
+    if (!NetLanSessionActive() && WorldFieldworkConceals({sx/256.f,sy/256.f,sz/256.f},{ex/256.f,ey/256.f,ez/256.f}))
+        return false;
     int hit = cover::query(reinterpret_cast<cover::Query>(cover::checkLos),
                            /*spotting=*/true, /*passTreelines=*/false,
                            &ex, &ey, &ez, sx, sy, sz, self, 0x10);

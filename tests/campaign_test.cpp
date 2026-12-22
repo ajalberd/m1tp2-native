@@ -1,16 +1,24 @@
 // Compile separately. All generated battle/state files stay in a fresh scratch directory.
 #include "../src/campaign_director.cpp"
 #include "../src/deployment.h"
+#include "../src/bunker.h"
 #include "../src/dynamic_campaign_state.h"
 #include "../src/campaign_simulation.h"
 #include "../src/damage_model.h"
 #include "../src/crew.h"
 #include <cassert>
 #include <filesystem>
+#include <memory>
 #include <cstdarg>
 namespace m1::dynamic {
-int planEnemyPlatoons(int,int,int*,int*,char*,size_t,int) { return 0; }
-bool activeMission(ActiveMission&) { return false; }
+int enemyPlatoons=0;
+ActiveMission chosen{};
+int planEnemyPlatoons(int,int most,int* pids,int* counts,char*,size_t,int) {
+    int n=std::min(most,enemyPlatoons);
+    for (int i=0;i<n;++i) { pids[i]=i%2 ? 45 : 39; counts[i]=4; }
+    return n;
+}
+bool activeMission(ActiveMission& out) { out=chosen; return chosen.valid; }
 bool corridorProgress(int[4]) { return false; }
 bool current(DynamicCampaignSlot&) { return false; }
 }
@@ -22,6 +30,7 @@ void WorldDynamicBuildRoadSpurs(TerrainQuery) {}
 void WorldDynamicPopulateLandmarks(bool,TerrainQuery) {}
 void WorldInfraOnWorldLoaded(bool,TerrainQuery) {}
 void FoliageWorldLoaded(bool,TerrainQuery) {}
+bool NetLanSessionActive() { return false; }
 Config g_cfg{};
 FrameStats g_stats{};
 CampaignSnapshot fixture{};
@@ -34,6 +43,167 @@ void LogPrintf(const char* fmt,...) {
     std::vprintf(fmt,args);
     va_end(args);
 }
+}
+
+// Every campaign battle has to be laid out along the real front, with nothing behind the player.
+static void checkBattlefieldLayout() {
+    using namespace m1;
+    using dynamic::chosen;
+    const auto mode=g_cfg.campaignMode;
+    g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
+    dynamic::enemyPlatoons=6;
+    int bearings=0;
+    double last=99;
+    for (int turn=0;turn<16;++turn) for (int hold=0;hold<2;++hold) for (int fort=0;fort<4;fort+=3) {
+        const double a=turn*.3926991;
+        chosen={};
+        chosen.valid=true;
+        chosen.gx=700; chosen.gz=900;
+        chosen.axisX=int16_t(std::lround(200*std::cos(a)));
+        chosen.axisZ=int16_t(std::lround(200*std::sin(a)));
+        chosen.opKind=hold ? 2 : 0;
+        chosen.fortified=uint8_t(fort);
+        std::snprintf(chosen.sectorName,sizeof chosen.sectorName,"Testville");
+        const auto sel=g_board.offers[g_board.selectedIdx];
+        const auto aimed=AimBattle(g_parsed,sel,&chosen,".");
+        BattleLayoutPreview L{};
+        assert(ComputeBattleLayout(aimed,sel,g_board.isDefense,&chosen,".",L));
+        const double bx=L.blueGridX-L.objGridX,bz=L.blueGridZ-L.objGridZ,distance=std::hypot(bx,bz);
+        assert(L.objGridX==700 && L.objGridZ==900);
+        const bool holding=L.defending;
+        const double off=std::acos(std::clamp((bx*std::cos(a)+bz*std::sin(a))/distance,-1.,1.));
+        assert(off<.95);                               // on the side the attack really comes from
+        assert(holding ? distance<=9.5 : distance>=30 && distance<=44);
+        const double h=L.blueHdgDeg/57.29577951,fx=-std::sin(h),fz=-std::cos(h);
+        assert((holding ? 1 : -1)*(fx*bx+fz*bz)>0);     // facing the enemy or the objective
+        if (!holding && std::abs(std::atan2(bz,bx)-last)>.2) ++bearings;
+        if (!holding) last=std::atan2(bz,bx);
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        const auto text=ReadTextFile(g_cachedRedirect);
+        const auto objective="OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS 700 900";
+        assert(text.find(objective)!=std::string::npos);
+        if (holding) assert(text.find("OBJECTIVE: RED OBJECTIVE_ONEKRADIUS 700 900")!=std::string::npos);
+        int red=0,dug=0,player=0,flanking=0,extra=0;
+        for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
+            int pid,x,z,heading,form,tx,tz,skill,slot;
+            assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&heading,&form,&tx,&tz,&skill,&slot)==9);
+            const double ahead=(x-L.blueGridX)*fx+(z-L.blueGridZ)*fz;
+            if (pid==0) {
+                assert(x==L.blueGridX && z==L.blueGridZ && heading==L.blueHdgDeg);
+                ++player;
+            } else if (!IsBluePlatoonId(pid)) {
+                assert(ahead>(holding ? 14 : 5));
+                assert(heading!=L.blueHdgDeg);
+                ++red;
+                const double across=std::abs((x-L.blueGridX)*fz-(z-L.blueGridZ)*fx);
+                flanking+=slot<=19 && pid>=35 && pid<=60 && across>ahead*.7;
+                extra+=slot>=16 && slot<=19;
+                const auto next=text.find('\n',at)+1;
+                dug+=slot<3 && x==tx && z==tz && text.compare(next,26,"LOGIC: LOGIC_MAIN_DEFENSE\r")==0;
+            }
+        }
+        assert(player==1 && red>=4);
+        if (!holding) assert(dug==fort);
+        // A hold on Medium and up brings more platoons, one round a flank, and guns.
+        const auto& guns=strongpoint::planned.guns;
+        if (holding && sel.difficulty>=OP_DIFF_MEDIUM) {
+            assert(extra>=2 && flanking>=1);
+            assert(strongpoint::planned.assault && guns.missions==strongpoint::barrage(sel.difficulty,false).missions);
+            assert(std::abs(guns.x-L.blueGridX*100.f)<1 && guns.fx*fx+guns.fz*fz>.9);
+        } else assert(!strongpoint::planned.assault && !guns.missions);
+        // Support bought with CP reaches the battle file, and only when bought.
+        auto count=[](const std::string& s,const char* what) {
+            int n=0;
+            for (size_t at=0;(at=s.find(what,at))!=std::string::npos;++at) ++n;
+            return n;
+        };
+        auto nato=[&](const std::string& s) { return count(s,"SUPPORT: 17 ")+count(s,"SUPPORT: 18 ")+count(s,"SUPPORT: 19 ")+
+            count(s,"SUPPORT: 21 ")+count(s,"SUPPORT: 22 ")+count(s,"SUPPORT: 23 ")+count(s,"SUPPORT: 24 ")+count(s,"SUPPORT: 89 ")+count(s,"SUPPORT: 90 "); };
+        assert(!strongpoint::planned.prep.missions);
+        g_board.support=dynamic::spending::Barrage|dynamic::spending::AirCover;
+        chosen.intel=100;
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        const auto bought=ReadTextFile(g_cachedRedirect);
+        assert(strongpoint::planned.prep.missions>0 && !g_activeFlight.pid);
+        assert(nato(bought)==nato(text)+(g_board.coverAdds(sel.difficulty)!=0));
+        assert(count(bought,"SUPPORT: 91 ")+count(bought,"SUPPORT: 20 ")>=1);
+        g_board.support=0;
+    }
+    assert(bearings>=10);
+
+    // Broken strongpoints weaken the sector whether or not the battle was won.
+    auto slot=std::make_unique<dynamic::DynamicCampaignSlot>();
+    slot->ensureWorld();
+    auto& sector=slot->sectors[2];
+    sector.fortified=2;
+    dynamic::ActiveMission op{};
+    op.valid=true; op.sectorIdx=2;
+    dynamic::BattleResult battle{};
+    battle.strongpoints=1;
+    const auto result=dynamic::resolveOperation(*slot,op,battle);
+    assert(result.report.fortBefore==2 && result.report.fortAfter==1 && sector.fortified==1);
+
+    chosen={};
+    dynamic::enemyPlatoons=0;
+    g_cfg.campaignMode=mode;
+}
+
+static void checkStrongpoints() {
+    using namespace m1::strongpoint;
+    assert(!barrage(0,false).missions && !barrage(2,true).missions);
+    assert(barrage(2,false).missions>barrage(1,false).missions && barrage(1,false).smoke);
+    assert(echelon(0)==0 && echelon(1)==3 && echelon(2)==4);
+    auto open=[](float,float,float){return true;};
+    auto flat=[](float,float){return 0.f;};
+    for (int level=0;level<4;++level) {
+        const auto plan=m1::strongpoint::plan(700,935,700,900,level,7u,open,flat);
+        assert(plan.count==(level>=2 ? 2 : 1));
+        for (int i=0;i<plan.count;++i) {
+            const auto& p=plan.posts[i];
+            assert(std::hypot(p.x-70000,p.z-93500)>=1300 && std::hypot(p.x-70000,p.z-90000)>=1050);
+            assert(p.fz>.8f);
+        }
+    }
+    assert(!plan(700,910,700,900,3,7u,open,flat).count);
+    // More armor under earth, then under nets, at each level.
+    int before=0;
+    for (int level=0;level<4;++level) {
+        int cover=0;
+        for (int i=0;i<level;++i) { Dug d; d.vehicles=4; digIn(d,level,i); assert(d.nets<=d.bays && d.bays<=4); cover+=d.bays+d.nets; }
+        assert(level ? cover>before : !cover);
+        before=cover;
+    }
+    // The player's line stands beside the platoon and faces the enemy.
+    for (int level=1;level<4;++level) {
+        assert(!flanked(0,1,0,900) && !flanked(0,1,600,600) && flanked(0,1,900,0) && flanked(0,1,-900,100) && flanked(0,1,0,-50));
+        assert(!movesOut(1) && !movesOut(2) && !movesOut(3) && movesOut(4) && movesOut(0x1c) && movesOut(0x4c));
+        const auto line=planLine(700,900,0,1,level,7u,open,flat);
+        assert(line.friendly && line.count==(level>=3 ? 2 : 1) && line.posts[0].at==(level>=2));
+        for (int i=0;i<line.count;++i) {
+            const float off=std::abs(line.posts[i].x-70000);
+            assert(off>=150 && off<=460 && line.posts[i].fz==1);
+        }
+    }
+    // Joined sections make one position with five men on its forward part, none in the rear spur.
+    // Local v is the high bank: south for a trench drawn eastward.
+    using m1::fieldworks::Kind;
+    std::vector<m1::fieldworks::Placement> works{{Kind::Trench,1000,1000,1,0,40},{Kind::Trench,1040,1000,1,0,40},
+        {Kind::Trench,1060,980,0,1,40},{Kind::Net,1000,1000,1,0,12},{Kind::Trench,3000,1000,-1,0,60}};
+    const auto south=findTrenches(works,[](float,float) { return std::pair<float,float>{0,1}; });
+    assert(south.size()==1 && std::abs(south[0].x-1020)<1);
+    for (int i=0;i<5;++i) {
+        const auto& m=south[0].men[i];
+        assert(m.first>980 && m.first<1060 && std::abs(m.second-1000)<.1f);
+        for (int k=0;k<i;++k) assert(std::abs(m.first-south[0].men[k].first)>10);
+    }
+    const auto north=findTrenches(works,[](float,float) { return std::pair<float,float>{0,-1}; });
+    assert(north.size()==1 && north[0].x==3000);
+    // Each side's bunkers answer to the other side's ammunition.
+    using namespace m1::bunker;
+    assert(effect(22,false)==Effect::Stun && effect(23,false)==Effect::Breach && effect(2,false)==Effect::Breach);
+    assert(effect(38,true)==Effect::Stun && effect(40,true)==Effect::Breach && effect(11,true)==Effect::Breach);
+    assert(effect(23,true)==Effect::None && effect(40,false)==Effect::None && effect(45,true)==Effect::None);
+    assert(!plan(700,935,700,900,3,7u,[](float,float,float){return false;},flat).count);
 }
 
 static void checkDeployment() {
@@ -647,6 +817,7 @@ static void checkAirOperations() {
         auto flight = a.plan(OP_DIFF_HARD, 7);
         assert(a.plan(OP_DIFF_HARD, 7).pid == flight.pid);
         medium += a.plan(OP_DIFF_MEDIUM, 7).pid != 0;
+        assert(!a.plan(OP_DIFF_HARD, 7, true, true).pid && a.plan(OP_DIFF_HARD, 7, true, false).pid == a.plan(OP_DIFF_HARD, 7, true).pid);
         hard += flight.pid != 0;
         jets += flight.jets();
         helos += flight.pid && !flight.jets();
@@ -795,6 +966,8 @@ int main(int argc,char** argv) {
     assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
     assert(preview.effectiveOpKind == 6 && preview.defending);
     checkAirOperations();
+    checkBattlefieldLayout();
+    checkStrongpoints();
     for (int i=0;i<3;++i) {
         CampaignDirectorSelectOffer(i);
         assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
@@ -845,7 +1018,7 @@ int main(int argc,char** argv) {
                 assert((battle.find("SUPPORT: 61 ") != std::string::npos) == (wx != 11));
                 assert(battle.find("SUPPORT: 64 ") != std::string::npos);
                 auto orders = std::string(CampaignDirectorBuildOpsOrdersText(""));
-                assert(orders.find(wx == 11 ? "Enemy air - None assigned" : "Enemy air - 3 Mi-24F") != std::string::npos);
+                assert(orders.find(wx == 11 ? "Enemy air - none" : "Enemy air - 3 Mi-24F") != std::string::npos);
             }
         }
         assert(WriteTextFile("Game/battle.txt", source));

@@ -67,4 +67,24 @@ inline void testCampaignSpending() {
     assert(!pending.apply(actual));
     assert(pending.settle(eco, 17, 6, 2, 7));
     assert(eco.commandPoints == 1 && eco.salvage == 5);
+
+    // Support shares the same purse as extra platoons and is charged once, after the battle.
+    Pending guns{17, 5, 2, 7, 1, false};
+    guns.support = Barrage | AirCover;
+    assert(guns.cp() == 8);
+    eco.commandPoints = 7;
+    assert(!guns.affordable(eco));
+    eco.commandPoints = 9;
+    assert(guns.affordable(eco) && guns.settle(eco, 17, 6, 2, 7) && eco.commandPoints == 1);
+    assert(!guns.settle(eco, 17, 6, 2, 7) && eco.commandPoints == 1);
+
+    // Recon is paid at once, and only once for each mission.
+    DynamicMission m{};
+    assert(!recon(eco, m, 20));
+    m.valid = 1;
+    m.sectorIdx = 0;
+    assert(!recon(eco, m, 20) && m.intelConfidence == 70);
+    eco.commandPoints = 5;
+    assert(recon(eco, m, 20) && eco.commandPoints == 3 && m.estimatedEnemy == 20 && m.validMission());
+    assert(!recon(eco, m, 20) && eco.commandPoints == 3);
 }

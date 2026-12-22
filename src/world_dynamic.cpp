@@ -1,3 +1,7 @@
+#include "bunker.h"
+#include "proving_grounds.h"
+#include "fieldworks.h"
+#include "vfs_mod.h"
 #include "world_dynamic.h"
 #include "common.h"
 #include "forest_cover.h"
@@ -135,6 +139,8 @@ struct InfraWorld {
             t.flares.clear();
             t.wires.clear();
         }
+        fieldworks::active.clear();
+        bunker::sites.clear();
         hvCorridors.clear();
         totalPylons = totalPoles = totalPumpjacks = totalDerricks = totalFlares = totalWires = 0;
         lastCrushTick = ~0u;
@@ -386,10 +392,12 @@ uniform mat3 camera;
 uniform vec3 eye, light;
 uniform vec4 projection;
 uniform bool thermal, night;
-out vec3 rgb, delta;
+out vec3 rgb, delta, grainPos;
 out float depthW;
 void main() {
     delta = worldPos - eye;
+    // A 64 m origin keeps the noise steady at theater coordinates. Its lattices repeat there.
+    grainPos = worldPos - floor(eye / 64.) * 64.;
     vec3 v = camera * delta;
     vec2 xy = vec2(projection.x * v.x, -512.0 * v.y) + vec2(projection.y - 320., 240. - projection.z) * v.z;
     depthW = v.z * projection.w * 32.0;
@@ -401,12 +409,39 @@ void main() {
 constexpr auto kWireFS = R"GLSL(
 uniform vec3 fogColor;
 uniform vec4 atmosphere;
-in vec3 rgb, delta;
+uniform float grain;
+in vec3 rgb, delta, grainPos;
 in float depthW;
 out vec4 result;
+float hash(vec3 cell, float period) {
+    uvec3 q = uvec3(ivec3(mod(cell, period)));
+    uint h = q.x * 374761393u + q.y * 668265263u + q.z * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return float((h ^ (h >> 16)) & 1023u) / 1023.;
+}
+float blotch(vec3 p, float period) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3. - 2. * f);
+    vec4 a = vec4(hash(i, period), hash(i + vec3(1,0,0), period), hash(i + vec3(0,1,0), period), hash(i + vec3(1,1,0), period));
+    vec4 b = vec4(hash(i + vec3(0,0,1), period), hash(i + vec3(1,0,1), period), hash(i + vec3(0,1,1), period), hash(i + vec3(1), period));
+    a = mix(a, b, f.z);
+    a.xy = mix(a.xz, a.yw, f.x);
+    return mix(a.x, a.y, f.y);
+}
 void main() {
+    vec3 base = rgb;
+    if (grain > 0.) {
+        // 6 cm speckle over hand-sized and metre-sized stains. Each fades out before it can shimmer.
+        vec3 w = fwidth(grainPos);
+        float pixel = max(w.x, max(w.y, w.z));
+        float speck = (hash(floor(grainPos * 16.), 1024.) - .5) * (1. - smoothstep(.03, .10, pixel));
+        float mid = (blotch(grainPos * 4., 256.) - .5) * (1. - smoothstep(.12, .4, pixel));
+        float wide = (blotch(grainPos + 17., 64.) - .5) * (1. - smoothstep(.5, 1.6, pixel));
+        float tone = 1. + grain * (.17 * speck + .24 * mid + .20 * wide);
+        base *= tone * mix(vec3(1.), vec3(1.03, 1., .95), clamp(grain * (mid + wide) * 1.5, -1., 1.));
+    }
     float fog = atmosphere.y > atmosphere.x ? clamp((depthW - atmosphere.x) / (atmosphere.y - atmosphere.x), 0., 1.) : 0.;
-    vec3 c = mix(haze(rgb, delta), fogColor, fog);
+    vec3 c = mix(haze(base, delta), fogColor, fog);
     if (atmosphere.z > .05 && abs(atmosphere.z - 1.) > .01) c = pow(max(c, vec3(0.)), vec3(1. / atmosphere.z));
     result = vec4(c, 1.);
     gl_FragDepth = log2(1. + clamp(depthW, .25, 524287.)) / 19.;
@@ -459,7 +494,7 @@ void main() {
         wp.x += sin(nowSec * 6.3 + phase * 3.1) * 0.35 * tip;
         wp.z += cos(nowSec * 5.7 + phase * 2.3) * 0.35 * tip;
     } else if (kind > 2.5 && kind < 3.5) {
-        // Gentle billowing desert wind drift & slow heave on towering black oil smoke
+        // The base stays attached to the well while the top drifts.
         float sway = smoothstep(0.05, 1.0, hFrac);
         wp.x += sin(nowSec * 0.95 + phase * 2.3 + hFrac * 2.6) * 1.45 * sway;
         wp.z += cos(nowSec * 0.82 + phase * 1.9 + hFrac * 2.1) * 1.15 * sway;
@@ -579,7 +614,7 @@ struct PoleUniforms {
 } g_pu{};
 
 struct WireUniforms {
-    GLint camera, eye, light, projection, thermal, night, fogColor, atmosphere, air;
+    GLint camera, eye, light, projection, thermal, night, fogColor, atmosphere, air, grain;
 } g_wu{};
 
 struct OilUniforms {
@@ -716,6 +751,22 @@ static Vec paletteLight(const uint32_t* palette, bool thermal) {
     float base = thermal ? 0.f : .18f;
     float scale = (thermal ? 1.f : std::clamp(peak / 24000.f, .18f, .96f)) / peak;
     return {base + sum.x * scale, base + sum.y * scale, base + sum.z * scale};
+}
+
+// Earthworks have to blend with the stock ground at every hour. Palette entries
+// 104-111 are its middle tones, so compare them with their clear daytime colour.
+static Vec groundLight(const uint32_t* palette, bool dry, bool night) {
+    float r=0,g=0,b=0;
+    for (int i=104;i<112;++i) {
+        r+=float(palette[i]&255);
+        g+=float((palette[i]>>8)&255);
+        b+=float((palette[i]>>16)&255);
+    }
+    const Vec day=dry ? Vec{169,152,122} : Vec{63,73,47};
+    // The mesh already darkens its own night colours by this much.
+    const float k=1.03f/8/(night ? .47f : 1.f);
+    auto part=[&](float sum,float full) { return std::clamp(sum*k/full,.05f,1.3f); };
+    return {part(r,day.x),part(g,day.y),part(b,day.z)};
 }
 
 static bool pointNearAnyBuilding(float xM, float zM, float marginM) {
@@ -870,11 +921,30 @@ static void detectTheaterFromPath(const char* path) {
     }
 }
 
+// The exercise uses a temporary 65x65 map. Keep all vertices supporting
+// the 6 km firing circle level, then blend back to the real terrain.
+static void levelRange(int* heights,float x0,float z0,float x,float z) {
+    float h=sampleGround(heights,x,z,x0,z0)*kUnits;
+    for (int j=0;j<kVerts;j++) for (int i=0;i<kVerts;i++) {
+        float d=std::hypot(x0+i*kTileM-x,z0+j*kTileM-z);
+        float t=std::clamp((d-7200.f)/4500.f,0.f,1.f);
+        if (t>=1) continue;
+        auto& v=heights[j*kVerts+i];
+        v=int(std::lround(h+(v-h)*(t*t*(3-2*t))));
+    }
+    updateSectorElevationStats();
+}
+
 static void* __cdecl Hook_OpenObjectsTxt(const char* path, const char* mode) {
     // Runs right after height.dat, terrain.dat, treerun.dat & world.txt finish loading
     // and immediately before objects.txt places roads, towns, buildings & 2D contours.
     detectTheaterFromPath(path);
     WorldDynamicEnhanceRelief();
+    if (range::levelIraqRange() && mem<int>(addr::g_WorldTileSize)==int(kTileM*kUnits)) {
+        const auto& map=range::sites[0];
+        levelRange(&mem<int>(addr::g_WorldHeights),mem<int>(addr::g_WorldOriginX)/kUnits,
+                   mem<int>(addr::g_WorldOriginZ)/kUnits,map.x*100.f,map.z*100.f);
+    }
     return reinterpret_cast<FopenFn>(addr::CrtFopen)(path, mode);
 }
 
@@ -1826,7 +1896,7 @@ void WorldInfraInit() {
 
     auto wloc = [](const char* n) { return gl::GetUniformLocation(g_wireProg, n); };
     g_wu = {wloc("camera"), wloc("eye"), wloc("light"), wloc("projection"),
-            wloc("thermal"), wloc("night"), wloc("fogColor"), wloc("atmosphere"), wloc("air")};
+            wloc("thermal"), wloc("night"), wloc("fogColor"), wloc("atmosphere"), wloc("air"), wloc("grain")};
 
     g_oilLighting.init(g_oilProg);
     auto oloc = [](const char* n) { return gl::GetUniformLocation(g_oilProg, n); };
@@ -1920,8 +1990,29 @@ void WorldInfraShutdown() {
     }
 }
 
+bool WorldFieldworkBlocks(plants::Vec from,plants::Vec to,const plants::Vec* shooter,float& entry) {
+    using namespace world_dyn;
+    auto ground=[](float x,float z) {
+        return sampleGround(&mem<int>(addr::g_WorldHeights),x,z,infra.x0,infra.z0);
+    };
+    bool hit=false;
+    for (const auto& p:fieldworks::active) {
+        float t;
+        if (shooter && p.mans(*shooter)) continue;
+        if (fieldworks::blocks(p,from,to,ground,t) && (!hit || t<entry)) { entry=t; hit=true; }
+    }
+    return hit;
+}
+
+bool WorldFieldworkConceals(plants::Vec from,plants::Vec to) {
+    const auto now=mem<unsigned>(addr::g_GameTicks);
+    for (const auto& p:fieldworks::active) if (fieldworks::conceals(p,from,to,now)) return true;
+    return false;
+}
+
 bool WorldInfraReady() {
     using namespace world_dyn;
+    if ((!bunker::sites.empty() || !fieldworks::active.empty()) && g_wireProg) return true;
     return g_poleProg != 0 && g_wireProg != 0 && g_cfg.worldPowerlines && infra.loaded &&
            (infra.totalPylons > 0 || infra.totalPoles > 0 ||
             infra.totalPumpjacks > 0 || infra.totalDerricks > 0 || infra.totalFlares > 0);
@@ -1958,6 +2049,9 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
     infra.x0 = float(mem<int>(addr::g_WorldOriginX)) / kUnits;
     infra.z0 = float(mem<int>(addr::g_WorldOriginZ)) / kUnits;
     const float spanM = kGrid * kTileM;
+
+    fieldworks::active=fieldworks::load(VfsFieldworksPath(),infra.x0,infra.z0,spanM);
+    if (!fieldworks::active.empty()) LogPrintf("[FIELDWORKS] Loaded %u placements\n",unsigned(fieldworks::active.size()));
 
     // Upload the 65x65 sector heightfield as a smooth R32F texture so ground & thin 14m roads
     // get exact, flicker-free analytical terrain normals instead of integer-640x480 vertex-snapping dFdx/dFdy!
@@ -2378,8 +2472,26 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     const Vec wireColorRoad = {0.16f, 0.15f, 0.14f};
     const Vec pipeColorOil  = {0.54f, 0.51f, 0.45f};
 
+    for (const auto& fort:bunker::sites) if (inFrustum(fort.base,6,4,6100.f*6100.f)) {
+        float distance=std::hypot(eye.x-fort.base.x,eye.z-fort.base.z);
+        bunker::mesh(fort,g_wireBatch,distance<900.f*zoom,thermal,night);
+    }
+    auto ground=[&](float x,float z) {
+        return sampleGround(&mem<int>(addr::g_WorldHeights),x,z,infra.x0,infra.z0);
+    };
+    // The campaign's desert flag is unset in training and standalone battles.
+    const bool dry=infra.activeTheater==WorldTheater::GulfOil || infra.activeTheater==WorldTheater::NorthAfrica;
+    for (const auto& p:fieldworks::active) {
+        Vec center{p.x,ground(p.x,p.z),p.z};
+        float pad=p.length*.5f+6;
+        if (!inFrustum(center,pad,pad,(radius+pad)*(radius+pad))) continue;
+        bool detail=std::hypot(eye.x-p.x,eye.z-p.z)<550.f*zoom+pad;
+        fieldworks::mesh(p,g_wireBatch,ground,detail,dry,thermal,night);
+    }
+    const GLsizei fortVerts=GLsizei(g_wireBatch.size());
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);
     int x0 = infra.clampTile(eye.x - radius, infra.x0), x1 = infra.clampTile(eye.x + radius, infra.x0);
+    if (!g_cfg.worldPowerlines || !infra.loaded) z1=-1;
     for (int tz = z0; tz <= z1; ++tz) {
         for (int tx = x0; tx <= x1; ++tx) {
             const auto& tile = infra.tiles[tz * kGrid + tx];
@@ -2478,9 +2590,28 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         gl::BindVertexArray(g_wireVao);
         gl::BindBuffer(GL_ARRAY_BUFFER, g_wireVbo);
         gl::BufferData(GL_ARRAY_BUFFER, g_wireBatch.size() * sizeof(WireVert), g_wireBatch.data(), GL_STREAM_DRAW);
-        glDrawArrays(GL_TRIANGLES, 0, GLsizei(g_wireBatch.size()));
+        // Fortifications get the weathering pass. Wire night/thermal shaders use
+        // a constant tint, so keep the baked face shading in those views.
+        GLsizei first=0;
+        if (fortVerts) {
+            gl::Uniform1i(g_wu.thermal,0);
+            gl::Uniform1i(g_wu.night,0);
+            gl::Uniform1f(g_wu.grain,thermal?.3f:1.f);
+            const auto earth=thermal ? light : groundLight(f.palette,dry,night);
+            gl::Uniform3f(g_wu.light,earth.x,earth.y,earth.z);
+            glDrawArrays(GL_TRIANGLES,0,fortVerts);
+            ++draws;
+            first=fortVerts;
+            gl::Uniform3f(g_wu.light,light.x,light.y,light.z);
+            gl::Uniform1i(g_wu.thermal,thermal);
+            gl::Uniform1i(g_wu.night,night);
+        }
+        gl::Uniform1f(g_wu.grain,0);
+        if (first<GLsizei(g_wireBatch.size())) {
+            glDrawArrays(GL_TRIANGLES,first,GLsizei(g_wireBatch.size())-first);
+            ++draws;
+        }
         gl::BindVertexArray(0);
-        ++draws;
         triangles += int(g_wireBatch.size()) / 3;
     }
 
@@ -2598,14 +2729,15 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         for (const auto& fl : g_flareBatch) {
             float phase = fl.pos.x * 0.023f + fl.pos.z * 0.031f;
             bool flipF = (std::sin(phase * 7.0f) < 0.f);
-            float cw = std::cos(fl.yaw), sw = std::sin(fl.yaw);
             if (!g_oilStockFx) {
-                // Fallback: sprite wellhead+gusher (Cell 2) and black smoke (Cell 3, slot-local UVs)
-                emitCard({fl.pos.x, fl.pos.y - 0.30f, fl.pos.z}, across(8.75f), 17.5f, 2, 2.f, phase, flipF);
-                emitCardUV({fl.pos.x + cw * 1.5f, fl.pos.y + 11.5f, fl.pos.z + sw * 1.5f}, across(16.f), 32.f,
-                           0.f, 0.f, 1.f, 1.f, 3.f, phase, false);
-                emitCardUV({fl.pos.x + cw * 9.5f - sw * 3.f, fl.pos.y + 25.5f, fl.pos.z + sw * 9.5f + cw * 3.f},
-                           across(19.f), 38.f, 0.f, 0.f, 1.f, 1.f, 3.f, phase + 1.9f, true);
+                // Cell 3 already includes an ember bed at x=68 of the 256px
+                // sprite. Register it on the well in billboard space. Stacking
+                // a second copy higher up also duplicated the burning base.
+                emitCard({fl.pos.x, fl.pos.y - .30f, fl.pos.z}, across(8.75f), 17.5f, 2, 2.f, phase, flipF);
+                constexpr float halfW=23.f;
+                constexpr float offset=halfW*(1.f-2.f*(68.f-8.f)/240.f);
+                Vec root={fl.pos.x+rightXZ.x*offset,fl.pos.y+8.f,fl.pos.z+rightXZ.z*offset};
+                emitCardUV(root,across(halfW),56.f,0.f,0.f,1.f,1.f,3.f,phase,false);
                 ++g_stats.infraVisible;
                 continue;
             }

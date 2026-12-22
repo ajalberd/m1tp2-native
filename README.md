@@ -34,7 +34,7 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
   - Hooks `MPSSNDR.DLL` (`0x449C10` / `0x449C60` / `0x449CF0`) for a live logarithmic dB **Audio Mixer** (`Master`, `Music`, `Weapons/SFX`, `Engines & Tracks`, `Crew Radio / Voice`, and `Mute All`) in both the Launcher and `F12` Overlay.
 - **Native HD OpenGL 3.3 Glide Renderer, Cockpit HUD Parity & Extended Draw Distance**:
   - Implements all 32 Glide 2.43 functions natively in OpenGL 3.3 at your **native monitor resolution** (1080p / 1440p / 21:9 / 4K), including full Glide `GR_ASPECT_8x1..1x8` non-square texture aspect ratios, bounds-guarded texture uploads, and hardware-exact post-LFB `grDrawLine`/`grDrawPoint` rasterization (restoring the GPS/GAS tank hull & turret indicator dial and TC CITV lines).
-  - Hardware **MSAA** (up to 8x), **Anisotropic Filtering** (up to 16x), **Trilinear Mipmaps** with neighbor-RGB chromakey edge bleeding, **Extended Draw Distance & Terrain LOD** (`2.0 km / 3.0 km / 4.0 km / 6.0 km` with matching 1x–4x terrain LOD & auto-scaled fog), and live gamma control.
+  - Hardware **MSAA** (up to 8x), **Anisotropic Filtering** (up to 16x), **Trilinear Mipmaps** with neighbor-RGB chromakey edge bleeding, **Extended Draw Distance & Terrain LOD** (`2.0 km / 3.0 km / 4.0 km / 6.0 km` with matching 1x–4x terrain LOD & auto-scaled fog; vehicles keep their full hull and turret model 2, 4 or 6 times farther than stock, past 6 km through the 10x sight for tanks), and live gamma control.
   - Automatically redirects Direct3D selection in `game.cfg` into Native Glide HD.
 - **3D foliage** adds passable hedgerows, woodland stands and small groups of trees or desert scrub. Choose Rich Countryside (default), Treelines + Forests or Off (stock) in the launcher's Foliage tab or the F12 display settings. Density and wind are adjustable live.
   - **Tree style** switches live between A (Faceted), B (Retro cutouts, default) and C (Natural woodland). B uses a limited palette and coarse leaf clusters. C adds finer textures, angled foliage and branching trunks up close. Both use simpler geometry in the distance.
@@ -56,6 +56,8 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
   - **Flash and explosion lighting** and **Burning wreck light** share up to six warm lights per view. Visible fires take priority over off-screen lights. Wrecks cast flickering light on nearby ground, plants and scenery through both stages of the burning plume. Smoke screens stay dark. These lights are softer in daylight and can spill through walls.
   - **Weather-dependent sunlight** adjusts the light colour, shadow contrast and sun angle for the mission sky and visibility. **Atmospheric haze** blends distant scenery toward the horizon colour beyond 120 m. It follows the 3D fog distance setting and switches off with fog.
 - **Autocannon fire** adds a hot core and a short, tapered trail to live 20–30 mm rounds. Head-on rounds appear as bright points. Flashes vary with calibre and each shot, with brief illumination controlled by **Flash and explosion lighting**. Ground vehicles and helicopters also leave small puffs of muzzle smoke. The renderer keeps up to 1,024 shot events separately from the game's 512 objects, so a busy scene can still show the gun firing when the game skips its stock flash. These effects leave spotting, damage and ammunition unchanged.
+- **Vehicle dust** trails behind moving ground vehicles and builds with speed. It is heavy on the desert maps, lighter on farmland and faint there under low cloud. It drifts, lifts and fades within about seven seconds. Like the gun smoke, it stays out of the game's 512 objects and does not affect spotting. Toggle it in the Foliage tab or F12 display settings.
+- **Shell impacts** show at long range. A hit flashes and leaves dark smoke, a miss throws up a column of dirt, and both keep a minimum size on screen so you can see the fall of shot past 3 km. They use no game objects, so a battlefield full of burning wrecks no longer hides them.
 - **Improved vehicle avoidance** is enabled by default in single player. Drivers check for buildings, berms and moving traffic before turning. This affects local steering and leaves the assigned waypoints intact. Toggle it independently in the Foliage tab or F12 display settings.
 - **True Hor+ Widescreen 3D + Smart Per-View Auto-Aspect**:
   - Hooks M1TP2's 3D projection (`0x459A5D`), frustum classifier (`0x4599ED`), and 3DZ bounding-sphere culler (`0x44DF1D`, replacing 1998's overflowing 32-bit `shl eax, 9` check with 64-bit sphere-plane math) for **true Hor+ widescreen** (zero stretching, zero left/right edge pop-out even on 21:9 / 32:9 ultrawides).
@@ -139,14 +141,61 @@ Run `./build.ps1 -SimulatorOnly` to build the standalone campaign simulator. It 
 
 In Dynamic mode, the Task Force screen lets you spend 2 CP per extra requisition point (up to three) or 4 salvage for 12 hours of immediate platoon repairs. The screen shows the cost before launch. Presets use only the free allowance.
 
+The same screen sells battle support. An **artillery barrage** (3 CP) fires five missions at the enemy groups that matter most, never closer than 450 m to friendly units. **Air cover** (3 CP) sends NATO aircraft and intercepts the enemy flight. **Recon** (2 CP) is paid at once and raises the mission's intel to 100%, which also puts a drone over the battlefield. Barrage and air cover are paid after the battle.
+
+## Campaign battlefields and strongpoints
+
+In Dynamic mode, each battle is laid out along the front it belongs to.
+
+- **Attacks** start 3.2 to 4.2 km from the objective, on the side of the last friendly sector. The exact direction and distance vary between battles.
+- **Hold** missions start on a line in the open, 300 to 800 m ahead of the sector, facing the next enemy sector. The sector itself is the 1 km objective.
+- **The attack on a Hold** is larger than the unit on the map. On Medium three extra platoons join it, on Hard four. Smoke screens the approach, and enemy guns shell your platoons in turn, three times on Medium and five on Hard, aiming at where a vehicle stands. The shells take about 30 seconds to land, so a tank that moves after firing is clear of them. Enemy tanks advance in bounds: half a platoon halts to shoot while the rest drive. BTR-90s race round a flank at the start and the second wave follows on a flank too. Enemy helicopters or jets turn up about two times in three on Medium and nine in ten on Hard, fewer if you wear down their air wing, fuel or airfields. Easy has none of this, and silencing the enemy artillery beforehand stops the shelling and the smoke.
+- Enemy infantry only garrisons towns on the enemy side of your start. Berm lines on the map turn to face the attacker.
+
+Attacks other than convoy ambushes meet one or two manned strongpoints: a trench with a rifle platoon, an MG bunker and often an AT-4 bunker, sometimes under a net. The tactical map shows their arcs. Below 60% intel it only marks a suspected position within about 300 m.
+
+After a battle the update screen says what happened, why it matters and what changed elsewhere. On the map, ground gained is hatched in green and ground lost in orange, and an arrow follows every unit that moved. The original campaign update screen no longer appears in Dynamic mode.
+
+**Dug in n/3** measures a sector's defenses. Each level adds stronger positions, keeps one more enemy platoon in place instead of counterattacking, and reduces the ground you gain. Destroy every bunker of a strongpoint to lower it by one for good, even if you lose the battle. Capturing the sector clears it. The enemy keeps digging in on ground it holds, and on contested ground you leave alone.
+
+Digging in also protects the armor around the objective. At level 1 two vehicles sit hull-down in revetments. At level 2 two platoons do, one of them under camouflage nets. At level 3 it is three platoons, all netted. A small attacking force gets fewer. From the front these vehicles stay put and fight with the turret. Turn their flank for about four seconds, by getting more than 75 degrees off their front where they can see you or within 400 m, and the whole platoon backs out, turns its front armor to you and stands again up to 90 m behind its bays. It has lost its cover by then. Hand-placed trenches near the objective are manned too, up to four, when their higher bank faces your start. Their squads come out of the village garrisons.
+
+On **Hold** missions the strongpoints are yours. Contested ground gives you a trench and an MG bunker. A sector NATO owns adds an AT bunker with Javelins and a revetment for each of your tanks. At 75% control or more you get a second position and nets. Heavy sector damage costs one level. Your platoon waits in its revetments until you drive off, set a waypoint or give a movement or formation order. Halt, fire and hold fire leave it there. Enemy HEAT destroys your bunkers in one or two hits.
+
+Bunker crews on both sides only pick targets their slit covers.
+
+Strongpoints are not built in LAN battles. `python tools/run_campaign.py --overlay DIR` tries map files in a private copy without installing them.
+
+## Trenches, revetments and camouflage nets
+
+Run `python tools/map_studio.py`, choose **Iraq**, then use **Tools → Find next fieldwork** to inspect the Mutla Ridge example near grid `0735 1322`. The example is in the populated worlds mod. Enable that mod for in-game rendering.
+
+- **Trench** takes two clicks, 4–500 m apart. Join sections by clicking near an existing endpoint. The pale marks show the higher bank. Choose **Flip banks** to reverse it.
+- **Camo net** places a 12 × 8 m canopy. Use **Rotate 45°** or enter a clockwise angle from map east.
+- **Revetment** places a three-sided earth berm for one vehicle, open at the rear. Its angle is the direction the vehicle faces.
+- Press **Esc** to return to selection. Drag a placement or edit its coordinates, then **Save to Game**. Reload the battle to see changes. Restart the game if the mod gained a new file after startup.
+
+Map Studio backs up `fieldworks.txt` alongside towns and landmarks. Each row uses metres in the form `TRENCH x z x2 z2`, `NET x z angle` or `REVET x z angle`.
+
+In offline battles, trench and revetment banks stop everything except 120 mm APFSDS, which goes through sand. Units manning a position fire over their own bank. Infantry on a trench floor survive bursts more than 3 m away. A net hides units under it from AI spotting beyond 800 m, until 15 seconds after they last fired. Your own sight can always see through the gaps. Fieldworks do not deform terrain, block vehicles, and they are scenery only on LAN.
+
 ## Proving Grounds
 
 Choose **Proving Grounds** in the launcher, set up the exercise, and click **Launch with range enabled**. In the game, open **Training** and choose the first exercise. If you skip the launcher, use **F12 → Range** at the main menu and enable the first training mission override before entering Training. It lasts for this process only. The original training file stays intact. Campaign and LAN battles are excluded.
 
 - The default exercise puts one BTR-90 about 1,200 m ahead of your M1A2 on open ground in Iraq. Both vehicles are protected. The player gunner starts on hold fire. Sight lines, AI spotting, reload times and ammunition types still follow the simulation.
-- **Maneuver drill** is on by default in the launcher and range panel. A BTR-90 unloads its infantry and pulls back to one side. A lone T-72B1, T-80U or T-90E holds its sector. With two or three tanks, one holds and the rest move. With four, two hold and the outside pair move to offset positions. These are preassigned range routes. The simulation handles spotting, fire, obstacles and damage. Clear the checkbox and reset for the original grouped halt order.
+- Select **MG bunker** for a sandbagged PKM nest or **AT bunker** for a concrete position with stock AT4 infantry. Start at 300–600 m in Iraq. The MG crew does not fire beyond about 600 m, nor the AT crew beyond about 700 m, and the panel warns you when a bunker is too far away. A force can have up to four, lined up 100 m apart, and you can add as many forces of them as you like. Each one faces the initial player position. The Iraq range is level for these exercises. Campaign terrain stays unchanged.
+- Once the MG crew spots you, it fires six 100-round belts at 10 rounds per second with about four seconds between belts. The label shows **Reloading** or **Empty**. Suppression pauses fire without replacing the belt. Reset to replenish the bunker.
+- Adding the first bunker turns off **Invincible targets**. Aim at the central structure. A direct HEAT or MPAT hit destroys the MG nest. The AT position needs two. Direct STAFF hits also count. Sabot suppresses the crew for eight simulation seconds and leaves the structure intact. A surviving crew can fire again after suppression. Further hits restart the timer. With target protection enabled, all four main-gun rounds suppress only.
+- The bunker label shows readiness, damage or destruction. Only the central structure intercepts projectiles. The loose earth and outlying bags are decorative. There is no vehicle collision or splash damage to the crew. Reset the exercise to restore the bunker and its crew.
+- **Movement** sets what a force does: hold position, patrol back and forth, or **Maneuver drill**. The drill is only for the main target and is on by default in the launcher and range panel. A BTR-90 unloads its infantry and pulls back to one side. A lone T-72B1, T-80U or T-90E holds its sector. With two or three tanks, one holds and the rest move. With four, two hold and the outside pair move to offset positions. These are preassigned range routes. The simulation handles spotting, fire, obstacles and damage. Choose **Hold position** and reset for the original grouped halt order.
 - Select **BRDM-2** or **BRDM-3 TD (AT-5)** for reconnaissance or missile trials. The ZSU-23/4 has moving and stationary presets. With Realistic Combat AI, a Shilka tracking a ground vehicle retains its gun selection between 16-round bursts. Ammunition, line of sight and target acquisition still apply.
-- **F12 → Range → Show vehicle labels** toggles model names and horizontal distance from your tank. Blue marks your vehicle in exterior view and orange marks opponents. This range-only training aid can show positions behind cover. Turn it off for spotting tests.
+- **Forces** lists everything on the range, up to eight forces. Select one in the list or on the map to edit its type, count, distance, bearing, cover and movement below. Drag a marker on the map to move that force. Your tank is in the center and straight ahead is up. Force 1 is the main target, which must be an enemy. Friendly aircraft head for it.
+- **Cover** belongs to the selected force. To dig in a tank, select it and choose **Tank revetment**, **Camouflage net** or **Revetment and net**. Infantry and bunkers can use a net or a trench. Choosing cover makes the force hold position. Aircraft and the moving ZSU-23/4 cannot use it.
+- **Load a ready-made force** fills in a mixed exercise, such as a fortified line, dug-in tanks, an SA-3 site, a supply convoy or an air battle.
+- The target list includes the SA-3 launcher (up to five), P15 radar, ZPU-23, SA-13, SA-15, T-72M1, MT-LB, SRBM and MLRS launchers, howitzers, mortars and supply trucks. The SA-3, P15 and ZPU-23 are fixed emplacements. SA-3 launchers only engage aircraft.
+- **+ Enemy air** and **+ Friendly air** put aircraft in flight at the chosen distance and bearing. Friendly flights start behind you by default. Enemy types are the Mi-24F, Mi-28, Ka-36, Mi-8 and Su-25, and these can also be the main target. Friendly types are the AH-64A, AH-64D, A-10, UAV, OH-58D, RAH-66, AH-1W and AV-8B. Enemy aircraft head for you and friendly ones for the main target. After that the game's AI chooses its own targets, including other aircraft, so there is no movement choice. UAVs hold position. Clear **Invincible targets** to allow losses, since it protects aircraft on both sides.
+- **F12 → Range → Show unit labels** toggles model names and horizontal distance from your tank for vehicles and aircraft. Blue marks your side and orange marks opponents. This range-only training aid can show positions behind cover. Turn it off for spotting tests.
 - **F12 → Range** changes protection for either side, enemy fire, player ammunition replenishment and the impact feed immediately. Disabling enemy fire stops new shots. Rounds already in flight continue.
 - Choose **Reset range and apply setup** to rebuild the exercise with a new enemy type, count, distance, bearing, terrain or sky. Continue through the normal debrief and briefing. Placement uses the game's 100 m grid. Hills, trees and formation spacing can affect visibility and actual range. Sandstorms are available in Iraq.
 - The feed shows the four latest impacts and fire events. The panel retains 128 and the game log records each one under `[RANGE]`. **SIM** means a prediction for a protected vehicle. It uses the game's hit zone and armor score and simulates the component, crew and destruction rolls without applying their effects. The score is an internal threshold value, not lost hit points. Each protected hit starts from the actual vehicle state. Protection does not undo earlier damage. Reset the exercise for fresh vehicles.
@@ -156,30 +205,42 @@ Choose **Proving Grounds** in the launcher, set up the exercise, and click **Lau
 Each exercise writes a timestamped CSV in `RangeLogs` under the game directory. **Clear feed** clears the on-screen history only. A reset starts another file. Each row includes the active setup and time in hundredths of a simulation second since leaving the planner.
 
 - `state` samples each vehicle roughly once per second, including position in metres, side, current target, alive flag and cumulative damage bits. Target selection is a sample of AI behavior. It cannot establish the exact moment of spotting.
+- `aircraft` samples each helicopter and jet the same way. `speed_mps` is always zero for these rows, so compare positions instead.
 - `heading_deg`, `speed_mps`, `goal_x_m`, `goal_z_m` and `selected_ammo` describe vehicle motion and weapon selection. In a BTR-90 drill, `dismount` records the order and `infantry` samples the troops. Compare their positions with the carrier to verify separation.
 - `key` records a queued driving key and `drive` records a manual command sent to the driver. `drive_scan` uses AT keyboard scan codes. Follow `drive_mode` (0 stopped, 1–3 forward, 4 reverse) and signed speed on subsequent state samples to check the response.
 - `shot` records a successfully spawned shell or missile from the instrumented weapon paths. `hit` records a vehicle hit that reached armor resolution. Join on projectile ID within one run. A projectile can cause several splash hits. An unmatched shot might still be in flight, strike terrain or hit a dismount.
 - `predicted=1` marks protected hits. Live hits report actual new damage bits and immediate kills. Enhanced direct hits include a crew casualty mask. Protected hits preview consequences without consuming armor or igniting fires. Turning on protection cancels an active fire on that vehicle.
 - For active simulation rows, `enhanced_damage` identifies the model. Compare `score` with `resolved_score` to see the threshold roll. For enhanced hits, `era_panel`, `era_block`, `era_spent_before` (0, 2 or 4) and `suppression_wear` show local armor and suppression status. Crew response inputs include `experience`, `prior_penetrations`, `system_mask` (including the hit zone's damage mask) and `heavy_ammo`. The `effect` field encodes normal (0), through-shot (1), chemical (2) or multipurpose (3). `fire` on a hit describes its potential outcome (0 none, 1 controllable, 2 evacuation, 3 burnout, 4 cook-off). Follow the vehicle ID for actual `fire`, `extinguished`, `abandoned`, `burnout` and `cookoff` events. A later hit can change the result. The CSV also records session start and end, live setting changes and manual rearming.
-- The first ten values in `setup` are the enemy index, count, terrain index, sky index, distance in 100 m cells, bearing in degrees and four switches for player protection, target protection, unlimited player ammunition and enemy fire. Index order matches the range controls. An optional eleventh value of 1 enables the maneuver drill for supported vehicles.
+- The first ten values in `setup` are the enemy index, count, terrain index, sky index, distance in 100 m cells, bearing in degrees and four switches for player protection, target protection, unlimited player ammunition and enemy fire. Index order matches the range controls. An optional eleventh value is 1 for the maneuver drill or 2 for patrol, and a twelfth is the cover index. Each additional group follows as `;enemy,count,distance,bearing,moving` with an optional cover index. Friendly aircraft are the last eight indices.
 
 After building, run the local Windows test harness with Python 3. It starts a private copy of the game with the current build, installed assets and settings. It uses a hidden OpenGL window, silent audio and the real game clock. The worker starts the planner, requests exterior view and lets the game's AI fight with fire authorized for both sides. It leaves the original training files, campaign and normal game log alone.
 
 ```powershell
+python tools/run_range.py --enemy bunker-mg --distance 300 --seconds 43 --seed 13 --live --bunker-sabot
+python tools/run_range.py --enemy bunker-at --distance 600 --seconds 32 --seed 42 --live
+python tools/run_range.py --enemy bunker-at --distance 100 --seconds 7 --sight --snapshot
 python tools/run_range.py --enemy t72 --distance 800 --bearing 90 --seconds 45 --live --repeat 3
 python tools/run_range.py --enemy bmp2 --count 3 --sky night --seconds 60 --snapshot
+python tools/run_range.py --enemy t80 --count 3 --distance 2200 --seconds 6 --sight 10 --snapshot 5 --hold-blue --hold-red
 python tools/run_range.py --enemy brdm3 --distance 1400 --hold-blue
 python tools/run_range.py --enemy t72 --count 4 --maneuver --seconds 60 --seed 983
 python tools/run_range.py --enemy t72 --crew 3 --seconds 52 --seed 42
 python tools/run_range.py --enemy t72 --drive-test --seed 983
 python tools/run_range.py --enemy t72 --count 4 --campaign-ai --hold-blue --seconds 45 --seed 42
 python tools/run_range.py --enemy t72 --count 3 --ally 2 --live --seconds 50 --seed 42
+python tools/run_range.py --enemy sa3 --count 5 --distance 1400 --group p15:2:1600:0 --group zpu23:2:1300:15 --group zil:4:1500:350:move --live
+python tools/run_range.py --enemy bunker-mg --count 3 --distance 900 --group bunker-at:2:1100:20 --group t72:2:1300:345:revetment-net --live
+python tools/run_range.py --enemy t72 --count 4 --distance 2000 --group su25:2:4000:20 --group a10:2:3000:180 --group ah64d:2:1200:160 --live --seconds 90
 python tools/run_range.py --help
 ```
 
 Use `--campaign-ai` to exercise contact reactions with intact native platoons. The separate `--maneuver` drill uses scripted individual elements. `--ally` puts a requisition platoon in front of a non-firing observer. `--battle path/to/battle.txt` loads a trusted scenario in a scratch worker and preserves its roster and orders. In this mode the battle file determines the map and forces, and the CSV setup column only describes the worker options. Training does not run campaign debriefs or build the director's extra scenery.
 
 Run `./build.ps1 -TestCampaign` for director, theater migration and requisition checks. From the build folder, `./campaign_test.exe "D:\GOG Games\M1 Tank Platoon II"` also uses a copy of the installed Poland terrain and, when available, the current Poland mission. Run `python tools/requisition_trials.py build/new-trials --run --csv build/new-trials.csv` to repeat the live comparison.
+
+Use `--cover net|trench|revetment|revetment-net` to build cover around the enemy and `--enemy infantry` for a rifle platoon. `--bunker-facing 90` turns the slit away from the player, and `90:0` turns it back after 15 seconds.
+
+Bunker reports include a `bunker_events` timeline in simulation seconds. The `--bunker-sabot` worker lets the gunner acquire the target normally, then selects a single APFSDS shot and holds further player fire to measure recovery. The `--sight` option starts in the gunner primary sight. Use `--live` to allow permanent bunker damage in command-line trials.
 
 The command line keeps the original grouped orders unless you request `--maneuver`. Choose `brdm` or `brdm2` for the scout, `brdm3` for the missile carrier and `shilka` or `shilka-static` for the two ZSU presets. Use `--hold-blue` for a passive Abrams gunner. Use `--crew 0` through `--crew 3` to test synthetic Poor through Excellent crews without campaign progression. The `--drive-test` exercise presses full speed, stop, reverse and stop alongside an ammunition key, then checks commands and actual speeds. Use the default Iraq location for this test.
 

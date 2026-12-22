@@ -16,6 +16,10 @@
 namespace m1 {
 
 namespace {
+// The stock loader opens the theater object list on the simulation thread.
+// Capture its directory for training and standalone missions as well as campaigns.
+thread_local std::string fieldworksKey;
+
 
 struct ModFileEntry {
     std::string fullPath;
@@ -497,6 +501,8 @@ void* __cdecl Hook_CrtFopen(const char* path, const char* mode) {
     auto fsopen = reinterpret_cast<CrtFsopenFn>(addr::CrtFsopen);
     if (path && path[0] && mode && g_vfsLockInited) {
         std::string normKey = NormalizeRelKey(path);
+        if (mode[0]=='r' && normKey.ends_with("\\objects.txt"))
+            fieldworksKey=normKey.substr(0,normKey.size()-11)+"fieldworks.txt";
         // M1TP2 writes "game\battle.txt" from game root, then chdirs into Game\ and reads "Battle.txt"!
         bool isBattleTxt = (normKey == "battle.txt" ||
                             normKey == "game\\battle.txt" ||
@@ -539,6 +545,13 @@ void* __cdecl Hook_CrtFopen(const char* path, const char* mode) {
 }
 
 } // namespace
+
+std::string VfsFieldworksPath() {
+    std::string path;
+    VfsResolvePath(fieldworksKey,path);
+    fieldworksKey.clear();
+    return path;
+}
 
 void VfsModInit() {
     InitializeCriticalSection(&g_vfsLock);

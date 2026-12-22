@@ -4,21 +4,63 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <vector>
 
 namespace m1::range {
 // IDs from v1.2 platoon and unit tables. Use the real platoon for the role,
 // side and orders. The range limits its membership while building the battle.
-struct Enemy { const char* name; int platoon, unit; };
+// lead is the stock first unit of the platoon row when it differs from unit.
+struct Enemy {
+    const char* name;
+    int platoon, unit, lead = 0;
+    constexpr int first() const { return lead ? lead : unit; }
+};
 inline constexpr Enemy enemies[] = {
     {"BTR-90",51,34}, {"ZSU-23/4 (moving)",56,41}, {"BMP-2",45,32}, {"BMP-3",43,31},
     {"T-72B1",39,29}, {"T-80U",37,28}, {"T-90E",35,27}, {"2S6",55,40},
     {"BTR-80",53,35}, {"BMP-1",47,33}, {"T-72 target (unarmed)",103,88},
-    {"BRDM-2",60,39}, {"BRDM-3 TD (AT-5)",57,38}, {"ZSU-23/4 (stationary)",56,41}
+    {"BRDM-2",60,39}, {"BRDM-3 TD (AT-5)",57,38}, {"ZSU-23/4 (stationary)",56,41},
+    {"MG bunker",98,72,71}, {"AT bunker",98,71}, {"Infantry platoon",98,71},
+    {"SA-3 launcher",70,24}, {"P15 Flat Face radar",71,25,37}, {"ZPU-23 AAA",105,26},
+    {"SA-13",56,49,41}, {"SA-15",72,50}, {"T-72M1",41,30}, {"MT-LB",49,36},
+    {"SRBM TEL",67,46}, {"BM9A52 Smerch",74,47}, {"BM-24 MLRS",75,48},
+    {"2S19 howitzer",77,45}, {"SM-240 mortar",76,44}, {"ZIL truck",68,42}, {"ZIL fueler",69,43},
+    // Enemy, then friendly aircraft. New entries go last to keep saved setups valid.
+    {"Mi-24F Hind",61,66}, {"Mi-28 Havoc",62,67}, {"Ka-36",63,68}, {"Mi-8 transport",64,69}, {"Su-25",65,70},
+    {"AH-64A Apache",17,55}, {"AH-64D Longbow",18,56}, {"A-10",19,62}, {"UAV",20,65},
+    {"OH-58D Kiowa",21,59}, {"RAH-66 Comanche",22,57}, {"AH-1W Cobra",23,58}, {"AV-8B Harrier",24,63}
 };
+inline constexpr bool isBunker(int enemy) { return enemy == 14 || enemy == 15; }
+// Farthest the bunker crews open fire, in 100 m cells.
+inline constexpr int bunkerReach(int enemy) { return enemy == 14 ? 6 : 7; }
+inline constexpr bool isInfantry(int enemy) { return enemy == 16; }
+inline constexpr bool onFoot(int enemy) { return enemy >= 14 && enemy <= 16; }
+inline constexpr bool isStatic(int enemy) { return isBunker(enemy) || (enemy >= 17 && enemy <= 19); }
+inline constexpr int firstAircraft = 31, firstFriendly = 36;
+inline constexpr bool isFlying(int enemy) { return enemy >= firstAircraft; }
+inline constexpr bool isFriendly(int enemy) { return enemy >= firstFriendly; }
+// Tank groups split into support and moving elements, BTR-90s unload and pull back.
+inline constexpr bool hasDrill(int enemy) { return enemy == 0 || (enemy >= 4 && enemy <= 6); }
+// A stock SA-3 battery has five launchers. Other groups stay at platoon size.
+inline constexpr int maxCount(int enemy) { return isInfantry(enemy) ? 1 : enemy == 17 ? 5 : 4; }
+// Selection list order. Every type appears once.
+struct Category { const char* name; std::vector<int> types; };
+inline const Category categories[] = {
+    {"Armor",{4,22,5,6,10,3,2,9,0,8,23}}, {"Scouts and tank destroyers",{11,12}},
+    {"Infantry and bunkers",{16,14,15}}, {"Air defense",{1,13,7,20,21,17,18,19}},
+    {"Artillery and missiles",{24,25,26,27,28}}, {"Supply",{29,30}},
+    {"Enemy aircraft",{31,32,33,34,35}}, {"Friendly aircraft",{36,37,38,39,40,41,42,43}}
+};
+struct Cover { const char* name; };
+inline constexpr Cover covers[] = {
+    {"None"}, {"Camouflage net"}, {"Trench"}, {"Tank revetment"}, {"Revetment and net"}
+};
+inline constexpr int coverCount(int enemy) { return isFlying(enemy) || enemy == 1 ? 1 : onFoot(enemy) ? 3 : 5; }
 struct Site { const char* name; const char* world; int x, z; };
 inline constexpr Site sites[] = {
-    {"Iraq / open desert","iraq",1140,1485}, {"Poland / training ridge","poland",210,1625},
+    {"Iraq / level desert range","iraq",1140,1485}, {"Poland / training ridge","poland",210,1625},
     {"NTC / desert","ntc",1365,1485}
 };
 struct Sky { const char* name; int hour, preset; };
@@ -26,32 +68,99 @@ inline constexpr Sky skies[] = {
     {"Midday",12,0}, {"Overcast",12,4}, {"Dawn",6,6}, {"Dusk",18,7},
     {"Twilight",20,8}, {"Night",23,10}, {"Sandstorm",12,11}
 };
-struct Setup {
-    int enemy = 0, count = 1, site = 0, sky = 0, distance = 12, bearing = 0;
+// One force of a single type. Aircraft can fly for either side. Distance is in 100 m cells.
+struct Group {
+    int enemy = 2, count = 2, distance = 12, bearing = 20;
+    bool move = false; // patrol back and forth
+    int cover = 0;
+    bool valid() const {
+        return unsigned(enemy) < sizeof(enemies)/sizeof(*enemies) &&
+               count >= 1 && count <= maxCount(enemy) && distance >= 1 && distance <= 60 &&
+               bearing >= 0 && bearing < 360 && !(move && (isStatic(enemy) || isFlying(enemy) || cover)) &&
+               cover >= 0 && cover < coverCount(enemy);
+    }
+};
+inline constexpr int maxGroups = 7;
+// One entry per exercise PLATOON line, in battle file order. unit 0 keeps the stock roster.
+// force 0 is the main target, then the groups in order.
+struct Roster { int platoon, unit, count, force; };
+// The setup itself is the main target.
+struct Setup : Group {
+    Setup() { enemy = 0; count = 1; bearing = 0; }
+    int site = 0, sky = 0;
     bool protect = true, targets = true, unlimited = true, returnFire = true;
     bool maneuver = false;
-    bool split() const { return maneuver && ((enemy>=4 && enemy<=6) || enemy==0); }
+    std::vector<Group> groups;
+    bool drill() const { return maneuver && !move && hasDrill(enemy); }
+    bool split() const { return drill(); }
+    int forces() const { return 1+int(groups.size()); }
+    Group& force(int i) { return i ? groups[i-1] : *this; }
+    const Group& force(int i) const { return i ? groups[i-1] : *this; }
+    // The main target must be an enemy. Removing it promotes the next one.
+    int heir() const {
+        for (int i=0;i<int(groups.size());++i) if (!isFriendly(groups[i].enemy)) return i;
+        return -1;
+    }
+    bool removable(int i) const { return i || heir() >= 0; }
+    void remove(int i) {
+        if (!removable(i)) return;
+        if (!i) { i = heir()+1; static_cast<Group&>(*this) = groups[i-1]; }
+        groups.erase(groups.begin()+i-1);
+    }
     bool valid() const {
-        return unsigned(enemy) < sizeof(enemies)/sizeof(*enemies) && count >= 1 && count <= 4 &&
-               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u) &&
-               distance >= 1 && distance <= 60 && bearing >= 0 && bearing < 360;
+        return Group::valid() && !isFriendly(enemy) && groups.size() <= maxGroups &&
+               std::all_of(groups.begin(),groups.end(),[](const Group& g){ return g.valid(); }) &&
+               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u);
     }
     std::string encode() const {
         char buf[128];
         std::snprintf(buf, sizeof buf, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
                       enemy,count,site,sky,distance,bearing,protect,targets,unlimited,returnFire);
-        return std::string(buf)+(maneuver ? ",1" : "");
+        std::string text = buf;
+        const int drive = move ? 2 : maneuver;
+        if (cover || drive) text += ","+std::to_string(drive);
+        if (cover) text += ","+std::to_string(cover);
+        for (auto& g : groups) {
+            std::snprintf(buf, sizeof buf, ";%d,%d,%d,%d,%d",g.enemy,g.count,g.distance,g.bearing,int(g.move));
+            text += buf;
+            if (g.cover) text += ","+std::to_string(g.cover);
+        }
+        return text;
     }
     bool decode(const char* text) {
         Setup s;
-        int a,b,c,d;
-        if (std::sscanf(text, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &s.enemy,&s.count,&s.site,&s.sky,
-                        &s.distance,&s.bearing,&a,&b,&c,&d) != 10 || !s.valid()) return false;
+        int a,b,c,d,m=0;
+        if (std::sscanf(text, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &s.enemy,&s.count,&s.site,&s.sky,
+                        &s.distance,&s.bearing,&a,&b,&c,&d,&m,&s.cover) < 10) return false;
+        for (auto p = std::strchr(text,';'); p; p = std::strchr(p+1,';')) {
+            Group g;
+            int move=0;
+            if (s.groups.size() == maxGroups ||
+                std::sscanf(p, ";%d,%d,%d,%d,%d,%d",&g.enemy,&g.count,&g.distance,&g.bearing,&move,&g.cover) < 5) return false;
+            g.move = move;
+            s.groups.push_back(g);
+        }
+        s.move = m == 2;
+        if (!s.valid()) return false;
         s.protect = a; s.targets = b; s.unlimited = c; s.returnFire = d;
-        s.maneuver = s.encode()+",1" == text;
+        s.maneuver = m == 1;
         if (s.encode() != text) return false;
         *this = s;
         return true;
+    }
+    bool any(bool (*match)(int)) const {
+        return match(enemy) || std::any_of(groups.begin(),groups.end(),[&](const Group& g){ return match(g.enemy); });
+    }
+    std::vector<Roster> rosters() const {
+        std::vector<Roster> out;
+        for (int i=0;i<forces();++i) {
+            auto& f=force(i);
+            // Bunkers and drill elements each have a PLATOON line of their own.
+            const int lines=isBunker(f.enemy) || (!i && split()) ? f.count : 1;
+            for (int n=0;n<lines;++n)
+                out.push_back({enemies[f.enemy].platoon,isInfantry(f.enemy) ? 0 : enemies[f.enemy].unit,f.count/lines,i});
+        }
+        return out;
     }
     std::string battle(bool aiGunner = false,int ally = 0) const {
         if (!valid()) return {};
@@ -78,47 +187,96 @@ struct Setup {
                           ally,map.x,map.z,(360-bearing)%360,map.x,map.z);
             text+=buf;
         }
-        // Give each independent element its own stock order. The first
-        // destination is in PLATOON, subsequent destinations in ADDWAYPT.
-        int elements=split()?count:1;
         auto cell=[](double n){ return int(std::lround(n)); };
-        double c=std::cos(angle),s=std::sin(angle);
-        for (int i=0;i<elements;i++) {
-            int side=i%2 ? 1 : -1;
-            int offset=side*((i+1)/2);
-            // Keep adjacent spawns distinct even on diagonal bearings.
-            double spread=offset/std::max(std::abs(c),std::abs(s));
+        // Lateral position n of a line facing the player, distinct on any bearing.
+        auto lateral=[](int n,double c,double s) {
+            return (n%2 ? 1 : -1)*((n+1)/2)/std::max(std::abs(c),std::abs(s));
+        };
+        auto post=[&](const Group& g,int slot) {
+            double turn=g.bearing*.017453292519943295,gc=std::cos(turn),gs=std::sin(turn);
+            int px=map.x+cell(g.distance*gs),pz=map.z-cell(g.distance*gc);
+            if (isFlying(g.enemy)) {
+                // Aircraft start in flight. Enemies make for the player, friends for the main target.
+                const bool ours=isFriendly(g.enemy);
+                int tx=ours?x:map.x,tz=ours?z:map.z;
+                int heading=int(std::lround(std::atan2(double(px-tx),double(pz-tz))*57.29577951308232));
+                std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 %d\r\nORDER_FIRE:\r\n",
+                              enemies[g.enemy].platoon,px,pz,(heading+360)%360,tx,tz,slot);
+                text+=buf;
+                return;
+            }
+            const bool patrol=g.move || g.enemy==1;
+            int span=std::clamp(g.distance/2,2,6);
+            int dx=patrol?cell(span*gc):0,dz=patrol?cell(span*gs):0;
+            for (int i=0;i<(isBunker(g.enemy)?g.count:1);i++) {
+                double spread=lateral(i,gc,gs);
+                int ax=px+cell(spread*gc),az=pz+cell(spread*gs);
+                // 8 is the star of the campaign SAM site, 6 the platoon default.
+                std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d %d %d %d 1 %d\r\n",enemies[g.enemy].platoon,
+                              ax,az,(540-g.bearing)%360,g.enemy==17?8:6,ax+dx,az+dz,slot);
+                text+=buf;
+                if (patrol) {
+                    std::snprintf(buf,sizeof buf,"ADDWAYPT: %d %d\r\nADDWAYPT: %d %d\r\nADDWAYPT: %d %d\r\n"
+                                  "ORDER_MODE_WAYPT:\r\nORDER_TRVL_ASSAULT:\r\nORDER_ADV_MED:\r\n",
+                                  ax-dx,az-dz,ax+dx,az+dz,ax-dx,az-dz);
+                    text+=buf;
+                } else text+="ORDER_HALT:\r\n";
+                text+="ORDER_FIRE:\r\n";
+            }
+        };
+        if (!split()) {
+            post(*this,1);
+        } else for (int i=0;i<count;i++) {
+            // Each element has its own stock order. The first destination
+            // is in PLATOON, subsequent destinations in ADDWAYPT.
+            double c=std::cos(angle),s=std::sin(angle),spread=lateral(i,c,s);
             int px=x+cell(spread*c),pz=z+cell(spread*s);
-            bool carrier=enemy==0 && maneuver;
-            bool moving=enemy==1 || carrier || i>=(elements==4?2:1);
-            int span=std::clamp(distance/2,2,6);
-            int lateral=enemy==1 ? span : side*span;
-            int depth=carrier ? 2 : enemy==1 ? 0 : -std::min(2,distance/4);
-            int dx=moving?cell(lateral*c+depth*s):0;
-            int dz=moving?cell(lateral*s-depth*c):0;
+            bool carrier=enemy==0;
+            bool moving=carrier || i>=(count==4?2:1);
+            int side=(i%2 ? 1 : -1)*std::clamp(distance/2,2,6);
+            int depth=carrier ? 2 : -std::min(2,distance/4);
+            int dx=moving?cell(side*c+depth*s):0;
+            int dz=moving?cell(side*s-depth*c):0;
             std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 1\r\n",
                           e.platoon,px,pz,(540-bearing)%360,px+dx,pz+dz);
             text+=buf;
-            if (enemy==1) {
-                std::snprintf(buf,sizeof buf,"ADDWAYPT: %d %d\r\nADDWAYPT: %d %d\r\nADDWAYPT: %d %d\r\n",
-                              px-dx,pz-dz,px+dx,pz+dz,px-dx,pz-dz);
-                text+=buf;
-            }
-            if (!moving) text+="ORDER_HALT:\r\n";
-            else {
-                text+="ORDER_MODE_WAYPT:\r\n";
-                text+=enemy==1 ? "ORDER_TRVL_ASSAULT:\r\n" : "ORDER_TRVL_BYPASS:\r\n";
-                text+="ORDER_ADV_MED:\r\n";
-            }
+            text+=moving ? "ORDER_MODE_WAYPT:\r\nORDER_TRVL_BYPASS:\r\nORDER_ADV_MED:\r\n" : "ORDER_HALT:\r\n";
             text+="ORDER_FIRE:\r\n";
         }
+        int slot=1,friendly=2; // the player's platoon is friendly slot 2
+        for (auto& g : groups) post(g,isFriendly(g.enemy)?++friendly:++slot);
         std::snprintf(buf,sizeof buf,
             "BRIEFING:\r\nProving Grounds - %s\r\n%d x %s at about %d m, bearing %03d degrees.\r\n"
             "F12 opens range controls and the impact log.\r\n",light.name,count,e.name,distance*100,bearing);
         text+=buf;
+        for (auto& g : groups) {
+            std::snprintf(buf,sizeof buf,"%d x %s%s at about %d m, bearing %03d degrees%s%s.\r\n",
+                          g.count,isFriendly(g.enemy)?"friendly ":"",enemies[g.enemy].name,g.distance*100,g.bearing,g.move?", moving":"",g.cover?", under cover":"");
+            text+=buf;
+        }
         return text;
     }
 };
+
+// Ready-made mixes. Terrain, sky and live controls stay as they are.
+struct Preset { const char* name; int enemy, count, distance, bearing; std::vector<Group> groups; };
+inline const Preset presets[] = {
+    {"SA-3 site",17,5,14,0,{{18,2,16,0},{19,2,13,15},{2,2,12,345}}},
+    {"Combined arms",4,4,16,0,{{2,3,14,345},{13,2,18,10},{16,1,11,15}}},
+    {"Supply convoy",11,2,12,340,{{29,4,14,0,true},{30,2,16,10,true},{8,2,13,20,true}}},
+    {"Missile depot",24,4,18,0,{{26,4,18,20},{19,2,16,10},{16,1,14,350}}},
+    {"Air defense belt",17,5,20,0,{{21,2,16,340},{20,2,15,20},{7,2,13,5},{19,2,12,350}}},
+    {"Fortified line",14,3,6,0,{{15,2,7,35},{16,1,10,330,false,2},{4,2,13,345,false,3},{2,2,14,15,false,1}}},
+    {"Dug-in tanks",4,3,14,0,{{5,2,17,15,false,4},{16,1,12,350,false,2},{13,1,18,0,false,1}}},
+    {"Close air support",4,4,20,0,{{2,3,22,20},{1,2,18,345},{38,2,30,180},{37,2,12,160}}},
+    {"SAM suppression",17,5,25,0,{{18,1,27,0},{21,1,22,340},{43,2,35,180},{36,2,12,170}}},
+    {"Helicopter raid",3,4,20,0,{{31,3,30,345},{32,2,32,15}}},
+    {"Air battle",31,3,30,0,{{35,2,45,10},{38,2,30,180},{36,2,10,180}}},
+};
+inline void apply(const Preset& p,Setup& s) {
+    s.enemy=p.enemy; s.count=p.count; s.distance=p.distance; s.bearing=p.bearing;
+    s.groups=p.groups; s.cover=0; s.move=false;
+}
 
 // ApplyHit computes a dimensionless armor score before it changes the vehicle.
 // Reproduce only its component, kill and crew rolls for protected targets.
@@ -141,10 +299,15 @@ Outcome predict(int score, uint32_t mask, int killChance, int crewChance, Roll r
 
 void install();
 bool active();
+bool levelIraqRange();
+bool prepareBunkerDrill(void* vehicle);
+// Sound of an MG bunker, in campaign battles too.
+void nestShot(uint32_t shooter, int weapon);
+void bunkerHit(unsigned round,uint32_t shelter);
 bool automated();
 bool captureFrame();
 void shot(uint32_t shooter, uint32_t projectile, int weapon);
-bool holdFire(const void* vehicle);
+bool holdFire(const void* vehicle, bool arc = true);
 void onFrame();
 void driveInput(int scan,bool dispatched);
 struct Anchor { float x, y, distance; };
@@ -153,6 +316,9 @@ void collectLabels(Project project);
 void draw(bool menu, int width, int height);
 void menuItem();
 const char* battleOverride();
+// Swap a platoon row to the exercise roster while the battle file spawns it.
+bool beginSpawn(int platoon);
+void endSpawn(uint32_t group);
 struct Hit {
     uint32_t vehicle, owner, projectile;
     int weapon, zone = -1, score = 0;

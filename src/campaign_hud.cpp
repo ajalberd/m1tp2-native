@@ -249,28 +249,16 @@ static void SyncDynamicEnter() {
     dynamic::onCampaignEnter(snap, nullptr);
 }
 
-constexpr uint32_t kVaShowCampaignUpdate  = 0x4010E0;
-constexpr uint32_t kVaCallShowUpdate1     = 0x4292E6;
-constexpr uint32_t kVaCallShowUpdate2     = 0x429400;
-using ShowUpdateFn     = void(__cdecl*)(void* camp);
 
 static void SyncDynamicEnter();
-void __cdecl Hook_ShowCampaignUpdate(void* camp) {
-    if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
-    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && CampaignIsActive()) {
-        SyncDynamicEnter();
-        if (dynamic::hasUnshownReport()) {
-            if (OverlayRunCampaignUpdateModal()) return;
-        } else {
-            return; // Already shown (or no post-battle delta to display)
-        }
-    }
-    reinterpret_cast<ShowUpdateFn>(kVaShowCampaignUpdate)(camp);
-}
-
 void __cdecl Hook_ShowCampaignMap(void* camp) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     SyncDynamicEnter();
+    // Dynamic mode has its own update screen. The stock one describes a front that no longer exists.
+    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && CampaignIsActive()) {
+        if (dynamic::hasUnshownReport()) OverlayRunCampaignUpdateModal();
+        return;
+    }
     g_mapScreenDepth++;
     reinterpret_cast<ShowCampMapFn>(addr::ShowCampaignMap)(camp);
     g_mapScreenDepth--;
@@ -413,16 +401,14 @@ void CampaignInstallHooks() {
                                         reinterpret_cast<void*>(&Hook_ApplyFrontBranch));
 
     // 2. Track active CampaignState* and Campaign Map / Pre-Battle / Post-Battle lifecycle
-    InstallCall(addr::CallShowCampMap1,    reinterpret_cast<void*>(&Hook_ShowCampaignMap));
-    InstallCall(addr::CallShowCampMap2,    reinterpret_cast<void*>(&Hook_ShowCampaignMap));
+    bool okUpd1  = InstallCallVerified(addr::CallShowCampMap1, addr::ShowCampaignMap,
+                                       reinterpret_cast<void*>(&Hook_ShowCampaignMap));
+    bool okUpd2  = InstallCallVerified(addr::CallShowCampMap2, addr::ShowCampaignMap,
+                                       reinterpret_cast<void*>(&Hook_ShowCampaignMap));
     bool okBrief = InstallCallVerified(addr::CallShowBriefing, addr::ShowBriefingScreen,
                                        reinterpret_cast<void*>(&Hook_ShowBriefingScreen));
     bool okSvc   = InstallCallVerified(addr::CallSelectService, addr::SelectServiceDialog,
                                        reinterpret_cast<void*>(&Hook_SelectServiceDialog));
-    bool okUpd1  = InstallCallVerified(kVaCallShowUpdate1, kVaShowCampaignUpdate,
-                                       reinterpret_cast<void*>(&Hook_ShowCampaignUpdate));
-    bool okUpd2  = InstallCallVerified(kVaCallShowUpdate2, kVaShowCampaignUpdate,
-                                       reinterpret_cast<void*>(&Hook_ShowCampaignUpdate));
     bool okPost1 = InstallCallVerified(addr::CallCampPostBattle1, addr::CampaignPostBattle,
                                        reinterpret_cast<void*>(&Hook_CampaignPostBattle));
     bool okPost2 = InstallCallVerified(addr::CallCampPostBattle2, addr::CampaignPostBattle,

@@ -22,7 +22,11 @@ struct View {
         zoom = next;
     }
 };
+// Ground that changed hands. Not blue or red, so it can't be taken for water or for a side.
+inline constexpr ImU32 gainColor = IM_COL32(0x9c, 0xec, 0x5a, 255), lossColor = IM_COL32(0xff, 0x8a, 0x3c, 255);
 void shutdown();
+// NATO fortification sign: a toothed arc on the side facing the coalition, one tooth per level.
+void fortMark(ImDrawList* dl, ImVec2 at, float radius, int level, float em, ImU32 color, ImU32 backing);
 // The world is a square. Distance, scale and symbols share the same transform.
 int draw(const Input& in, int theme, View& view, ImVec2 pos, ImVec2 size, float em);
 // Exact 1:50,000-style NATO tactical battle-box preview (10 km x 10 km + 1 km margin),

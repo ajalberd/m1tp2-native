@@ -72,7 +72,7 @@ struct TheaterSlot {
         lastHours = hours;
         iadsStatus = IADS_ACTIVE;
         std::snprintf(lastAfterAction, sizeof lastAfterAction,
-                      "Theater Intel: OPFOR SA-3 IADS ACTIVE - Hard assaults have NO air support until SEAD.");
+                      "SAMs active. Raid them for air support.");
     }
 
     int32_t ShapingDuration() const {
