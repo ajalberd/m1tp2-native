@@ -19,7 +19,7 @@ constexpr uint32_t hitBuilding = 0x4B01D0;
 bool installed = false;
 
 bool crossableTreelines() {
-    return installed && GlideReplacesForests() && !NetLanSessionActive();
+    return installed && GlideReplacesForests();
 }
 
 // Leave all seven stock driver terrain checks in place. 0x43F3C0 rejects
@@ -743,13 +743,21 @@ bool waitFor(uint32_t self, uint32_t id) {
     }
     return true;
 }
+// Every PC moves every vehicle between updates from its owner, so AI crews must steer the same
+// way everywhere. Another player's tank follows that player's own controls.
+bool remotePlayer(uint32_t self) {
+    const uint32_t owner = mem<uint32_t>(self) >> 24;
+    if (!NetLanSessionActive() || owner == (mem<uint32_t>(addr::g_LocalMachineId) & 0xFF)) return false;
+    const auto td = mem<uint32_t>(self + 0x288);
+    return td && mem<uint32_t>(td + 0xe8) == owner;
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (holdEmplacement(self) || strongpoint::hold(self)) {
         *yield = *contact = 0;
         return 0;
     }
     if (installed && mem<unsigned>(self)==mem<unsigned>(addr::g_PlayerVehicleId) &&
-        mem<int>(self+0x294)==0x22 && !NetLanSessionActive()) {
+        mem<int>(self+0x294)==0x22) {
         auto td=mem<unsigned>(self+0x288);
         if (td && !(mem<int>(td+0x14)&127)) {
             auto& speed=mem<int>(self+0x70);
@@ -757,7 +765,7 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
         }
     }
     int stock = reinterpret_cast<decltype(&driver)>(0x41B320)(self, yield, contact);
-    if (!installed || !g_cfg.betterDriving || NetLanSessionActive()) return stock;
+    if (!installed || !g_cfg.betterDriving || remotePlayer(self)) return stock;
     // Keep vehicle-to-vehicle bump physics intact (*contact > 0), but allow escaping forest/wall pin (*contact <= 0)
     int turn = *contact > 0 ? stock : steer(self, stock, yield, reinterpret_cast<Blocked>(0x43F3C0));
     if (*yield > 0 && !waitFor(self, *yield)) *yield = 0;

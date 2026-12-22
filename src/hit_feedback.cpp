@@ -318,7 +318,6 @@ void CrewCallout(const uint8_t* player, int32_t shooterId, const HullDir& dir, c
 }
 
 void Rock(const uint8_t* player, int32_t dx, int32_t dy, int32_t dz, int32_t magnitude) {
-    if (NetLanSessionActive()) return; // keep LAN vehicle state identical between machines
     reinterpret_cast<RockFn>(kRockVehicle)(const_cast<uint8_t*>(player), dx, dy, dz, magnitude);
 }
 

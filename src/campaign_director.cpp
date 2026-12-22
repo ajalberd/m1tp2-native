@@ -1090,8 +1090,8 @@ static void PlanMapTrenches(const ParsedBattle& pb, const BattleLayoutPreview& L
 // Prepared positions between the start and the objective, or on the line to hold.
 static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLayoutPreview& L, int difficulty, int opKind,
                                           const dynamic::ActiveMission* dynM, const std::string& gameRoot) {
-    // Convoys move. LAN clients could not build the works.
-    if (L.effectiveOpKind == 8 || NetLanSessionActive()) return {};
+    // Convoys move.
+    if (L.effectiveOpKind == 8) return {};
     const auto terrain = LoadWorldTerrain(gameRoot, pb.world);
     const auto towns = LoadWorldTowns(gameRoot, pb.world);
     const auto heights = LoadWorldHeights(gameRoot, pb.world);
@@ -1854,7 +1854,7 @@ static uint64_t HvtMaskForOp(int opKind, char* labelOut, size_t labelCap) {
 // with the bunkers on the approach, or gets a third site when there are none.
 static objectives::Plan PlanObjectives(const ParsedBattle& pb, const BattleLayoutPreview& L, const DirectorOpOffer& sel,
                                        const dynamic::ActiveMission* dynM, const std::string& gameRoot) {
-    if (L.defending || L.effectiveOpKind == 8 || NetLanSessionActive()) return {};
+    if (L.defending || L.effectiveOpKind == 8) return {};
     using namespace objectives;
     Request r;
     r.blueX = L.blueGridX; r.blueZ = L.blueGridZ;
@@ -2416,7 +2416,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         }
     }
     // An ammunition truck waits in the rear for the push past the main objective.
-    if (hasDynMission && layout.goals.sites()) {
+    if (hasDynMission && layout.goals.sites() && !NetLanSessionActive()) {
         const int x = clampInMapX(finalBlueX - int(std::lround(dirX * resupply::rearGrid)));
         const int z = clampInMapZ(finalBlueZ - int(std::lround(dirZ * resupply::rearGrid)));
         addPlt(resupply::platoon, x, z, blueHeading, 9, x, z, 1, allocBlueSlot(), "ORDER_HALT:");
@@ -2482,7 +2482,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         return approach(23, side * 27, x, z) || approach(27, side * 20, x, z);
     };
     int flankers = 0;
-    if (defending && hasDynMission && !NetLanSessionActive()) {
+    if (defending && hasDynMission) {
         const int extra = strongpoint::echelon(sel.difficulty);
         for (int i = 0; i < extra; ++i) {
             const int pid = i == 2 ? 51 : reserveTankPid; // BTR-90s: wheels, missiles and a squad each
@@ -2514,9 +2514,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     // Dug-in line on the approach. Each crew has its own PLATOON line and spawns at the exact
     // planned position through strongpoint::beginSpawn, which reads them back in this order.
     strongpoint::planned = layout.line;
-    if (defending && !NetLanSessionActive()) {
+    if (defending) {
         auto& guns = strongpoint::planned.guns;
-        guns = strongpoint::barrage(sel.difficulty, artyDisrupted);
+        // Shells are not shared in co-op yet.
+        guns = NetLanSessionActive() ? strongpoint::Barrage{} : strongpoint::barrage(sel.difficulty, artyDisrupted);
         guns.x = finalBlueX * 100.f; guns.z = finalBlueZ * 100.f;
         guns.fx = dirX; guns.fz = dirZ;
         strongpoint::planned.assault = sel.difficulty >= OP_DIFF_MEDIUM;
@@ -3831,7 +3832,8 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     }
     if (hasDynMission && layout.goals.sites()) {
         char line[200];
-        std::snprintf(line, sizeof line, "   Lose the whole platoon and the sector stays contested.\n"
+        if (NetLanSessionActive()) std::snprintf(line, sizeof line, "   Lose the whole platoon and the sector stays contested.\n");
+        else std::snprintf(line, sizeof line, "   Lose the whole platoon and the sector stays contested.\n"
                       "   An ammo truck can follow the main objective for %d CP. Call it with Ctrl-A.\n", dynamic::spending::kResupplyCp);
         goalLines += line;
     }
@@ -3870,9 +3872,9 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         supClean.c_str(),
         sumClean.c_str(), goalLines.c_str(),
         flight.pid ? "Expect enemy aircraft. Keep air defense close."
-            : isDefenseOrder && NetLanSessionActive() ? "Hold the objective and keep the platoon together."
             : isDefenseOrder ? (th.artyDisruptedTurns > 0 || sel.difficulty == OP_DIFF_EASY
                 ? "Keep the enemy out of the objective. A second wave will follow."
+                : NetLanSessionActive() ? "Expect fast BTRs on a flank and then a second wave. Fire, then move to another position."
                 : "Expect shelling and smoke, fast BTRs on a flank and then a second wave. Fire, then move before the shells land.")
             : "Suppress with artillery, screen with smoke, then clear the objective.",
         rewardClean.c_str());
@@ -3914,6 +3916,9 @@ bool coop::accept(const Mission& in) {
     const auto path=GetGameRoot()+"\\Game\\m1tp2_wingman_battle.txt";
     if (!WriteTextFile(path,text)) return false;
     CampaignDirectorReset();
+    objectives::planned={};
+    objectives::now={};
+    strongpoint::planned={};
     g_cachedRedirect=path;
     g_lanOrders=in.orders;
     g_battleDirty=false;

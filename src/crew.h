@@ -67,6 +67,13 @@ inline int reward(uint8_t* dest,const Member& original,int tank,int role,int bon
 struct Performance {
     int contacts{}, hits{}, reloads{}, saves{};
     float distance{};
+    bool valid() const {
+        auto n=[](int v) { return v>=0 && v<=100000; };
+        return n(contacts) && n(hits) && n(reloads) && n(saves) && distance>=0 && distance<=1e7f;
+    }
+    Performance plus(const Performance& o) const {
+        return {contacts+o.contacts,hits+o.hits,reloads+o.reloads,saves+o.saves,distance+o.distance};
+    }
     int bonus(int role,bool won) const {
         switch(role) {
             case Commander: return (contacts>0)+(contacts>=3)+(won && contacts>0);
@@ -112,5 +119,7 @@ void draw(const uint8_t* campaign);
 void shot(unsigned id,int weapon);
 void hit(unsigned shooter,unsigned target,int weapon);
 void fireOut(unsigned id);
+bool rosters(Member out[4][4]);                  // host: the crews in this battle
+void hear(unsigned slot,const Performance& p);   // host: what a wingman's crew has done so far
 const Skills* skills(unsigned id);
 } // namespace m1::crew

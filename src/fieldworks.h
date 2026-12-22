@@ -35,11 +35,15 @@ struct Placement {
     }
 };
 inline std::vector<Placement> active;  // current battle
+inline size_t fromMap=0;               // the first ones come from the map file
+inline uint32_t loads=0;               // counts the worlds loaded
 constexpr float concealRange=800;      // nets fail inside this distance
 constexpr unsigned revealTicks=1500;   // and for 15 s after a shot
 
-inline void reveal(float x,float z,uint32_t now) {
-    for (auto& p:active) if (p.under({x,0,z})) { p.revealed=now+revealTicks; p.fired=true; }
+inline bool reveal(float x,float z,uint32_t now) {
+    bool any=false;
+    for (auto& p:active) if (p.under({x,0,z})) { p.revealed=now+revealTicks; p.fired=any=true; }
+    return any;
 }
 
 struct Knot { float at,height; };

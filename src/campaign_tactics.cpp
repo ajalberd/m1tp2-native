@@ -227,7 +227,8 @@ void install() {
 void enableWorker() { worker=true; }
 void start() {
     count=nextScan=0;
-    active=installed && !NetLanSessionActive() &&
+    // One PC gives the platoon orders. In co-op that is the host, which owns every AI vehicle.
+    active=installed && (!NetLanSessionActive() || NetLanIsHost()) &&
            (worker || (g_cfg.realisticCombatAI && g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive()));
     if (active) LogPrintf("[TACTICS] Local platoon maneuvers enabled\n");
 }

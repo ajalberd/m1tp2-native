@@ -1,4 +1,5 @@
 #include "campaign_worker.h"
+#include "coop_field.h"
 #include "campaign_director.h"
 #include "campaign_ui.h"
 #include "dynamic_campaign.h"
@@ -37,7 +38,8 @@ int debriefs, launches;
 char session[9];
 HANDLE ready[3][3], done;
 int players=2, tank=1;
-bool casualty;
+bool casualty, field, hurts;       // field: play an attack, let Tank 2 break a bunker and take the objective
+int fieldStep, damageStep;
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
@@ -267,6 +269,85 @@ bool hit(const std::string& spec,int slot) { return spec.find(char('1'+slot))!=s
 } // namespace
 
 bool active() { return on; }
+int attack(int from) {
+    dynamic::DynamicCampaignSlot s{};
+    if (!field || !dynamic::current(s)) return -1;
+    for (int i=from;i<dynamic::kMaxMissions;++i) if (s.missions[i].valid && s.missions[i].opKind!=2) return i;
+    return -1;
+}
+// Fires, wear and hits across PCs. Tank 2 is worn and on fire, a red vehicle on the host burns until
+// its crew leaves, and each side puts one round into a vehicle the other owns. In the second battle the
+// last wingman's crew abandons its tank.
+void checkDamage(unsigned ticks) {
+    if (damageStep>=2 || !combatSeen) return;
+    if (battle==1) { // the last wingman loses its tank
+        if (tank!=players || ticks<200) return;
+        damageStep=2;
+        blueSlots([](uint32_t p,uint32_t,int slot) { if (slot==tank-1) damage::testFire(p,damage::Fire::Evacuate); });
+        return;
+    }
+    auto red=[](int skip) {
+        const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+        for (int i=0;i<n;i++) {
+            const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+            if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1 || mem<uint32_t>(p)>>24!=1) continue;
+            const auto td=mem<uint32_t>(p+0x288);
+            if (td<0x10000 || td>=0x80000000 || (mem<uint32_t>(td+0x30)&0xc000)!=0x4000 || !mem<uint8_t>(td+0x30)) continue;
+            if (skip--<=0) return p;
+        }
+        return 0u;
+    };
+    auto shoot=[](uint32_t p,int weapon) {
+        using Apply=void(__cdecl*)(uint32_t,uint32_t,int,int,int,int,int,int);
+        LogPrintf("[AUTOPILOT] Tank %d hits %08X\n",tank,mem<uint32_t>(p));
+        reinterpret_cast<Apply>(0x408fc0)(mem<uint32_t>(p),0,weapon,300,200,40,800*256,7);
+    };
+    bool all=false; // the last wingman has taken over
+    blueSlots([&](uint32_t p,uint32_t,int slot) { all|=slot==players-1 && int(mem<uint32_t>(p)>>24)==players; });
+    if (!all) return;
+    if (damageStep==0 && ticks>=300) {
+        damageStep=1;
+        if (host) { if (auto p=red(0)) damage::testFire(p,damage::Fire::Evacuate); }
+        else if (tank==2) blueSlots([](uint32_t p,uint32_t,int slot) {
+            if (slot!=1) return;
+            damage::testWear(p,2);
+            damage::testWear(p,2);
+            damage::testFire(p,damage::Fire::Contained);
+        });
+    } else if (damageStep==1 && ticks>=400) {
+        damageStep=2;
+        if (host) blueSlots([&](uint32_t p,uint32_t,int slot) { if (slot==players-1) shoot(p,43); });
+        else if (tank==2) for (int i=1;i<6;++i) if (auto p=red(i)) shoot(p,22);
+    }
+}
+void checkField(unsigned ticks) {
+    if (!host && tank==2 && fieldStep<8 && ticks>=300u+100*fieldStep) {
+        ++fieldStep;
+        for (const auto& s:bunker::sites) if (!s.friendly) {
+            if (s.destroyed()) { LogPrintf("[AUTOPILOT] Tank 2 broke bunker %08X\n",s.id); fieldStep=8; }
+            else coop::reportHit(s.id,23);
+            break;
+        }
+    }
+    if (host && !fieldStep && ticks>=900) {
+        fieldStep=1;
+        int gone=0;
+        const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+        for (int i=0;i<n;i++) {
+            const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+            if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1) continue;
+            const auto td=mem<uint32_t>(p+0x288);
+            const int slot=mem<int>(p+0x17c);
+            if (td<0x10000 || td>=0x80000000 || (mem<uint32_t>(td+0x30)&0xc000)!=0x4000 || slot>=objectives::callsign) continue;
+            mem<uint8_t>(td+0x30)=0;
+            ++gone;
+        }
+        LogPrintf("[AUTOPILOT] Removed the main force, %d vehicle(s)\n",gone);
+    }
+    static bool told;
+    if (!objectives::now.banked) told=false;
+    else if (!std::exchange(told,true)) LogPrintf("[AUTOPILOT] Tank %d sees the main objective taken\n",tank);
+}
 
 void install() {
     char text[1024]{};
@@ -312,6 +393,8 @@ void install() {
         if (GetEnvironmentVariableA("M1TP2_LAN_TANK",text,sizeof text)) tank=std::atoi(text);
         if (players<2 || players>4 || tank<1 || tank>players || host!=(tank==1)) ExitProcess(2);
         casualty=GetEnvironmentVariableA("M1TP2_LAN_CASUALTY",text,sizeof text)!=0;
+        hurts=GetEnvironmentVariableA("M1TP2_LAN_DAMAGE",text,sizeof text)!=0;
+        field=GetEnvironmentVariableA("M1TP2_LAN_FIELD",text,sizeof text)!=0;
         for (int i=0;i<3;++i) for (int k=0;k<players-1;++k) {
             std::snprintf(text,sizeof text,"Local\\M1TP2-%s-%d-%d",session,i,k);
             ready[i][k]=CreateEventA(nullptr,TRUE,FALSE,text);
@@ -358,6 +441,7 @@ void frame() {
     if (!started) {
         started=true;
         startTick=now;
+        fieldStep=damageStep=0;
         roster(CampaignRoster(),"Start");
         blueSlots([](uint32_t p,uint32_t,int slot) {
             LogPrintf("[AUTOPILOT] Battle %d spawned tank slot %d id=%u\n",battle+1,slot+1,mem<unsigned>(p));
@@ -367,8 +451,8 @@ void frame() {
         const unsigned player=mem<unsigned>(addr::g_PlayerVehicleId);
         blueSlots([&](uint32_t p,uint32_t,int slot) {
             if (!player || mem<unsigned>(p)!=player) return;
-            LogPrintf("[AUTOPILOT] Operation %d controlling Tank %d id=%u machine=%u\n",
-                      launches,slot+1,player,mem<unsigned>(addr::g_LocalMachineId));
+            LogPrintf("[AUTOPILOT] Operation %d controlling Tank %d id=%u machine=%u after %u ticks\n",
+                      launches,slot+1,player,mem<unsigned>(addr::g_LocalMachineId),now-startTick);
             if (slot!=tank-1 || int(player>>24)!=tank) fail("Wrong player tank",0x40fe20);
             combatSeen=true;
             if (casualty && tank==2 && launches==1) {
@@ -402,6 +486,8 @@ void frame() {
         }
         bailNext=now+(step==0 ? 100 : 300);
     }
+    if (field) checkField(now-startTick);
+    if (hurts) checkDamage(now-startTick);
     if (now-startTick<unsigned(seconds)*100) return;
     ending=true;
     auto hurt=pick(casualties), worn=pick(wear);

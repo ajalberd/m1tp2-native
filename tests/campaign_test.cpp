@@ -2,6 +2,7 @@
 #include "../src/campaign_director.cpp"
 #include "../src/deployment.h"
 #include "../src/bunker.h"
+#include "../src/coop_field.h"
 #include "../src/dynamic_campaign_state.h"
 #include "../src/campaign_simulation.h"
 #include "../src/damage_model.h"
@@ -580,6 +581,16 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     mig3.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
     assert(tick.changed && m3B->ledger.ready && m3B->ledger.count==1 && m3B->ledger.percent(Side::Red)==75);
     assert(mig3.save((path+".v4").c_str()) && mig3.load((path+".v4").c_str()) && mig3.find(0x22222222u)->ledger.ready);
+
+    {
+        // One damaged campaign does not take the others with it.
+        DynamicCampaignStore hurt=mig3;
+        hurt.find(0x22222222u)->difficulty=9;
+        FILE* f=std::fopen((path+".hurt").c_str(),"wb"); assert(f && std::fwrite(&hurt,sizeof hurt,1,f)==1); std::fclose(f);
+        DynamicCampaignStore kept{}; int dropped=0;
+        assert(kept.load((path+".hurt").c_str(),&dropped) && dropped==1);
+        assert(!kept.find(0x22222222u) && kept.find(0x11111111u) && kept.validStore());
+    }
 
     // Fuel: the opening sites cover what a full army uses, losing them drains it, and a raid burns it at once.
     for (int theater : {1, 4}) {
@@ -1234,7 +1245,17 @@ static void checkSettings(const std::filesystem::path& work) {
     f=std::fopen(cfg.c_str(),"rb"); assert(f); assert(std::fread(v,4,4,f)==4);
     char after[18]{}; assert(std::fread(after,1,18,f)==18 && std::fgetc(f)==EOF); std::fclose(f);
     assert(v[0]==0 && v[1]==1 && v[2]==1 && v[3]==1 && !std::memcmp(names,after,18));
-    std::puts("Player settings kept, fixed settings ignored, game.cfg repaired");
+
+    // A file from before v2.0 is replaced; one written by this version is kept.
+    auto current=[&](const char* s) {
+        FILE* g=std::fopen(ini.c_str(),"w"); assert(g); std::fputs(s,g); std::fclose(g);
+        g=std::fopen(ini.c_str(),"r"); const bool ok=m1::settings::current(g);
+        char first[8]{}; assert(std::fgets(first,2,g) && first[0]==s[0]); std::fclose(g);
+        return ok;
+    };
+    assert(current(text.c_str()) && current("SettingsVersion = 2\nSkipIntro = 1\n"));
+    assert(!current("SkipIntro = 1\nDrawDistance = 3\n") && !current("SettingsVersion = 1\n"));
+    std::puts("Player settings kept, fixed settings ignored, old settings replaced, game.cfg repaired");
 }
 
 int main(int argc,char** argv) {
@@ -1503,6 +1524,61 @@ int main(int argc,char** argv) {
         bad=m; std::memset(bad.orders,'X',sizeof bad.orders); assert(!coop::accept(bad));
         CampaignDirectorReset();
         assert(CampaignDirectorMaybeRedirectRead("Game/battle.txt",".").empty());
+    }
+    {   // The placed battlefield survives the trip, and a wingman sees each new hit once.
+        auto reset=[] { fieldworks::active.clear(); fieldworks::fromMap=0; bunker::sites.clear(); objectives::planned={}; objectives::now={}; };
+        reset();
+        fieldworks::active={{fieldworks::Kind::Trench,500,600,1,0,40},{fieldworks::Kind::Net,1000,1100,0,1,12}};
+        fieldworks::fromMap=1;
+        bunker::Site s;
+        s.id=0x01000040; s.base={1000,50,1100}; s.fx=0; s.fz=1; s.reinforced=true;
+        bunker::sites.push_back(s);
+        objectives::planned.count=2;
+        objectives::planned.goals[0]={objectives::Kind::Bunkers,10,11,0,false,"Bunkers"};
+        objectives::planned.goals[1]={objectives::Kind::Main,30,31,objectives::Village,false,"Al Jahra"};
+        auto field=coop::describe(7);
+        assert(field.valid() && field.works==1 && field.bunkers==1 && field.goals==2 && field.ground==7);
+        reset();
+        fieldworks::active={{fieldworks::Kind::Trench,500,600,1,0,40}};
+        fieldworks::fromMap=1;
+        std::vector<std::pair<uint32_t,bool>> seen;
+        auto take=[&](unsigned now) { coop::apply(field,now,[&](uint32_t id,bool light) { seen.emplace_back(id,light); }); };
+        take(1000);
+        assert(fieldworks::active.size()==2 && bunker::find(s.id) && bunker::find(s.id)->reinforced && seen.empty());
+        assert(fieldworks::reveal(1000,1100,1000) && !fieldworks::reveal(500,600,1000));
+        field.fort[0].stunned=1; field.fort[0].hitAt=5;
+        take(1010); take(1020);
+        assert(seen.size()==1 && seen[0].second && fieldworks::active.size()==2 && fieldworks::active[1].fired);
+        field.fort[0].breaches=2;
+        take(1030); take(1040);
+        assert(seen.size()==2 && !seen[1].second && bunker::sites[0].destroyed());
+        auto wrong=field; wrong.works=65; assert(!wrong.valid());
+        wrong=field; wrong.work[0].kind=3; assert(!wrong.valid());
+        wrong=field; wrong.work[0].x=NAN; assert(!wrong.valid());
+        wrong=field; wrong.fort[0].id=0; assert(!wrong.valid());
+        wrong=field; wrong.goal[1].name[2]=1; assert(!wrong.valid());
+        damage::Report r;
+        assert(!r.valid());
+        r.id=0x02000080; r.kind=1; r.zone=6; r.duration=700; r.spent[6][3]=4;
+        assert(r.valid());
+        auto bad=r; bad.kind=5; assert(!bad.valid());
+        bad=r; bad.wear.heat[1]=4; assert(!bad.valid());
+        bad=r; bad.spent[2][1]=5; assert(!bad.valid());
+        bad=r; bad.unit=94; assert(!bad.valid());
+        coop::Platoon crews;
+        assert(crews.valid());
+        crews.crews=1; assert(!crews.valid()); // an empty roster is not a crew
+        for (int t=0;t<4;++t) for (int j=0;j<4;++j) {
+            auto& m=crews.roster[t][j];
+            std::strcpy(m.name,"A. Crew"); m.post=uint8_t(crew::position(t,j)); m.rank=1; m.rating=20;
+        }
+        assert(crews.valid());
+        crews.roster[3][3].rating=91; assert(!crews.valid());
+        crew::Performance done{1,2,3,4,500};
+        assert(done.valid() && done.plus(done).hits==4 && done.plus(done).distance==1000);
+        done.distance=NAN; assert(!done.valid());
+        done.distance=1; done.hits=-1; assert(!done.valid());
+        reset();
     }
     lan=false;
     std::puts("LAN Director battle, per-tank files, retries and input validation OK");

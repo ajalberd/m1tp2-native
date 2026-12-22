@@ -71,6 +71,7 @@ struct HookSite { uint32_t addr; uint8_t expect[5]; void* fn; const char* name; 
 constexpr char     kMagic[8]      = { 'M','1','T','P','L','A','N','1' };
 constexpr uint32_t kProtoVersion  = netproto::kProtoVersion;
 constexpr uint32_t kMaxMission    = 64u << 10;
+constexpr uint32_t kMaxBattle     = 8u << 10;
 constexpr int      kMaxPlayers    = netproto::kMaxPlayers;      // host + 3 wingmen (tanks 2-4) + optional OPFOR, same as stock dwMaxPlayers
 constexpr int      kNameLen       = netproto::kNameLen;
 constexpr uint32_t kDpidBase      = 0x4D540000u;
@@ -109,6 +110,7 @@ enum TcpKind : uint32_t {
     T_SEAT_REQ = 14,       // C->H  u32 requestedTank (0=unseat, 2..4=tank)
     T_SEAT_STATE = 15,     // H->C  netproto::CampaignAdvert
     T_SEAT_DENY = 16,      // H->C  u32 requestedTank, u32 SeatDenyReason
+    T_BATTLE = 17,         // both  u32 transaction, opaque battle note
 };
 enum RejectReason : uint32_t { REJ_FULL = 1, REJ_LOCKED = 2, REJ_VERSION = 3 };
 
@@ -139,7 +141,7 @@ struct Conn {
 struct RosterEntry { uint32_t dpid; char name[kNameLen]; };
 
 struct Event {
-    enum Type { App, SysJoin, SysLeave, SysHostLost, Mission, MissionCancel, SeatReq, SeatDeny } type;
+    enum Type { App, SysJoin, SysLeave, SysHostLost, Mission, MissionCancel, SeatReq, SeatDeny, Battle } type;
     uint32_t from = 0, to = 0, dpid = 0, transaction = 0;
     char name[kNameLen] = {};
     std::vector<uint8_t> data;
@@ -159,6 +161,7 @@ Role        g_role = Role::None;
 bool        g_locked = false;
 bool      (*g_receiveMission)(const void*, uint32_t) = nullptr;
 void      (*g_resetCampaign)() = nullptr;
+void      (*g_receiveBattle)(uint32_t, const void*, uint32_t) = nullptr;
 void      (*g_clientLeft)(uint32_t, const char*) = nullptr;
 uint32_t  (*g_seatReq)(uint32_t, uint32_t) = nullptr;
 void      (*g_seatDeny)(uint32_t, uint32_t) = nullptr;
@@ -506,8 +509,21 @@ void HostDropClient(Conn& c, const char* why) {
     CloseConn(c, false);
 }
 
+void QueueBattle(uint32_t from, const uint8_t* p, uint32_t len) {
+    if (len <= 4 || len > 4 + kMaxBattle) return;
+    Event e;
+    e.type = Event::Battle;
+    e.from = from;
+    std::memcpy(&e.transaction, p, 4);
+    e.data.assign(p + 4, p + len);
+    g_events.push_back(std::move(e));
+}
+
 void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
     switch (kind) {
+        case T_BATTLE:
+            if (c.accepted) QueueBattle(c.dpid, p, len);
+            return;
         case T_FINAL_TANK: {
             uint32_t report[2];
             if (!c.accepted || !c.mission || c.finalTank || len!=sizeof report) return;
@@ -617,6 +633,9 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
 
 void ClientHandleFrame(uint32_t kind, const uint8_t* p, uint32_t len) {
     switch (kind) {
+        case T_BATTLE:
+            QueueBattle(g_hostDpid, p, len);
+            return;
         case T_MISSION:
         case T_MISSION_CANCEL: {
             if (kind == T_MISSION ? (len <= 4 || len > 4 + kMaxMission) : len != 4) return;
@@ -1056,6 +1075,11 @@ void DispatchEvents() {
                 }
                 break;
             }
+            case Event::Battle: // a note from an earlier mission is stale
+                if (e.transaction && g_receiveBattle &&
+                    e.transaction == (g_role == Role::Host ? g_activeMission : g_hostConn.mission))
+                    g_receiveBattle(e.from, e.data.data(), static_cast<uint32_t>(e.data.size()));
+                break;
             case Event::MissionCancel:
                 if (g_hostConn.mission == e.transaction) {
                     g_hostConn.mission = 0;
@@ -1621,6 +1645,20 @@ bool NetLanSendMission(uint32_t dpid, const void* bytes, uint32_t size) {
     QueueFrame(*c, T_MISSION, &c->mission, sizeof(c->mission), bytes, size);
     if (c->dead) g_missionFailed = true;
     return !c->dead;
+}
+
+void NetLanSetBattleCallback(void (*receive)(uint32_t, const void*, uint32_t)) { g_receiveBattle = receive; }
+
+void NetLanSendBattle(const void* bytes, uint32_t size, uint32_t except) {
+    if (!bytes || !size || size > kMaxBattle) return;
+    if (g_role == Role::Client) {
+        if (g_hostConn.mission) QueueFrame(g_hostConn, T_BATTLE, &g_hostConn.mission, 4, bytes, size);
+        return;
+    }
+    if (g_role != Role::Host || !g_activeMission) return;
+    for (auto& c : g_clients)
+        if (c.accepted && !c.dead && c.mission == g_activeMission && c.dpid != except)
+            QueueFrame(c, T_BATTLE, &c.mission, 4, bytes, size);
 }
 
 int NetLanMissionReady() {

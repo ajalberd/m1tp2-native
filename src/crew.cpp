@@ -2,6 +2,7 @@
 #include "patch.h"
 #include "common.h"
 #include "campaign_hud.h"
+#include "coop_field.h"
 #include "net_lan.h"
 #include "proving_grounds.h"
 #include "overlay_ui.h"
@@ -18,12 +19,13 @@ struct Tank {
     bool tracking{}, fired{};
     Member roster[4]{};
     Skills skill{};
-    Performance activity{};
+    Performance activity{}, away{}; // away: done on a wingman's PC
     int earned[4]{};
 };
 Tank tanks[4];
 CampaignSnapshot before;
 bool active,finished,trial;
+Performance last; // sent to the host
 const char* roles[]={"Commander","Gunner","Driver","Loader"};
 const char* grades[]={"Poor","Good","Professional","Excellent"};
 bool valid(unsigned p) { return p>=0x10000 && p<0x80000000; }
@@ -40,13 +42,15 @@ bool read(const uint8_t* camp,int index,Member* row) {
     }
     return true;
 }
-void sample(Tank& t,unsigned p,unsigned td,unsigned now) {
+void living(Tank& t,unsigned td) {
     unsigned mask=0;
     for(int i=0;i<4;i++) if (mem<int>(td+seat(i))!=-1) mask|=8u>>i;
-    if (mask!=t.living) {
-        t.living=mask;
-        t.skill=effective(t.roster,mask);
-    }
+    if (mask==t.living) return;
+    t.living=mask;
+    t.skill=effective(t.roster,mask);
+}
+void sample(Tank& t,unsigned p,unsigned td,unsigned now) {
+    living(t,td);
     auto& reload=mem<unsigned>(p+0x144);
     int selected=mem<int>(td+0x80);
     bool main=selected>=22 && selected<=25;
@@ -94,7 +98,7 @@ void sample(Tank& t,unsigned p,unsigned td,unsigned now) {
 // initial roster generation and non-campaign platoons unchanged.
 void __cdecl replace(uint8_t* dest,unsigned slot,unsigned role,unsigned source) {
     reinterpret_cast<decltype(&replace)>(0x4538d0)(dest,slot,role,source);
-    if (slot>=4 || role>=4 || !g_cfg.individualCrew || NetLanSessionActive()) return;
+    if (slot>=4 || role>=4 || !g_cfg.individualCrew) return;
     auto camp=CampaignRoster();
     if (!camp || dest!=camp+offset(slot,role)) return;
     Member m;
@@ -117,10 +121,11 @@ void reset() {
     for(auto& t:tanks) t=Tank{};
     active=finished=trial=false;
     before={};
+    last={};
 }
 void start() {
     reset();
-    if (NetLanSessionActive()) return;
+    if (NetLanSessionActive() && !NetLanIsHost()) return; // the host sends the crews
     if (range::automated() && range::active()) {
         // Optional isolated practice fixture. Never read or write the campaign.
         char text[12]{};
@@ -140,8 +145,26 @@ void start() {
     }
     active=true;
 }
+// A wingman's PC has no campaign. Its crews come from the host.
+void enlist() {
+    const auto* sent=coop::platoon();
+    if (active || !sent || !sent->crews || !g_cfg.individualCrew) return;
+    for (int i=0;i<4;i++) std::memcpy(tanks[i].roster,sent->roster[i],sizeof tanks[i].roster);
+    active=true;
+}
+void report(unsigned now) {
+    static unsigned next;
+    if (int(next-now)>0 && next-now<=100) return;
+    next=now+100;
+    const unsigned slot=(mem<unsigned>(addr::g_LocalMachineId)&0xff)-1;
+    if (slot>=4 || !tanks[slot].id || !std::memcmp(&last,&tanks[slot].activity,sizeof last)) return;
+    last=tanks[slot].activity;
+    coop::shareCrew(slot,last);
+}
 void frame() {
-    if (!active || !g_stats.inGlide3D || NetLanSessionActive() ||
+    const bool coopBattle=NetLanSessionActive();
+    if (coopBattle && !NetLanIsHost() && g_stats.inGlide3D) enlist();
+    if (!active || !g_stats.inGlide3D ||
         !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     auto now=mem<unsigned>(addr::g_GameTicks);
     int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
@@ -159,16 +182,28 @@ void frame() {
         }
         if (slot>=4 || !id) continue;
         auto& t=tanks[slot];
-        if (t.id && t.id!=id) continue;
+        const bool alive=mem<uint8_t>(td+0x30);
+        if (t.id && t.id!=id) {
+            if (!coopBattle || !alive) continue;
+            // Its player has taken over, or the AI has.
+            LogPrintf("[CREW] Tank %u is now %08X, was %08X\n",slot+1,id,t.id);
+            t.id=id;
+            t.tracking=t.fired=false;
+            t.previous=-1;
+            t.reloadEnd=0;
+        }
         if (!t.id) {
             t.id=id;
             t.skill=effective(t.roster);
             LogPrintf("[CREW] slot=%u id=%u commander=%d gunner=%d driver=%d loader=%d morale=%d\n",
                       slot+1,id,t.skill.commander,t.skill.gunner,t.skill.driver,t.skill.loader,t.skill.morale);
         }
-        if (mem<uint8_t>(td+0x30)) sample(t,p,td,now);
+        // The PC that owns a tank keeps its crew's record.
+        if (alive && (!coopBattle || id>>24==(mem<unsigned>(addr::g_LocalMachineId)&0xff))) sample(t,p,td,now);
+        else if (alive) living(t,td);
         // A lost vehicle can still have surviving crew. Debrief checks the native status.
     }
+    if (coopBattle && !NetLanIsHost()) report(now);
 }
 const Skills* skills(unsigned id) {
     auto t=find(id);
@@ -186,18 +221,26 @@ void hit(unsigned shooter,unsigned target,int weapon) {
 }
 void fireOut(unsigned id) { if(auto t=find(id)) ++t->activity.saves; }
 
+bool rosters(Member out[4][4]) {
+    if (!active) return false;
+    for (int i=0;i<4;i++) std::memcpy(out[i],tanks[i].roster,sizeof tanks[i].roster);
+    return true;
+}
+void hear(unsigned slot,const Performance& p) { if (active && slot<4 && p.valid()) tanks[slot].away=p; }
+
 void finish(uint8_t* camp,bool won,bool kia) {
     if (!active || trial) return;
     active=false;
     CampaignSnapshot after;
     CampaignGetSnapshot(after);
-    if (!camp || kia || NetLanSessionActive() || camp!=CampaignRoster() || !after.valid ||
+    if (!camp || kia || camp!=CampaignRoster() || !after.valid ||
         after.repairKey!=before.repairKey || after.totalBattles!=before.totalBattles+1) return;
     int total=0;
     for (int i=0;i<4;i++) {
         Tank& t=tanks[i];
         Member row[4];
         if (!t.id || !read(camp,i,row)) continue;
+        t.activity=t.activity.plus(t.away);
         for(int j=0;j<4;j++) {
             if (!(t.living&(8u>>j))) continue;
             auto gain=reward(camp+offset(i,j),t.roster[j],i,j,t.activity.bonus(j,won));

@@ -268,7 +268,7 @@ void newBattle() {
     hitList.clear();
     built=false;
     std::fill_n(dugGroups,maxDug,0u);
-    if (NetLanSessionActive() || !CampaignIsActive()) return;
+    if (!CampaignIsActive()) return;
     for (int i=0;i<planned.count;i++) {
         elements.push_back({Crew::Rifles,i});
         elements.push_back({Crew::Mg,i});
@@ -278,7 +278,7 @@ void newBattle() {
 }
 
 bool beginSpawn(int platoon,int& x,int& z,int& tx,int& tz) {
-    if (next>=elements.size() || NetLanSessionActive()) return false;
+    if (next>=elements.size()) return false;
     const auto& e=elements[next];
     if (platoon!=row(e)) return false;
     if (e.crew==Crew::Trench) {
@@ -312,7 +312,7 @@ void endSpawn(uint32_t group) {
 }
 
 void spawned(int x,int z,uint32_t group) {
-    if (NetLanSessionActive() || !CampaignIsActive() || range::active()) return;
+    if (!CampaignIsActive() || range::active()) return;
     for (int i=0;i<planned.dugCount;i++) {
         const auto& d=planned.dug[i];
         if (dugGroups[i] || !d.vehicles || x!=cell(d.x)*25600 || z!=cell(d.z)*25600) continue;
@@ -459,7 +459,22 @@ bool hold(uint32_t p) {
     return false;
 }
 
+// The guns follow what the crews aim at. Every PC in a co-op battle draws this for itself.
+static void traverse(unsigned now) {
+    for (auto& s:bunker::sites) {
+        if (s.destroyed()) continue;
+        if (s.stunned && !s.suppressed(now)) s.stunned=false;
+        auto p=object(s.id);
+        auto target=p ? object(mem<unsigned>(p+0x88)) : 0;
+        if (target) s.track(position(target,1.2f),now);
+    }
+}
+
 void frame() {
+    if (NetLanSessionActive() && !NetLanIsHost()) {
+        if (g_stats.inGlide3D && !bunker::sites.empty()) traverse(mem<unsigned>(addr::g_GameTicks));
+        return;
+    }
     if (!range::active() && g_stats.inGlide3D && CampaignIsActive() && !NetLanSessionActive() &&
         object(mem<unsigned>(addr::g_PlayerVehicleId))) {
         shell(mem<unsigned>(addr::g_GameTicks));
@@ -476,13 +491,7 @@ void frame() {
     }
     const auto now=mem<unsigned>(addr::g_GameTicks);
     watchFlanks(now);
-    for (auto& s:bunker::sites) {
-        if (s.destroyed()) continue;
-        if (s.stunned && !s.suppressed(now)) s.stunned=false;
-        auto p=object(s.id);
-        auto target=p ? object(mem<unsigned>(p+0x88)) : 0;
-        if (target) s.track(position(target,1.2f),now);
-    }
+    traverse(now);
 }
 
 void bunkerStruck(uint32_t shelter,bool light) {

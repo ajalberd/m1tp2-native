@@ -77,6 +77,17 @@ bool ReceiveMission(const void* data, uint32_t size) {
     return intact && !(g_missions == 2 && g_localDpid == g_hostDpid + 1) && g_missions != 3;
 }
 
+int g_notes = 0, g_everyone = 0, g_wrongNotes = 0;
+void ReceiveBattle(uint32_t from, const void* data, uint32_t size) {
+    uint32_t note[2]{};
+    CHECK(GetCurrentThreadId() == g_mainThread && size == sizeof note, "battle note size %u", size);
+    std::memcpy(note, data, sizeof note);
+    ++g_notes;
+    if (NetLanIsHost()) { if (note[0] != from) ++g_wrongNotes; }
+    else if (note[0] == 1) ++g_everyone;
+    else if (note[0] != 2 || note[1] == g_localDpid) ++g_wrongNotes; // meant for everyone else
+}
+
 void ResetCampaign() {
     CHECK(GetCurrentThreadId() == g_mainThread, "wrong reset thread");
     ++g_resets;
@@ -173,6 +184,8 @@ void __cdecl StubApp(const uint32_t* msg, uint32_t len, uint32_t from, uint32_t 
             api.Send(-1, 0, ack, sizeof(ack));
             // Final tank report: first valid report wins; subsequent duplicate is ignored.
             NetLanSubmitTank(1u | (1u << 3));
+            const uint32_t note[2] = { g_localDpid, 0 };
+            NetLanSendBattle(note, sizeof note);
             NetLanSubmitTank(3u | (0xFu << 2));
             break;
         }
@@ -296,6 +309,14 @@ int RunHost(int expectClients) {
         return true;
     });
     CHECK(reported, "final tank reports missing or overwritten");
+    CHECK(PumpUntil(5000, [&] { return g_notes >= expectClients; }) && g_notes == expectClients && !g_wrongNotes,
+          "battle notes %d/%d, %d wrong", g_notes, expectClients, g_wrongNotes);
+    for (int i = 0; i < status.numPlayers; ++i) {
+        const uint32_t note[2] = { 2, status.players[i].dpid };
+        if (!status.players[i].isLocal) NetLanSendBattle(note, sizeof note, status.players[i].dpid);
+    }
+    const uint32_t everyone[2] = { 1, 0 };
+    NetLanSendBattle(everyone, sizeof everyone);
 
     // 3D sim traffic: 2000 broadcast sim packets of mixed size, drained through the sim hook.
     for (int i = 0; i < 2000; ++i) {
@@ -368,6 +389,8 @@ int RunClient(const char* name, int expectPeers, bool leaveFirst) {
     bool simOk = PumpUntil(20000, [&] { return g_sim >= wantSim && g_chat >= expectPeers; });
     CHECK(simOk, "client got sim %d/%d chat %d/%d", g_sim, wantSim, g_chat, expectPeers);
 
+    CHECK(PumpUntil(5000, [] { return g_everyone >= 1; }) && g_everyone == 1 && g_notes == expectPeers + 1 && !g_wrongNotes,
+          "battle notes %d, %d to everyone, %d wrong", g_notes, g_everyone, g_wrongNotes);
     if (leaveFirst) {
         PumpFor(1000);
         api.Leave();
@@ -474,6 +497,7 @@ int main(int argc, char** argv) {
     g_mainThread = GetCurrentThreadId();
     NetLanSetCampaignCallbacks(ReceiveMission, ResetCampaign);
     NetLanSetClientLeftCallback(OnClientLeft);
+    NetLanSetBattleCallback(ReceiveBattle);
 
     if (mode == "host-silent") {
         std::snprintf(g_role, sizeof(g_role), "HOST2");

@@ -304,6 +304,7 @@ bool prepareBunkerDrill(void* vehicle);
 // Sound of an MG bunker, in campaign battles too.
 void nestShot(uint32_t shooter, int weapon);
 void bunkerHit(unsigned round,uint32_t shelter);
+void strikeBunker(uint32_t shelter,int ammo,unsigned round); // what the hit does, on the host in co-op
 bool automated();
 bool captureFrame();
 void shot(uint32_t shooter, uint32_t projectile, int weapon);

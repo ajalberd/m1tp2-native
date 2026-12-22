@@ -54,6 +54,10 @@ def launch(folder, role, port, args, tank):
                SDL_AUDIO_DRIVER="dummy")
     if args.casualty:
         env["M1TP2_LAN_CASUALTY"] = "1"
+    if args.field:
+        env["M1TP2_LAN_FIELD"] = "1"
+    if args.damage:
+        env["M1TP2_LAN_DAMAGE"] = "1"
     if tank == args.mute_tank:
         env["M1TP2_LAN_MUTE"] = "1"
     info = subprocess.STARTUPINFO()
@@ -69,6 +73,10 @@ def main():
     parser.add_argument("--binaries", type=Path, default=ROOT / "build")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--casualty", action="store_true", help="check a remote Tank 2 crew loss at debrief")
+    parser.add_argument("--field", action="store_true",
+                        help="play attacks: Tank 2 breaks a bunker, then the main objective falls on every PC")
+    parser.add_argument("--damage", action="store_true",
+                        help="burn, wear and shoot vehicles across PCs, then check what each PC and the campaign keep")
     parser.add_argument("--drop-tank", type=int, choices=(2, 3, 4), default=0,
                         help="kill this client mid-battle in op 1 to verify disconnect -> AI handoff")
     parser.add_argument("--freeze", action="store_true",
@@ -127,7 +135,7 @@ def main():
                     for t, r in enumerate(roles, 1)
                 )
                 if all_live:
-                    time.sleep(2.0)
+                    time.sleep(6.0 if args.damage else 2.0)
                     if args.freeze:
                         freeze(procs[drop_role])
                     else:
@@ -175,7 +183,7 @@ def main():
                 lines = dest.read_text(encoding="cp1252", errors="replace")
                 print(f"{role} exit {procs[role].returncode}  {dest}")
                 for line in lines.splitlines():
-                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]")):
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[CREW]", "[TACTICS]", "[DIRECTOR] Hold")):
                         print(line)
                 if args.drop_tank and tank == args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
@@ -198,7 +206,37 @@ def main():
                             passed &= lines.count(f"No report from Tank {args.mute_tank} ") == 2
                         if args.casualty:
                             passed &= "Host confirmed remote gunner casualty" in lines
+                passed &= "DIFFERS FROM THE HOST" not in lines and "invalid battlefield" not in lines
+                if tank != 1 and tank != args.drop_tank:
+                    # Two battles, or the one that a drop test plays.
+                    passed &= lines.count("matches the host") >= (1 if args.drop_tank else 2)
+                if args.field and tank != args.drop_tank:
+                    if "sees the main objective taken" not in lines:
+                        print(f"{role} never saw a main objective taken (see how many objectives the host sent)")
+                        passed = False
+                    if tank == 2:
+                        passed &= "Tank 2 broke bunker" in lines
+                wants = ["[COMBAT-AI] Ballistics tables ENHANCED", "[DAMAGE] Enhanced damage on"]
+                wants += ["[TACTICS] Local"] if tank == 1 else ["[FIELD] Received crews=1"]
+                if args.drop_tank and args.damage:
+                    # The frozen tank was burning. The AI must take it over with its wear.
+                    wants += ["From its owner: id=02"] if tank == 1 else []
+                elif args.damage:
+                    wants += {1: ["From its owner: id=02", "burning", "fire out", "Hit from another PC: id=01"],
+                              2: ["From its owner: id=01", "abandoned", "Tank 2 starts with wear"]}.get(tank, ["From its owner: id=02"])
+                    if tank == args.players:
+                        wants.append(f"Hit from another PC: id=0{tank}")
+                    if tank == 1:
+                        wants.append(f"Confirmed Tank {args.players} status=3")
+                if args.drop_tank and args.damage and tank == 1 and "/   0 with suppression repairs" in lines:
+                    print("The burnt tank's wear was not saved")
+                    passed = False
+                for want in wants:
+                    if want not in lines:
+                        print(f"{role} log lacks: {want}")
+                        passed = False
                 if tank != 1:
+                    passed &= "[TACTICS] Local" not in lines
                     passed &= not any((folder / name).exists() for name in (
                         "m1tp2_dynamic_campaign.bin", "m1tp2_theater_state.bin", "m1tp2_repairs.bin"))
                     passed &= (folder / "pltrcd.dat").read_bytes() == bytes(8 * 0x508)

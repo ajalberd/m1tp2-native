@@ -9,7 +9,7 @@
 namespace m1::netproto {
 
 constexpr char     kMagic[8]      = { 'M','1','T','P','L','A','N','1' };
-constexpr uint32_t kProtoVersion  = 4;
+constexpr uint32_t kProtoVersion  = 5;
 constexpr int      kMaxPlayers    = 5; // host + 3 wingmen (Tanks 2-4) + optional OPFOR
 constexpr int      kNameLen       = 32;
 constexpr int      kBuildLen      = 24; // build ID, e.g. "1613462" or "1613462-dirty"

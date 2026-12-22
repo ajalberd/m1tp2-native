@@ -55,10 +55,8 @@ std::string nextText() {
     });
     return text;
 }
-void complete(int i) {
-    now.done[i] = true;
+void announce(int i) {
     const auto& g = planned.goals[i];
-    if (g.kind == Kind::Main) now.banked = true;
     std::string text = "Objective " + std::to_string(i + 1) + " complete: ";
     if (g.kind == Kind::Main) text += std::string(g.name) + " taken. Mission won" +
         (planned.sites() ? ", " + worth(planned, i) : std::string()) + ".";
@@ -67,8 +65,8 @@ void complete(int i) {
     if (now.all(planned)) text += "\nAll objectives complete.";
     else text += (now.banked ? "\nEnd the mission here or push on: " : "\nNext: ") + nextText();
     if (g.kind == Kind::Main && !now.all(planned) && planned.sites())
-        text += "\nLose the platoon and the sector stays contested.\nCtrl+A calls an ammo truck, " +
-                std::to_string(dynamic::spending::kResupplyCp) + " CP.";
+        text += "\nLose the platoon and the sector stays contested." + (NetLanSessionActive() ? std::string() :
+                "\nCtrl+A calls an ammo truck, " + std::to_string(dynamic::spending::kResupplyCp) + " CP.");
     OverlayShowToast(text.c_str(), g.kind == Kind::Main ? 14000 : 10000);
     // The game itself says "objectives achieved" as the battle ends, so the last one gets the other line.
     RadioObjectiveComplete(g.kind == Kind::Main && !now.all(planned));
@@ -77,6 +75,13 @@ void complete(int i) {
     // Let the game offer the way out soon after the last one.
     if (now.all(planned)) mem<unsigned>(kNextCheck) = mem<unsigned>(addr::g_GameTicks) + 400;
 }
+void complete(int i) {
+    now.done[i] = true;
+    if (planned.goals[i].kind == Kind::Main) now.banked = true;
+    announce(i);
+}
+// The host scores a co-op battle.
+bool follower() { return NetLanSessionActive() && !NetLanIsHost(); }
 void check() {
     int dead = 0, total = 0, enemies = 0;
     vehicles([&](uint32_t p, bool blue, bool alive) {
@@ -105,9 +110,10 @@ void score(bool final) {
     reinterpret_cast<void(__cdecl*)()>(kScore)();
     if (!active()) return;
     const bool stock = mem<int>(kBlueWon) != 0;
-    check();
+    if (!follower()) check();
+    else if (!now.banked) { mem<int>(kBlueWon) = mem<int>(kPlayerWon) = 0; return; }
     // The stock rule can be met first, when a mission doesn't ask for a clear circle.
-    if (const int i = planned.main(); stock && i >= 0 && !now.done[i]) complete(i);
+    if (const int i = planned.main(); stock && !follower() && i >= 0 && !now.done[i]) complete(i);
     if (!now.banked) return;
     // Hold back the "mission complete" question while there is more to do. Leaving, or losing
     // the platoon, still counts as a win.
@@ -160,12 +166,20 @@ void __cdecl drawMapUnits(void* surface, int who) {
 }
 } // namespace
 
-bool active() { return planned.count && !range::active() && CampaignIsActive() && !NetLanSessionActive(); }
+bool active() { return planned.count && !range::active() && (CampaignIsActive() || follower()); }
 bool banked() { return planned.count && now.banked; }
 void newBattle() { now = {}; lastLook = 0; }
 
+void follow(const Plan& plan, const Progress& progress) {
+    const bool known = planned.count == plan.count;
+    const auto before = now;
+    planned = plan;
+    now = progress;
+    for (int i = 0; known && i < plan.count; ++i) if (now.done[i] && !before.done[i]) announce(i);
+}
+
 void frame() {
-    if (!active() || !g_stats.inGlide3D || now.all(planned)) return;
+    if (!active() || follower() || !g_stats.inGlide3D || now.all(planned)) return;
     const unsigned t = mem<unsigned>(addr::g_GameTicks);
     if (t < 500) { lastLook = 0; return; }
     if (t < lastLook + 100) return;

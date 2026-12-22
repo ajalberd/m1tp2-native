@@ -142,6 +142,7 @@ struct InfraWorld {
             t.wires.clear();
         }
         fieldworks::active.clear();
+        fieldworks::fromMap=0;
         bunker::sites.clear();
         hvCorridors.clear();
         totalPylons = totalPoles = totalPumpjacks = totalDerricks = totalFlares = totalWires = 0;
@@ -1058,7 +1059,7 @@ void WorldDynamicEnhanceRelief() {
     using namespace world_dyn;
     if (mem<int>(addr::g_WorldTileSize) != int(kTileM * kUnits)) return;
     int* heights = &mem<int>(addr::g_WorldHeights);
-    if (g_cfg.terrainRelief <= 0 || NetLanSessionActive()) {
+    if (g_cfg.terrainRelief <= 0) {
         updateSectorElevationStats();
         return;
     }
@@ -1693,7 +1694,7 @@ static std::vector<PlannedRoad> planRoadNetwork(TerrainQuery terrain) {
 
 void WorldDynamicBuildRoadSpurs(TerrainQuery terrain) {
     using namespace world_dyn;
-    if (!g_cfg.smartRoads || !terrain || NetLanSessionActive()) return;
+    if (!g_cfg.smartRoads || !terrain) return;
     auto planned = planRoadNetwork(terrain);
     if (planned.empty()) return;
 
@@ -1712,9 +1713,27 @@ void WorldDynamicBuildRoadSpurs(TerrainQuery terrain) {
     }
 }
 
+namespace world_dyn {
+static uint32_t fnv(uint32_t h, const void* p, size_t n) {
+    for (auto b = static_cast<const uint8_t*>(p); n--; ++b) h = (h ^ *b) * 16777619u;
+    return h;
+}
+static uint32_t groundHash = 0;
+} // namespace world_dyn
+
+uint32_t WorldDynamicGround() { return world_dyn::groundHash; }
+
 void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
     using namespace world_dyn;
-    if ((!g_cfg.expandedTowns && !g_cfg.smartRoads) || !terrain || NetLanSessionActive()) return;
+    // Relief, towns and roads are final here. The buildings added below join the checksum.
+    const int roads = std::clamp(mem<int>(addr::g_RoadCount), 0, 4096), towns = std::clamp(mem<int>(addr::g_TownCount), 0, 30);
+    const uint32_t relief = fnv(2166136261u, &mem<int>(addr::g_WorldHeights), 4 * kVerts * kVerts);
+    const uint32_t woods = fnv(relief, &mem<int>(addr::g_WorldTerrainGrid), 8 * kGrid * kGrid);
+    const uint32_t places = fnv(woods, &mem<int>(addr::g_TownList), 12 * towns);
+    groundHash = fnv(places, &mem<int>(addr::g_RoadSegments), 20 * roads);
+    LogPrintf("[WORLD-DYN] Ground checksum: relief %08X, woods %08X, %d towns %08X, %d roads %08X\n", relief, woods, towns, places,
+              roads, groundHash);
+    if ((!g_cfg.expandedTowns && !g_cfg.smartRoads) || !terrain) return;
     if (mem<int>(addr::g_WorldTileSize) != int(kTileM * kUnits)) return;
 
     const float x0 = float(mem<int>(addr::g_WorldOriginX)) / kUnits;
@@ -1782,7 +1801,9 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
         int tt = terrain(x256, z256);
         if (tt == 7 || tt == 11 || tt == 12 || IsDenseForest(tt)) return false;
         if (pointNearAnyBuilding(wx, wz, 8.f)) return false;
-        spawnBldg(id, x256, z256, degToBam(deg));
+        const int added[] = {id, x256, z256, degToBam(deg)};
+        groundHash = fnv(groundHash, added, sizeof added);
+        spawnBldg(id, x256, z256, added[3]);
         return true;
     };
 
@@ -2128,6 +2149,8 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
     const float spanM = kGrid * kTileM;
 
     fieldworks::active=fieldworks::load(VfsFieldworksPath(),infra.x0,infra.z0,spanM);
+    fieldworks::fromMap=fieldworks::active.size();
+    ++fieldworks::loads;
     if (!fieldworks::active.empty()) LogPrintf("[FIELDWORKS] Loaded %u placements\n",unsigned(fieldworks::active.size()));
 
     // Upload the 65x65 sector heightfield as a smooth R32F texture so ground & thin 14m roads

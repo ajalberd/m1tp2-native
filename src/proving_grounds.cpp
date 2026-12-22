@@ -1,5 +1,6 @@
 #include "bunker.h"
 #include "strongpoint.h"
+#include "coop_field.h"
 #include "fieldworks.h"
 #include "spatial_audio.h"
 #include "range_controls.h"
@@ -421,18 +422,28 @@ void bunkerHit(unsigned round,uint32_t shelter) {
     int ammo=mem<int>(round+0x74);
     const auto effect=bunker::effect(ammo,s.friendly);
     if (effect==bunker::Effect::None || s.destroyed()) return;
-    auto p=object(s.id);
-    if (!p || mem<int>(p+0x38)!=13) return;
-    unsigned now=mem<unsigned>(addr::g_GameTicks);
-    const bool guarded=active() && setup.targets;
-    const bool light=effect==bunker::Effect::Suppress;
-    if (light) {
+    // Each PC flies its own rounds. The others only see them stop.
+    if (NetLanSessionActive() && mem<unsigned>(round)>>24!=mem<unsigned>(addr::g_LocalMachineId)) return;
+    if (effect==bunker::Effect::Suppress) {
         // Only fire from the front arc comes through the slit.
         plants::Vec from;
         if (!RadioShooterPosition(round,from.x,from.z)) return;
         from.y=s.base.y+bunker::Site::sightY;
         if (!s.covers(from)) return;
     }
+    if (!coop::reportHit(shelter,ammo)) strikeBunker(shelter,ammo,mem<unsigned>(round));
+}
+void strikeBunker(uint32_t shelter,int ammo,unsigned round) {
+    auto* struck=bunker::find(shelter);
+    if (!struck) return;
+    auto& s=*struck;
+    const auto effect=bunker::effect(ammo,s.friendly);
+    if (effect==bunker::Effect::None || s.destroyed()) return;
+    auto p=object(s.id);
+    if (!p || mem<int>(p+0x38)!=13) return;
+    unsigned now=mem<unsigned>(addr::g_GameTicks);
+    const bool guarded=active() && setup.targets;
+    const bool light=effect==bunker::Effect::Suppress;
     const bool already=s.stunned && s.suppressed(now);
     s.strike(ammo,now,guarded);
     if (light && already) return;
@@ -445,6 +456,10 @@ void bunkerHit(unsigned round,uint32_t shelter) {
             mem<uint8_t>(td+0x30)=0;
             mem<unsigned>(p+0x138)=now;
             mem<int>(p+0x3c)=-1;
+            if (NetLanSessionActive()) { // full state to the other PCs now
+                mem<int>(p+0x150)=mem<int>(p+0x14c)=0;
+                reinterpret_cast<void(__cdecl*)(uint32_t)>(0x458150)(p);
+            }
         }
     }
     if (!active()) return strongpoint::bunkerStruck(shelter,light);
@@ -460,7 +475,7 @@ void bunkerHit(unsigned round,uint32_t shelter) {
     std::snprintf(entry.text,sizeof entry.text,"%s > %s bunker  |  %s",weapon,s.reinforced?"AT":"MG",
         s.destroyed()?"destroyed":breached?"damaged, suppressed 8 s":light?"suppressed 4 s":"suppressed 8 s");
     LogPrintf("[RANGE] t=%u %s\n",now,entry.text);
-    record(event,p,0,mem<unsigned>(round),ammo);
+    record(event,p,0,round,ammo);
 }
 
 static plants::Vec centre(uint32_t p) {

@@ -1897,7 +1897,7 @@ static void checkTerrainRelief() {
                 heights[vz * 65 + vx] = 60 * 256;
     };
 
-    // Stock mode (0) and LAN mode must leave heights untouched
+    // Stock mode (0) must leave heights untouched
     seedFlat();
     g_cfg.terrainRelief = 0;
     WorldDynamicEnhanceRelief();
@@ -1905,10 +1905,15 @@ static void checkTerrainRelief() {
 
     seedFlat();
     g_cfg.terrainRelief = 1;
+    // Every PC in a co-op battle builds the same ground as a solo battle does.
+    WorldDynamicEnhanceRelief();
+    const std::vector<int> solo(heights, heights + 65 * 65), woods(terrain, terrain + 64 * 64 * 2);
+    seedFlat();
     lan = true;
     WorldDynamicEnhanceRelief();
-    assert(heights[10 * 65 + 10] == (80 + ((10 + 10) % 3)) * 256);
     lan = false;
+    assert(std::equal(solo.begin(), solo.end(), heights) && std::equal(woods.begin(), woods.end(), terrain));
+    assert(heights[10 * 65 + 10] != (80 + ((10 + 10) % 3)) * 256);
 
     for (int mode : {1, 2}) {
         seedFlat();
@@ -3052,7 +3057,7 @@ int main(int argc, char** argv) {
     driving::installed = true;
     assert(driving::crossableTreelines() && !GlideSkipForestDecal(6));
     lan = true;
-    assert(!driving::crossableTreelines());
+    assert(driving::crossableTreelines()); // every PC drives the same way
     lan = false;
     g_pass = WorldPass::Opaque;
     assert(GlideSkipForestDecal(6) && GlideSkipForestDecal(10) && !GlideSkipForestDecal(7));

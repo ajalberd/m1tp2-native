@@ -27,6 +27,8 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain);
 
 // Phase B2: High-voltage transmission corridors (with forest cuts) & roadside utility poles.
 unsigned BlastTexture(); // stock explosion frames, zero when the game art is missing
+// Checksum of the relief, forests, towns, roads and added buildings of the loaded world.
+uint32_t WorldDynamicGround();
 void WorldInfraInit();
 void WorldInfraShutdown();
 bool WorldInfraReady();

@@ -1,5 +1,6 @@
 #include "bunker.h"
 #include "fieldworks.h"
+#include "coop_field.h"
 #include "net_lan.h"
 #include "proving_grounds.h"
 #include "radio_chatter.h"
@@ -1062,7 +1063,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     if (bunker::find(target)) return;
     uint32_t site = reinterpret_cast<uint32_t>(__builtin_return_address(0)) - 5;
     const uint8_t* v = FindObject(static_cast<int32_t>(target));
-    if (v && ObjType(v) == 13 && !fieldworks::active.empty() && !NetLanSessionActive()) {
+    if (v && ObjType(v) == 13 && !fieldworks::active.empty()) {
         if (const auto* round = FindObject(static_cast<int32_t>(proj))) {
             auto at = [](const uint8_t* p) {
                 return plants::Vec{Rd<int32_t>(p,0x40)/256.f, 0, Rd<int32_t>(p,0x48)/256.f};
@@ -1076,10 +1077,13 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     bool aliveBefore = v && AliveOf(v);
     uint32_t dmgBefore = v ? DamageOf(v) : 0;
     range::Hit impact{};
-    bool direct = site == 0x409837 && a7 == 7 && a2<69 && int(a6)>=0;
+    // In co-op a hit on another PC's vehicle is forwarded there. It arrives through a message site.
+    const bool relayed = NetLanSessionActive() && site != 0x409837 && site != kApplyHitSplashSite;
+    const bool mine = !NetLanSessionActive() || IsLocal(target);
+    bool direct = (site == 0x409837 || relayed) && a7 == 7 && a2<69 && int(a6)>=0;
     // Offset that decides the armor face. The real one still places the hit and picks the armor panel.
     uint32_t fx = a3, fy = a4, fz = a5;
-    if (site == 0x409837 && v && !NetLanSessionActive()) {
+    if (site == 0x409837 && v) {
         const auto* round = FindObject(static_cast<int32_t>(proj));
         shape::V3 o{double(int(a3)), double(int(a4)), double(int(a5))};
         bool turned = CoverLongHit(proj, target, fx, fy, fz);
@@ -1101,7 +1105,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
             fx = off(o.x); fz = off(o.z);
         }
     }
-    bool inspect = (range::active() || (direct && damage::enabled())) && v && aliveBefore &&
+    bool inspect = mine && (range::active() || (direct && damage::enabled())) && v && aliveBefore &&
                    (ObjType(v) == 1 || (range::active() && (ObjType(v) == 9 || ObjType(v) == 14)));
     if (inspect) {
         impact.projectile = proj;
@@ -1116,6 +1120,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
         if (direct && damage::enabled()) {
             auto& d=impact.detail;
             d.direct=true;
+            d.relayed=relayed;
             d.travel=int(a6);
             d.dx=int(a3);
             d.dz=int(a5);
@@ -1137,7 +1142,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     int32_t* killRow = nullptr;
     int32_t killChance = 0;
     if (direct && v && aliveBefore && damage::tankRound(int(a2)) && (ObjType(v)==9 || ObjType(v)==14) &&
-        Rd<uint32_t>(v,0x74) < uint32_t(addr::kUnitTypeCount) && !NetLanSessionActive()) {
+        Rd<uint32_t>(v,0x74) < uint32_t(addr::kUnitTypeCount) && mine) {
         killRow = &mem<int32_t>(0x479a74 + Rd<uint32_t>(v,0x74)*128);
         killChance = std::exchange(*killRow, 100);
     }
@@ -1153,6 +1158,12 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
                                  site == kApplyHitSplashSite, aliveBefore, dmgBefore, simulatedDamage, impact.detail.penetrated && !impact.protectedHit);
 }
 
+// A shot from under a net gives the place away, on every PC.
+void giveAway(const uint8_t* s) {
+    const float x = Rd<int32_t>(s,0x40)/256.f, z = Rd<int32_t>(s,0x48)/256.f;
+    if (fieldworks::reveal(x, z, mem<uint32_t>(addr::g_GameTicks))) coop::shareShot(x, z);
+}
+
 // SpawnShell(..., param_7 = firing Vehicle*, ...): remember the shooter while the shell object is created.
 void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4,
                              uint32_t a5, uint32_t shooterVeh, uint32_t a7, uint32_t a8) {
@@ -1162,8 +1173,8 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     g_currentAmmo = static_cast<int>(a7);
     // a5 is the range on the sight. Leave it alone: every gun, coax included, fires at the lased range.
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
-    if (g_shellAllocated && Valid(s))
-        fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
+    if (g_shellAllocated && Valid(s)) giveAway(s);
+    if (g_shellAllocated && damage::tankRound(int(a7))) coop::shareFlash(uint32_t(g_currentShooter));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
     // Its nested SpawnObject callback confirms the shot survived pool pressure.
     const auto* fort = bunker::beltFed(a7) ? bunker::find(unsigned(g_currentShooter)) : nullptr;
@@ -1183,8 +1194,7 @@ void __cdecl Hook_SpawnMissile(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_
         g_currentAmmo = static_cast<int>(weapon);
     }
     reinterpret_cast<Fwd8Fn>(0x407530)(yaw,pitch,x,y,z,shooter,weapon,flags);
-    if (Valid(s))
-        fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
+    if (Valid(s)) giveAway(s);
     g_currentShooter = 0;
 }
 

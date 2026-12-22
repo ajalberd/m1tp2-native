@@ -1,4 +1,5 @@
 #include "campaign_coop.h"
+#include "coop_field.h"
 #include "campaign_hud.h"
 #include "campaign_director.h"
 #include "campaign_worker.h"
@@ -50,7 +51,8 @@ uint32_t contentId(const char* world) {
         auto bytes=static_cast<const uint8_t*>(p);
         while (n--) h=(h^*bytes++)*16777619u;
     };
-    uint8_t settings[]={g_cfg.expandedTowns,g_cfg.smartRoads,g_cfg.treelineSpotting};
+    uint8_t settings[]={uint8_t(g_cfg.terrainRelief),g_cfg.expandedTowns,g_cfg.smartRoads,g_cfg.treelineSpotting,
+                        g_cfg.realisticCombatAI,g_cfg.betterDriving,g_cfg.enhancedDamage,g_cfg.individualCrew};
     append(settings,sizeof settings);
     for (int i=0;i<addr::kUnitTypeCount;++i)
         append(reinterpret_cast<const void*>(addr::g_UnitTypeTable+i*addr::kUnitTypeStride+4),addr::kUnitTypeStride-4);
@@ -81,7 +83,12 @@ void reset() {
         rollback=false;
         CampaignEndLanHost();
     }
-    if (wingman) CampaignDirectorReset();
+    if (wingman) {
+        CampaignDirectorReset();
+        objectives::planned={};
+        objectives::now={};
+    }
+    fieldReset();
     wingman=generated=scored=inScoreWait=false;
     std::memset(peers,0,sizeof peers);
     pendingReclaim=0;
@@ -276,6 +283,7 @@ bool receive(const void* data,uint32_t len) {
         return false;
     }
     if (!accept(m)) return false;
+    fieldReset();
     wingman=true;
     myTank=m.machine;
     LogPrintf("[COOP] Wingman %d ready on %s %d %d, content %08X\n",m.machine,m.world,m.x,m.z,local);
@@ -297,7 +305,7 @@ void __cdecl generate(void* camp,void* data,int variant) {
     generated=true; // the standalone scenario path uses a different generator
 }
 
-bool autoplan() {
+bool planSelected() {
     dynamic::ActiveMission op{};
     if (!dynamic::commitSelectedMission(&op)) return false;
     DirectorBoardState board{};
@@ -309,6 +317,15 @@ bool autoplan() {
     CampaignSetPlayerFront(op.front);
     CampaignSyncNativeFronts();
     return CampaignDirectorRebuildForSelectedMission();
+}
+bool autoplan() {
+    // The field check wants an attack with numbered objectives.
+    for (int i=campaign_worker::attack(0); i>=0; i=campaign_worker::attack(i+1)) {
+        dynamic::selectMission(i);
+        if (!planSelected()) return false;
+        if (objectives::planned.count) return true;
+    }
+    return planSelected();
 }
 
 static bool isReadable(uint32_t ptr, size_t bytes) {
@@ -653,6 +670,7 @@ void drawLabels(int height) {
 }
 
 void tick() {
+    fieldTick();
     DWORD now = GetTickCount();
     if (NetLanIsHost() && NetLanSessionActive() && now - g_lastAdvertTick >= 500) {
         g_lastAdvertTick = now;
@@ -671,6 +689,11 @@ void tick() {
     for (int k = 2; k <= 4; ++k) {
         if (mask & (1u << k)) reclaimTank(k, nullptr);
     }
+}
+
+int playerTank(uint32_t dpid) {
+    for (int i=2;i<=4;++i) if (dpid && peers[i]==dpid) return i;
+    return 0;
 }
 
 bool remoteTank(int machine) {
@@ -713,6 +736,7 @@ void install() {
     if (!g_cfg.lanMultiplayer) return;
     NetLanSetCampaignCallbacks(receive,reset);
     NetLanSetClientLeftCallback(onClientLeft);
+    NetLanSetBattleCallback(fieldNote);
     NetLanSetNoticeCallback([](const char* text) { OverlayShowToast(text,8000); });
     NetLanSetSeatRequestCallback(onSeatRequest);
     NetLanSetSeatDeniedCallback(onSeatDenied);

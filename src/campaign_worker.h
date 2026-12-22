@@ -6,6 +6,7 @@
 namespace m1::campaign_worker {
 void install();
 bool active();
+int attack(int from); // LAN field check: next attack on the list, -1 for the usual choice
 void frame();
 void afterPostBattle(const uint8_t* campaign);
 } // namespace m1::campaign_worker

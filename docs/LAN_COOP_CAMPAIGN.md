@@ -82,7 +82,7 @@ host. Joins and leaves become `DPSYS_CREATEPLAYER` (3) / `DPSYS_DESTROYPLAYER` (
 callbacks. If the host drops, clients get `DPSYS_HOST` (0x101), which the Waiting Room shows as
 *HOST DISCONNECTED, SESSION ABORTED*, as in stock.
 
-### Wire protocol (v4)
+### Wire protocol (v5)
 
 UDP discovery: `UdpHeader{ "M1TPLAN1", proto, kind=1 DISCOVER, nonce }` → `UdpOffer{ header kind=2,
 sessionId, tcpPort, players, maxPlayers, locked, name[32], CampaignAdvert, build[24] }`. The first 64
@@ -103,6 +103,7 @@ TCP frames: `{ u32 len, u32 kind }` + payload.
 | 11 MISSION_REPLY | C→H | `u32 transaction, u32 accepted` |
 | 12 MISSION_CANCEL | H→C | `u32 transaction` |
 | 13 FINAL_TANK | C→H | `u32 transaction, u32 status \| (crewDeadMask << 2)` (authoritative wingman debrief & KIA report) |
+| 17 BATTLE | both | `u32 transaction`, then a battle note up to 8 KB (`src/coop_field.h`). A wingman's note goes to the host only |
 
 ## Dynamic Campaign co-op (`src/campaign_coop.cpp`)
 
@@ -135,6 +136,43 @@ menus and while loading the limit is 60 s, since the game may not pump the netwo
   its tank, deferred `0x51` until the next frame, and left `obj+0x150` set so the host dropped
   `0x48` deltas for up to 12 s. `claimTank()` sends `0x51` and a full `0x41` packet immediately.
 
+## One battlefield (`src/coop_field.cpp`)
+
+Stock simulates each object on the PC that owns it (top byte of its ID). The shooter's PC flies a round
+and the target's owner applies the damage. The host owns every AI unit, so it also owns what is placed
+for the operation.
+
+- **Ground.** Relief, forest clearings, roads and added buildings are built on every PC by the same code
+  from the same files and battle box. A checksum goes out with the field note. If a wingman's differs, the
+  log says so and the player gets a message.
+- **Placed works.** The host sends every trench, revetment, net and bunker of the operation, and the
+  numbered objectives, whole and only after a change (`Field`). A wingman keeps the last one and applies
+  it once its world is loaded.
+- **Bunkers.** The PC that owns the round reports a hit (`Hit`), the host decides what it did, and the new
+  state goes back to everyone.
+- **Nets.** A shot from under a net gives the place away on every PC (`Shot`).
+- **Objectives.** The host scores them. Wingmen get the same messages and map marks.
+
+- **Joining.** A PC that has just loaded asks for every unit in full (`Ready`), so its player has a tank
+  at once instead of at the next full update, up to 12 s later.
+
+## Enemy AI, damage and crews
+
+- **AI.** Platoon tactics run on the host only, since it owns every AI vehicle. Weapon tables and driving
+  are the same on every PC, because each PC moves every vehicle between updates. Another player's tank
+  follows stock movement. A hold gets the same extra platoons as solo, without the shelling.
+- **Night spotting.** A wingman's main gun shot goes to the host (`Flash`), so enemy crews notice it as
+  they notice the host's.
+- **Damage.** The target's owner resolves each hit with the enhanced model. A hit from another PC arrives
+  by the stock message `0x45`. Fires, wear and used ERA go to the others after each change (`Damage`).
+- **New ids.** A tank gets a new id when a player takes it over, and again if the AI takes it back. Its
+  damage and crew records move with it.
+- **Campaign.** The host sends crew skills and earlier wear at the start (`Platoon`). A wingman reports what
+  its crew has done (`Crew`). The host saves wear and crew practice. Everyone keeps the tank picked in the
+  lobby, so the host's crew does not swap into a healthier one.
+
+Not in co-op yet: artillery and air support, loadouts and the ammo truck.
+
 ## Testing
 
 `python tests/run_net_lan_test.py` builds `tests/net_lan_harness.cpp` with the real `net_lan.cpp` and
@@ -160,9 +198,12 @@ loopback, runs two consecutive Dynamic campaign operations with Tank 2 gunner ca
 and verifies debrief confirmation, crew replacement, host save reload, and unchanged client saves.
 `--drop-tank 2` kills a client mid-battle to verify disconnect → AI handoff and debrief completion; add
 `--freeze --seconds 35` to hang it instead. `--mute-tank 3` withholds that client's debrief report.
+`--field` plays attacks: Tank 2 breaks a bunker and every PC must see the main objective taken. Every run
+also checks that the ground matches and that only the host runs tactics. `--damage` burns, wears and shoots
+vehicles across PCs, then checks what each PC shows and what the campaign keeps.
 
 ## Roadmap
 
 - Optional direct-IP entry, lobby ping display, and self-service healthy-tank seat selection inside the
   Join / Waiting Room screens.
-- Short-handed deployment and enhanced tactical damage/repair parity across wingmen.
+- Artillery and air support, loadouts, the ammo truck and short-handed deployment.

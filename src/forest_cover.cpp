@@ -120,7 +120,7 @@ int query(Query native, bool spotting, bool passTreelines, int* x, int* y, int* 
     Hit hit = trace({sx, sy, sz}, {origX, origY, origZ}, solidLines);
     // Open-field 3D groves (foliageMode == 2) block spotting & fire-control just like trees you see,
     // while shells already in flight (passTreelines) punch cleanly through them.
-    if (!passTreelines && !NetLanSessionActive()) {
+    if (!passTreelines) {
         double groveT = 1.0;
         if (FoliageTraceOpenGrove(double(sx), double(sy), double(sz),
                                   double(origX), double(origY), double(origZ), groveT)) {
@@ -173,13 +173,13 @@ int __cdecl check(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self,
     auto native=reinterpret_cast<Query>(checkLos);
     const plants::Vec from{sx/256.f,sy/256.f,sz/256.f},to{*x/256.f,*y/256.f,*z/256.f};
     if constexpr (nets)
-        if (!NetLanSessionActive() && WorldFieldworkConceals(from,to)) return -1;
+        if (WorldFieldworkConceals(from,to)) return -1;
     if constexpr (passTreelines) if (self) {
         float t=1,bank=1;
         const auto* shelter=bunker::struck(from,to,t);
         // APFSDS goes through a sand berm. Everything else bursts on it.
         bool earth=false;
-        if (!fieldworks::active.empty() && mem<int>(self+0x74)!=22 && !NetLanSessionActive()) {
+        if (!fieldworks::active.empty() && mem<int>(self+0x74)!=22) {
             plants::Vec shooter;
             const bool known=RadioShooterPosition(self,shooter.x,shooter.z);
             earth=WorldFieldworkBlocks(from,to,known?&shooter:nullptr,bank) && (!shelter || bank<t);
@@ -206,7 +206,8 @@ unsigned longHead = 0;
 // the true shape of the shooter's enemies. It only adds hits, and never on the shooter's own side.
 int __cdecl flight(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self, int flags) {
     const int stock = check<false, true>(x, y, z, sx, sy, sz, self, flags);
-    if (!self || NetLanSessionActive()) return stock;
+    // In co-op the shooter's PC decides what a round hits.
+    if (!self || (NetLanSessionActive() && mem<uint32_t>(self) >> 24 != mem<uint32_t>(addr::g_LocalMachineId))) return stock;
     const shape::V3 from{double(sx), double(sy), double(sz)};
     shape::V3 dir{double(*x) - sx, double(*y) - sy, double(*z) - sz};
     double best = std::sqrt(shape::dot(dir, dir));
@@ -274,7 +275,7 @@ bool CoverHasLineOfSight(const uint8_t* observer, const uint8_t* target, int32_t
     int ey = *reinterpret_cast<const int32_t*>(target + 0x44) + (targetType == 9 ? 0 : 0x1D4);
     int ez = *reinterpret_cast<const int32_t*>(target + 0x48);
     uint32_t self = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(observer));
-    if (!NetLanSessionActive() && WorldFieldworkConceals({sx/256.f,sy/256.f,sz/256.f},{ex/256.f,ey/256.f,ez/256.f}))
+    if (WorldFieldworkConceals({sx/256.f,sy/256.f,sz/256.f},{ex/256.f,ey/256.f,ez/256.f}))
         return false;
     int hit = cover::query(reinterpret_cast<cover::Query>(cover::checkLos),
                            /*spotting=*/true, /*passTreelines=*/false,

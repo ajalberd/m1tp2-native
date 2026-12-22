@@ -63,6 +63,10 @@ void NetLanSetBattleActive(bool active);
 bool NetLanSendMission(uint32_t dpid, const void* bytes, uint32_t size);
 int NetLanMissionReady();
 void NetLanCancelMission();
+// Opaque battle notes inside an accepted mission, at most 8 KB. A client sends to the host only.
+// The host sends to every accepted client but one. The callback runs during NetLanPump.
+void NetLanSendBattle(const void* bytes, uint32_t size, uint32_t except = 0);
+void NetLanSetBattleCallback(void (*receive)(uint32_t from, const void* bytes, uint32_t size));
 // One final tank status and four crew flags per accepted client, scoped to this mission.
 void NetLanSubmitTank(uint32_t result);
 uint32_t NetLanFinalTank(uint32_t dpid); // zero while outstanding

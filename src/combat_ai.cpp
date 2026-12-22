@@ -104,7 +104,7 @@ static float LookupTargetAccel(uint32_t id) {
 }
 
 static inline bool CombatAIActive() {
-    return g_cfg.realisticCombatAI && !NetLanSessionActive();
+    return g_cfg.realisticCombatAI;
 }
 
 static inline bool ValidPtr(const void* p) {
@@ -300,7 +300,7 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange) {
     // that spent its long-range missiles hung there for the rest of the battle. State 0 picks again:
     // it closes in when a remaining weapon could do the job, and drops the target when none can.
     auto& state = *reinterpret_cast<int32_t*>(const_cast<uint8_t*>(sData) + 0x18);
-    if (sc.isHelo && chosen == -1 && !allowOutOfRange && !NetLanSessionActive()) {
+    if (sc.isHelo && chosen == -1 && !allowOutOfRange) {
         sc.allowOutOfRange = true;
         if (state == 3 || (state == 2 && combat_ai::ChooseBestWeapon(sc, tgt, slots, 6) == -1)) {
             LogPrintf("[HELO] %u cannot reach its target at %d m, state %d -> 0\n", shooterId, dist/256, state);
@@ -381,7 +381,7 @@ static void __cdecl UpdateGunner(uint32_t p) {
         }
         return;
     }
-    if (!p || mem<int>(p+0x38)!=1 || NetLanSessionActive()) return update(p);
+    if (!p || mem<int>(p+0x38)!=1) return update(p);
     auto td=mem<unsigned>(p+0x288);
     if (!td) return update(p);
     auto& next=mem<unsigned>(td+8);

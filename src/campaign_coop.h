@@ -55,6 +55,7 @@ bool accept(const Mission& in);
 void install();
 void tick();
 bool remoteTank(int machine);
+int playerTank(uint32_t dpid); // tank of a wingman in this battle, 0 if none
 void recordTank(int machine, int status, const int32_t dead[4]);
 bool hosting();
 bool allowDamaged();

@@ -13,6 +13,20 @@ struct Impact {
     unsigned seed{}, casualties{}, crewBefore{};
     Fire fire{};
     bool direct{}, enhanced{}, penetrated{}, detonates{};
+    bool relayed{}; // struck by a round from another PC
+};
+// Fires, wear and used armor panels of one vehicle, for the other PCs in a co-op battle.
+struct Report {
+    uint32_t id{}, unit{}, age{}, duration{}, zone{}, strikes{};
+    uint8_t kind{}, lost{}, abandoned{}, spare{};
+    Wear wear{};
+    uint8_t spent[7][4]{};
+    bool valid() const {
+        if (!id || unit>=94 || age>10000000 || duration>3000 || zone>6 || strikes>1000 ||
+            kind>uint8_t(Fire::CookOff) || lost>1 || abandoned>1 || !wear.valid()) return false;
+        for (auto& z:spent) for (auto n:z) if (n>4) return false;
+        return true;
+    }
 };
 struct Flame { float x,y,z,heat,phase; };
 inline Flame flames[512];
@@ -30,6 +44,8 @@ void testWear(unsigned vehicle,int zone);
 void testKill(unsigned vehicle);
 void finish(bool won,bool kia);
 bool enabled();
+void hear(const Report& r);        // from the PC that owns the vehicle
+bool platoonWear(Wear out[4]);     // host: false until the repair record is loaded
 float fireIntensity(const void* vehicle);
 bool warning();
 void draw();

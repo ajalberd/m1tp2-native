@@ -185,6 +185,7 @@ inline Progress now;
 void installHooks();
 void newBattle();
 void frame();
+void follow(const Plan& plan, const Progress& progress); // a wingman takes both from the host
 bool active();
 bool banked();
 } // namespace m1::objectives
