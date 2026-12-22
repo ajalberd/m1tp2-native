@@ -482,13 +482,20 @@ static int DoUninstall(const char* gameDir, char* errMsg, size_t errCap) {
         "SDL3.dll",
         "ddraw.dll",
         "THIRD_PARTY_LICENSES.txt",
-        "docs\\M1TP2_Quickstart_Keys.png"
+        "docs\\M1TP2_Quickstart_Keys.png",
+        "Sound\\tc_spotter\\steady.wav",
+        "Sound\\tc_spotter\\on.wav",
+        "Sound\\tc_spotter\\over.wav",
+        "Sound\\tc_spotter\\short.wav"
     };
     for (size_t i = 0; i < sizeof(removeFiles) / sizeof(removeFiles[0]); ++i) {
         char p[MAX_PATH];
         snprintf(p, sizeof(p), "%s\\%s", gameDir, removeFiles[i]);
         if (FileExistsA(p)) DeleteFileA(p);
     }
+    char voiceDir[MAX_PATH];
+    snprintf(voiceDir, sizeof(voiceDir), "%s\\Sound\\tc_spotter", gameDir);
+    RemoveDirectoryA(voiceDir); // stays if the player added clips
 
     // Restore backups if present
     const char* bakFiles[] = { "ddraw.dll", "DDrawCompat.ini", "ddraw_readme.txt" };
