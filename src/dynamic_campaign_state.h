@@ -386,7 +386,9 @@ struct DynamicCampaignStore {
         return true;
     }
 
-    bool load(const char* path) {
+    // A damaged campaign is dropped on its own; the others in the file stay. 'dropped' counts them.
+    bool load(const char* path, int* dropped = nullptr) {
+        if (dropped) *dropped = 0;
         if (!path || !*path) return false;
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
@@ -406,6 +408,11 @@ struct DynamicCampaignStore {
         std::fclose(f);
         if (!ok) return false;
         tmp.version = kVersion;
+        for (auto& slot : tmp.slots) {
+            if (slot.validSlot()) continue;
+            slot = DynamicCampaignSlot{};
+            if (dropped) ++*dropped;
+        }
         if (!tmp.validStore()) return false;
         *this = tmp;
         return true;

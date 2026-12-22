@@ -136,13 +136,22 @@ static bool FileExists(const std::string& p) {
     return (a != INVALID_FILE_ATTRIBUTES) && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static void LoadIni(const std::string& path, LauncherCfg& c) {
+static void SaveIni(const std::string& path, const LauncherCfg& c);
+
+// Returns true when settings from an older version were replaced with the defaults.
+static bool LoadIni(const std::string& path, LauncherCfg& c) {
     FILE* f = std::fopen(path.c_str(), "r");
-    if (!f) return;
+    if (!f) return false;
+    if (!m1::settings::current(f)) {
+        std::fclose(f);
+        SaveIni(path, c);
+        return true;
+    }
     char line[256], key[128], val[128];
     while (std::fgets(line, sizeof line, f))
         if (m1::settings::split(line, key, val)) m1::settings::read(c, key, val);
     std::fclose(f);
+    return false;
 }
 
 static void SaveIni(const std::string& path, const LauncherCfg& c) {
@@ -679,7 +688,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
     std::string iniPath = dir + "\\m1tp2_recomp.ini";
     LauncherCfg cfg;
-    LoadIni(iniPath, cfg);
+    const bool settingsReplaced = LoadIni(iniPath, cfg);
 
     std::string stockCfgPath = dir + "\\game.cfg";
     StockGameCfg stockCfg;
@@ -775,7 +784,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     rangeSetup.maneuver = true;
     bool rangeModal = false;
     int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin
-    std::string statusNote;
+    std::string statusNote = settingsReplaced ? "Settings reset for v2.0. Check sound and controls." : "";
 
     // Async LAN browser / direct-IP probe state
     struct LanBrowserState {

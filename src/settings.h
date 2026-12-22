@@ -25,6 +25,18 @@ inline bool split(const char* line, char (&key)[128], char (&val)[128]) {
     return true;
 }
 
+// Bump when settings from an older release no longer fit. The file is then replaced with defaults.
+inline constexpr int kVersion = 2;
+
+inline bool current(FILE* f) {
+    char line[256], key[128], val[128];
+    bool ok = false;
+    while (!ok && std::fgets(line, sizeof line, f))
+        ok = split(line, key, val) && _stricmp(key, "SettingsVersion") == 0 && std::atoi(val) >= kVersion;
+    std::rewind(f);
+    return ok;
+}
+
 template <class C> void read(C& c, const char* key, const char* val) {
     auto is = [&](const char* name) { return _stricmp(key, name) == 0; };
     if (is("NetPlayerName"))  { assign(c.netPlayerName, val); return; }
@@ -86,6 +98,8 @@ template <class C> void write(FILE* f, const C& c) {
     auto str  = [&](const char* name, const char* v) { std::fprintf(f, "%s = %s\n", name, v); };
     auto note = [&](const char* s) { std::fprintf(f, "# %s\n", s); };
     note("M1 Tank Platoon II settings. Change them in the launcher or with F12 in the game.");
+    note("A file without this version is replaced with the defaults.");
+    num("SettingsVersion", kVersion);
     note("Display. Window size 0 = the whole screen. MSAA: 0, 2, 4, 8. LightGraphics: 1 = no shadows, for slow PCs.");
     num("WindowWidth", c.windowWidth);
     num("WindowHeight", c.windowHeight);

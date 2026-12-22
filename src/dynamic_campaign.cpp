@@ -52,7 +52,13 @@ void ensureLoadedLocked() {
     if (g_loaded) return;
     g_loaded = true;
     std::string path = storePath();
-    if (g_store.load(path.c_str())) {
+    int dropped = 0;
+    const bool loaded = g_store.load(path.c_str(), &dropped);
+    // The next save replaces the file, so keep what could not be read.
+    if ((!loaded || dropped) && CopyFileA(path.c_str(), (path + ".old").c_str(), FALSE))
+        LogPrintf("[DYNAMIC] Could not read %s (%d campaign(s) damaged). Copy kept as %s.old\n",
+                  loaded ? "every campaign" : "the save", dropped, DynamicCampaignStore::kFileName);
+    if (loaded) {
         int active = 0;
         for (const auto& s : g_store.slots) if (s.valid) ++active;
         LogPrintf("[DYNAMIC] Loaded %s (%d campaign slot(s))\n", DynamicCampaignStore::kFileName, active);

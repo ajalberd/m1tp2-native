@@ -273,7 +273,8 @@ static void UpgradeGameCfgAndIni(const char* gameDir, int enableGlideAndSkipIntr
         FILE* f = fopen(iniPath, "w");
         if (f) {
             // The game fills in the rest with its defaults.
-            fprintf(f, "SkipIntro = %d\n", enableGlideAndSkipIntro ? 1 : 0);
+            // SettingsVersion: settings::kVersion in settings.h. Without it the game replaces the file.
+            fprintf(f, "SettingsVersion = 2\nSkipIntro = %d\n", enableGlideAndSkipIntro ? 1 : 0);
             fclose(f);
         }
     }

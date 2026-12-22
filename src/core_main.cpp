@@ -248,6 +248,12 @@ void LoadConfig() {
     }
     char dev[4] = {};
     const bool fixed = GetEnvironmentVariableA("M1TP2_DEV", dev, sizeof dev) && dev[0] == '1';
+    if (!fixed && !settings::current(f)) {
+        std::fclose(f);
+        SaveConfig();
+        LogPrintf("[CFG] Settings from an older version replaced with the defaults\n");
+        return;
+    }
     char line[256], key[128], val[128];
     while (std::fgets(line, sizeof(line), f)) {
         if (!settings::split(line, key, val)) continue;
