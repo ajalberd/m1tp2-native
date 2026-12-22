@@ -1153,33 +1153,6 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
                                  site == kApplyHitSplashSite, aliveBefore, dmgBefore, simulatedDamage, impact.detail.penetrated && !impact.protectedHit);
 }
 
-// The sight keeps the last lased range. Laying the coax on a tank at 3 km and then
-// on infantry at 300 m sent every burst over their heads. Use the range to whatever
-// enemy the gun points at, then a sensible lase, then a 600 m battlesight.
-int32_t CoaxRange(const uint8_t* shooter, uint32_t yaw, int32_t lased) {
-    constexpr float reach = 1500.f;
-    const uint32_t side = TankDataOf(shooter) ? Rd<uint32_t>(TankDataOf(shooter),0x30) & 0xc000 : 0;
-    const float a = yaw * (6.28318530718f/4294967296.f);
-    float best = .035f, range = 0; // two degrees either side
-    const int count = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
-    for (int i = 0; i < count; ++i) {
-        const auto* o = reinterpret_cast<const uint8_t*>(mem<uint32_t>(addr::g_ObjectSlots + i*4));
-        if (!Valid(o) || o == shooter) continue;
-        const int type = ObjType(o);
-        if ((type != 1 && type != 9 && type != 13) || !AliveOf(o)) continue;
-        const auto* td = TankDataOf(o);
-        if (!td || (Rd<uint32_t>(td,0x30) & 0xc000) == side) continue;
-        const float x = (Rd<int32_t>(o,0x40)-Rd<int32_t>(shooter,0x40))/256.f;
-        const float z = (Rd<int32_t>(o,0x48)-Rd<int32_t>(shooter,0x48))/256.f;
-        const float ahead = -x*std::sin(a) - z*std::cos(a), across = std::fabs(x*std::cos(a) - z*std::sin(a));
-        if (ahead < 5 || ahead > reach || across/ahead >= best) continue;
-        best = across/ahead;
-        range = std::hypot(x,z);
-    }
-    if (range > 0) return int32_t(range*256);
-    return lased > 0 && lased <= int32_t(reach*256) ? lased : 600*256;
-}
-
 // SpawnShell(..., param_7 = firing Vehicle*, ...): remember the shooter while the shell object is created.
 void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4,
                              uint32_t a5, uint32_t shooterVeh, uint32_t a7, uint32_t a8) {
@@ -1187,8 +1160,7 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     g_currentShooter = Valid(s) ? Rd<int32_t>(s, 0x00) : 0;
     g_shellAllocated = false;
     g_currentAmmo = static_cast<int>(a7);
-    if (a7 == 49 && Valid(s) && g_currentShooter == PlayerId() && !NetLanSessionActive())
-        a5 = static_cast<uint32_t>(CoaxRange(s, a0, static_cast<int32_t>(a5)));
+    // a5 is the range on the sight. Leave it alone: every gun, coax included, fires at the lased range.
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
     if (g_shellAllocated && Valid(s))
         fieldworks::reveal(Rd<int32_t>(s,0x40)/256.f,Rd<int32_t>(s,0x48)/256.f,mem<uint32_t>(addr::g_GameTicks));
