@@ -26,6 +26,7 @@
 #include "net_lan.h"
 #include "campaign_coop.h"
 #include "common.h"
+#include "settings.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -53,11 +54,8 @@ namespace {
 bool g_open   = false;
 bool g_inited = false;
 
-bool g_showDisplay  = true;
-bool g_showAudio    = false;
-bool g_showGunnery  = false;
+bool g_showSettings = true;
 bool g_showCampaign = false;
-bool g_showCrew = false;
 bool g_showKeys     = false;
 bool g_showDebug    = false;
 bool g_showNet      = false;
@@ -164,6 +162,10 @@ static void ApplyMilitaryTheme() {
     c[ImGuiCol_Button]           = ImVec4(0.12f, 0.28f, 0.20f, 0.92f);
     c[ImGuiCol_ButtonHovered]    = ImVec4(0.18f, 0.42f, 0.28f, 1.00f);
     c[ImGuiCol_ButtonActive]     = ImVec4(0.22f, 0.52f, 0.34f, 1.00f);
+    c[ImGuiCol_Tab]              = ImVec4(0.10f, 0.22f, 0.16f, 1.0f);
+    c[ImGuiCol_TabHovered]       = ImVec4(0.20f, 0.46f, 0.31f, 1.0f);
+    c[ImGuiCol_TabSelected]      = ImVec4(0.16f, 0.38f, 0.26f, 1.0f);
+    c[ImGuiCol_TabSelectedOverline] = ImVec4(0.28f, 0.85f, 0.45f, 1.0f);
     c[ImGuiCol_Header]           = ImVec4(0.14f, 0.32f, 0.22f, 0.85f);
     c[ImGuiCol_HeaderHovered]    = ImVec4(0.18f, 0.44f, 0.30f, 0.95f);
     c[ImGuiCol_HeaderActive]     = ImVec4(0.22f, 0.54f, 0.36f, 1.00f);
@@ -351,7 +353,7 @@ static void DrawCampaignIntelSidebar(int winW, int winH, const CampaignSnapshot&
                                                           : ImVec4(0.62f, 0.68f, 0.64f, 1.0f),
                            g_cfg.enhancedCampaignMissions ? "Campaign Director: Active" : "Campaign Director: Stock");
         dynamic::drawSidebarSummary();
-        ImGui::TextDisabled("Press F12 for Native Settings");
+        ImGui::TextDisabled("F12 for settings");
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -731,7 +733,7 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
                 ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  %s", op.rewardNote);
             }
         }
-        ImGui::TextDisabled("F12, Campaign & Mods shows this again");
+        ImGui::TextDisabled("F12, Campaign shows this again");
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
@@ -768,7 +770,7 @@ static void DrawStatsPill() {
             int winW = 0, winH = 0;
             VideoGetWindowSize(winW, winH);
             ImGui::TextColored(ImVec4(0.40f, 0.98f, 0.55f, 1.0f),
-                "2D/SW MODE %dx%d | %.0f FPS | Press F12 for Native Menu",
+                "2D/SW MODE %dx%d | %.0f FPS | F12 for the menu",
                 winW, winH, g_stats.fps);
         }
         g_pillBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
@@ -803,445 +805,130 @@ static void DrawRadioSubtitles(int winW, float topY) {
     ImGui::PopStyleColor(2);
 }
 
-static void DrawDisplayWindow() {
+// The same settings and names as the launcher.
+static void DrawSettingsWindow() {
     ImGui::SetNextWindowPos(ImVec2(24.0f, 44.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 485.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("3D / Display Settings", &g_showDisplay)) {
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 0.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Settings", &g_showSettings)) {
         ImGui::End();
         return;
     }
-
     bool changed = false;
-
-    if (ImGui::Checkbox("Borderless Fullscreen (Alt+Enter)", &g_cfg.fullscreen)) {
-        VideoApplyDisplaySettings();
-        changed = true;
+    auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
+    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+    if (ImGui::BeginTabBar("##SettingsTabs")) {
+        if (ImGui::BeginTabItem("Display")) {
+            bool video = ImGui::Checkbox("Full screen (Alt+Enter)", &g_cfg.fullscreen);
+            changed |= ImGui::SliderFloat("Brightness", &g_cfg.gamma, 0.70f, 1.60f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            int aa = g_cfg.msaaSamples >= 8 ? 3 : g_cfg.msaaSamples >= 4 ? 2 : g_cfg.msaaSamples >= 2 ? 1 : 0;
+            if (ImGui::Combo("Anti-aliasing", &aa, "Off\0" "2x\0" "4x\0" "8x\0")) {
+                g_cfg.msaaSamples = std::min(aa ? 1 << aa : 0, g_stats.maxMsaa);
+                GlideApplySettings();
+                changed = true;
+            }
+            video |= ImGui::Checkbox("VSync", &g_cfg.vsync);
+            if (ImGui::Checkbox("Light graphics for slow PCs", &g_cfg.lightGraphics)) {
+                ApplyLightGraphics();
+                changed = true;
+            }
+            tip("Turns off sun shadows and contact shading.");
+            video |= ImGui::Checkbox("Smooth menus and maps (F11)", &g_cfg.linearFilter2D);
+            tip("Softens the 1998 menu and map artwork. Off keeps the pixels sharp.");
+            changed |= ImGui::Checkbox("Show frame rate", &g_cfg.showStatsHud);
+            if (video) {
+                VideoApplyDisplaySettings();
+                changed = true;
+            }
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Sound")) {
+            bool audio = ImGui::Checkbox("Mute all", &g_cfg.audioMute);
+            auto percent = [&](const char* label, float& v) {
+                int pct = static_cast<int>(std::lround(v * 100.0f));
+                const bool moved = ImGui::SliderInt(label, &pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                if (moved) v = pct / 100.0f;
+                audio |= moved;
+                return moved;
+            };
+            ImGui::BeginDisabled(g_cfg.audioMute);
+            percent("Master", g_cfg.audioMasterVol);
+            // Zero also turns the stock menu music off in game.cfg.
+            float music = mem<int>(addr::g_GameCfgMusic) ? g_cfg.audioMusicVol : 0.0f;
+            if (percent("Music", music)) {
+                g_cfg.audioMusicVol = music;
+                mem<int>(addr::g_GameCfgMusic) = music > 0.0f;
+                settings::fixGameCfg("game.cfg", music > 0.0f);
+            }
+            percent("Guns and effects", g_cfg.audioSfxVol);
+            percent("Engines", g_cfg.audioEngineVol);
+            percent("Crew and radio", g_cfg.audioVoiceVol);
+            ImGui::EndDisabled();
+            changed |= ImGui::Checkbox("Radio subtitles", &g_cfg.radioSubtitles);
+            tip("Shows the last five radio calls in the top left corner.");
+            if (audio) {
+                AudioApplySettings();
+                SpatialAudioOnSettingsChanged();
+                changed = true;
+            }
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Controls")) {
+            changed |= ImGui::Combo("Gunner mouse", &g_cfg.gunnerMouseMode, "Smooth stick\0Direct\0");
+            tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
+            changed |= ImGui::SliderFloat("Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            bool stick = !g_cfg.disableJoystick;
+            if (ImGui::Checkbox("Use a joystick or gamepad", &stick)) {
+                g_cfg.disableJoystick = !stick;
+                JoystickSDLOnConfigChanged();
+                changed = true;
+            }
+            if (stick) {
+                ImGui::TextDisabled("%s. Set axes and buttons in the launcher.", JoystickSDLGetActiveName());
+                int pct = static_cast<int>(std::lround(g_cfg.joyDeadzone * 100.0f));
+                if (ImGui::SliderInt("Dead zone", &pct, 0, 35, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+                    g_cfg.joyDeadzone = pct / 100.0f;
+                    changed = true;
+                }
+            }
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Game")) {
+            if (ImGui::Combo("Campaign", &g_cfg.campaignMode, "Original 1998\0Enhanced\0Dynamic\0")) {
+                g_cfg.enhancedCampaignMissions = g_cfg.campaignMode != CAMPAIGN_ORIGINAL;
+                changed = true;
+            }
+            tip("Original 1998: the stock campaign.\n"
+                "Enhanced: new missions on the stock campaign.\n"
+                "Dynamic: a sector map with battalions, supply and intel that carry over between battles.\n"
+                "Takes effect at the next campaign screen.");
+            changed |= ImGui::Checkbox("Skip the intro videos", &g_cfg.skipIntro);
+            changed |= ImGui::Checkbox("Open the launcher first", &g_cfg.showLauncherOnStartup);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
-    ImGui::SameLine();
-    if (ImGui::Checkbox("VSync", &g_cfg.vsync)) {
-        VideoApplyDisplaySettings();
-        changed = true;
-    }
-    if (ImGui::Checkbox("100 FPS Mode (High-Precision Timer)", &g_cfg.unlock100Fps)) {
-        VideoApplyFrameRateCap();
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Replaces M1TP2's 1998 15.6ms GetTickCount + 50 FPS cap with a microsecond QPC timer\n"
-                          "and 100 FPS cap (72 FPS with 144Hz VSync, 100 FPS with VSync off / G-Sync).\n"
-                          "Simulation speed remains 100%% authentic 1x real-time.");
-    }
-
-    const char* aspect3dNames[] = {
-        "Smart Hor+ Widescreen (Recommended)",
-        "All 3D Hor+ (Inc. GPS Sight)",
-        "4:3 Original",
-        "Fill Screen (Stretch)"
-    };
-    if (ImGui::Combo("3D Combat Aspect", &g_cfg.aspectMode, aspect3dNames, 4)) {
-        GlideApplySettings();
-        changed = true;
-    }
-
-    const int mapVals[] = { MAP_ASPECT_AUTO_NATIVE, MAP_ASPECT_16_10, MAP_ASPECT_16_9, MAP_ASPECT_STRETCH };
-    const char* mapNames[] = { "Auto Aspect-Native (4:3)", "16:10 Wide (Capped)", "16:9 Wide (Capped)", "Stretch Fill" };
-    int mapIdx = 0;
-    for (int i = 0; i < 4; ++i) if (mapVals[i] == g_cfg.mapAspectMode) mapIdx = i;
-    if (ImGui::Combo("Tactical Map / Planner", &mapIdx, mapNames, 4)) {
-        g_cfg.mapAspectMode = mapVals[mapIdx];
-        GlideApplySettings();
-        changed = true;
-    }
-
-    const char* menuNames[] = { "Fill Screen", "4:3 Original", "16:10 Wide", "Crop Zoom" };
-    if (ImGui::Combo("2D Menu Aspect", &g_cfg.menuAspectMode, menuNames, 4)) {
-        changed = true;
-    }
-
-    ImGui::Separator();
-
-    const char* drawNames[] = {
-        "2.0 km (Stock 1x LOD)",
-        "3.0 km (Extended 2x LOD)",
-        "4.0 km (Long 3x LOD)",
-        "6.0 km (Max 4x LOD)"
-    };
-    if (ImGui::Combo("3D Draw Distance / LOD", &g_cfg.drawDistMode, drawNames, 4)) {
-        GlideApplySettings();
-        changed = true;
-    }
-
-    changed |= ImGui::Combo("3D Foliage", &g_cfg.foliageMode, "Off (stock)\0Treelines + Forests\0Rich Countryside\0");
-    if (g_cfg.foliageMode) {
-        changed |= ImGui::Combo("Tree style", &g_cfg.foliageStyle, "A - Faceted\0B - Retro cutouts\0C - Natural woodland\0");
-        changed |= ImGui::Combo("Foliage Density", &g_cfg.foliageDensity, "Low\0Medium\0High\0");
-        ImGui::TextDisabled("Dense forests block movement. Thin treelines are crossable in single player.");
-        changed |= ImGui::Checkbox("Wind sway", &g_cfg.foliageWind);
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d plants in view", g_stats.foliageVisible);
-    }
-
-    changed |= ImGui::Checkbox("Flash and explosion lighting", &g_cfg.effectLighting);
-    changed |= ImGui::Checkbox("Daylight shading and cast shadows", &g_cfg.daylightShadows);
-    changed |= ImGui::Checkbox("Ambient occlusion", &g_cfg.ambientOcclusion);
-    changed |= ImGui::Checkbox("Burning wreck light", &g_cfg.wreckLighting);
-    changed |= ImGui::Checkbox("Weather-dependent sunlight", &g_cfg.weatherLighting);
-    changed |= ImGui::Checkbox("Atmospheric haze", &g_cfg.atmosphericHaze);
-    changed |= ImGui::Checkbox("Vehicle dust", &g_cfg.vehicleDust);
-    changed |= ImGui::Checkbox("M1IP/M1A2 TIS thermal optics & muzzle blind", &g_cfg.realisticThermal);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Authentic green-phosphor TIS FLIR pixelation, scanlines & bloom.\n"
-                          "Main-gun muzzle smoke lingers longer and briefly blinds thermal optics.");
-    }
-    changed |= ImGui::Checkbox("Realistic gunner's sight (GPS / GAS)", &g_cfg.realisticSight);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Gunner's primary sight (F4) as through the real eyepiece:\n"
-                          "true optical field (~18 deg at 3x, ~6 deg at 10x), a larger eyepiece circle,\n"
-                          "ammo / laser range / ready line instead of the ammo list and turret dial,\n"
-                          "and image shading when hull motion or the gun knock your eye off the eyepiece.");
-    }
-    changed |= ImGui::Combo("Terrain Hills & Valleys (next battle)", &g_cfg.terrainRelief,
-                            "Stock (1x flat)\0Enhanced (2x rolling ridges)\0Dramatic (3x hills & valleys)\0");
-    changed |= ImGui::Checkbox("World-space terrain detail (farmland & slopes)", &g_cfg.terrainDetail);
-    changed |= ImGui::Checkbox("3D powerlines, forest cuts & roadside poles", &g_cfg.worldPowerlines);
-    if (g_cfg.worldPowerlines) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d pylons/poles in view", g_stats.infraVisible);
-    }
-    changed |= ImGui::Checkbox("Smart road spurs & stub cleanup (next battle)", &g_cfg.smartRoads);
-    changed |= ImGui::Checkbox("Improved vehicle avoidance (single player)", &g_cfg.betterDriving);
-
-    const char* fogNames[] = {
-        "Auto (Match Draw Distance)",
-        "Extended 2x",
-        "Extended 4x",
-        "Off (Clear Horizon)"
-    };
-    if (ImGui::Combo("3D Fog Distance", &g_cfg.fogMode, fogNames, 4)) {
-        changed = true;
-    }
-
-    const int msaaVals[] = { 0, 2, 4, 8 };
-    const char* msaaLabels[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
-    int msaaIdx = 0;
-    for (int i = 0; i < 4; ++i) if (msaaVals[i] == g_cfg.msaaSamples) msaaIdx = i;
-    if (ImGui::Combo("3D MSAA Anti-Aliasing", &msaaIdx, msaaLabels, 4)) {
-        g_cfg.msaaSamples = std::min(msaaVals[msaaIdx], g_stats.maxMsaa);
-        GlideApplySettings();
-        changed = true;
-    }
-
-    const int afVals[] = { 1, 2, 4, 8, 16 };
-    const char* afLabels[] = { "Off (1x)", "2x AF", "4x AF", "8x AF", "16x AF" };
-    int afIdx = 0;
-    for (int i = 0; i < 5; ++i) if (afVals[i] == g_cfg.anisotropy) afIdx = i;
-    if (ImGui::Combo("Anisotropic Filtering", &afIdx, afLabels, 5)) {
-        g_cfg.anisotropy = std::min(afVals[afIdx], g_stats.maxAniso);
-        GlideApplySettings();
-        changed = true;
-    }
-
-    if (ImGui::SliderFloat("Night Sky Star Size", &g_cfg.starSize, 0.33f, 2.0f, "%.2fx")) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("1.00x = the original game's proportion (about %.0f px at %d lines).",
-                          std::max(1.0f, g_stats.renderH / 480.0f), g_stats.renderH);
-    }
-
-    const char* texFiltNames[] = { "Trilinear (Mipmaps)", "Bilinear", "Nearest (Retro)", "Game Default" };
-    if (ImGui::Combo("3D Texture Filter", &g_cfg.texFilter3D, texFiltNames, 4)) {
-        GlideApplySettings();
-        changed = true;
-    }
-
-    if (ImGui::Checkbox("2D Menu Bilinear Filter (F11)", &g_cfg.linearFilter2D)) {
-        VideoApplyDisplaySettings();
-        changed = true;
-    }
-    if (ImGui::Checkbox("3D Cockpit / HUD Bilinear Filter", &g_cfg.linearFilterLfb)) {
-        GlideApplySettings();
-        changed = true;
-    }
-    if (ImGui::SliderFloat("3D Gamma", &g_cfg.gamma, 0.70f, 1.60f, "%.2f")) {
-        changed = true;
-    }
-    if (ImGui::Checkbox("Force Native Glide HD when Direct3D Selected", &g_cfg.forceGlideOnD3D)) {
-        changed = true;
-    }
-
-    ImGui::Separator();
-    if (g_stats.inGlide3D) {
-        ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.58f, 1.0f),
-            "Active: %s [%s %dx%d] | %.0f FPS",
-            GlideGetViewName(g_stats.currentView),
-            g_stats.horPlusActive ? "True Hor+" : "4:3",
-            g_stats.renderW, g_stats.renderH, g_stats.fps);
-    } else {
-        ImGui::TextDisabled("Active: 2D Menu Mode | %.0f FPS", g_stats.fps);
-    }
-
+    ImGui::PopItemWidth();
     if (changed) SaveConfig();
     ImGui::End();
 }
 
-static void DrawAudioWindow() {
-    ImGui::SetNextWindowPos(ImVec2(470.0f, 44.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(410.0f, 325.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Audio Mixer", &g_showAudio)) {
-        ImGui::End();
-        return;
-    }
-
-    bool changed = false;
-    if (ImGui::Checkbox("Mute All Audio", &g_cfg.audioMute)) {
-        changed = true;
-    }
-    if (ImGui::Checkbox("Enhanced 3D Spatial Audio (Binaural)", &g_cfg.spatialAudio3D)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("48 kHz 40-voice polyphonic 3D audio engine:\n"
-                          "- Binaural ITD + head-shadow + rear pinna cues (front vs back)\n"
-                          "- Live listener tracking as you slew the turret\n"
-                          "- Inverse-distance rolloff, air absorption & speed of sound (343 m/s)\n"
-                          "- Buttoned-up interior armor muffling vs open-hatch terrain echo\n"
-                          "Uncheck to fall back to stock 1998 MPSSNDR panning.");
-    }
-    if (g_cfg.spatialAudio3D) {
-        SpatialAudioStats st = SpatialAudioGetStats();
-        ImGui::TextDisabled("  %s | %d WAVs | %d active, %d loops, %d in-flight | %s",
-                            st.active ? "48 kHz Active" : "Ready",
-                            st.loadedWavs, st.activeOneShots, st.activeLoops, st.queuedDelayed,
-                            st.buttonedUp ? "Inside Armor" : "Open Air");
-    }
-    ImGui::Separator();
-
-    auto pctSlider = [&](const char* label, float& v) {
-        int pct = std::clamp(static_cast<int>(std::lround(v * 100.0f)), 0, 100);
-        if (ImGui::SliderInt(label, &pct, 0, 100, "%d%%")) {
-            v = static_cast<float>(pct) / 100.0f;
-            changed = true;
+static void DrawCampaignWindow(int winW, int winH) {
+    ImGui::SetNextWindowSize({std::min(640.f, winW - 24.f), std::min(420.f, winH - 50.f)}, ImGuiCond_Appearing);
+    if (ImGui::Begin("Campaign", &g_showCampaign)) {
+        DirectorOpInfo op{};
+        CampaignDirectorGetOp(op);
+        if (op.active) {
+            ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.42f, 1.0f), "%s: %s", op.posture, op.title);
+            if (op.landmark[0]) ImGui::Text("Objective: %s, grid %d %d", op.landmark, op.objGridX, op.objGridZ);
+            if (op.hvts[0]) ImGui::TextWrapped("Targets: %s", op.hvts);
+            if (op.allies[0]) ImGui::Text("With you: %s", op.allies);
+            ImGui::TextWrapped("%s", op.summary);
+            ImGui::Separator();
         }
-    };
-
-    if (g_cfg.audioMute) ImGui::BeginDisabled();
-    pctSlider("Master Volume",     g_cfg.audioMasterVol);
-    pctSlider("Music (Menu/Map)",  g_cfg.audioMusicVol);
-    pctSlider("Weapons & SFX",     g_cfg.audioSfxVol);
-    pctSlider("Engines & Tracks",  g_cfg.audioEngineVol);
-    pctSlider("Crew Radio / Voice",g_cfg.audioVoiceVol);
-    if (g_cfg.audioMute) ImGui::EndDisabled();
-
-    ImGui::Spacing();
-    if (ImGui::Button("Reset All to 100%")) {
-        g_cfg.audioMute      = false;
-        g_cfg.audioMasterVol = 1.0f;
-        g_cfg.audioMusicVol  = 1.0f;
-        g_cfg.audioSfxVol    = 1.0f;
-        g_cfg.audioEngineVol = 1.0f;
-        g_cfg.audioVoiceVol  = 1.0f;
-        changed = true;
+        dynamic::draw();
+        deploy::draw();
+        crew::draw(CampaignRoster());
     }
-
-    if (changed) {
-        AudioApplySettings();
-        SpatialAudioOnSettingsChanged();
-        SaveConfig();
-    }
-    ImGui::End();
-}
-
-static void DrawGunneryWindow() {
-    ImGui::SetNextWindowPos(ImVec2(470.0f, 44.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 360.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Gunnery & Fire Control (FCS)", &g_showGunnery)) {
-        ImGui::End();
-        return;
-    }
-
-    bool changed = false;
-
-    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Gunner Sight Mouse Precision (GPS / GAS)");
-    const char* mouseModes[] = {
-        "Precision Stick (No 10x Deadzone - Recommended)",
-        "Direct Raw Mouse (1:1 Aim, M1A2 Slew Cap)",
-        "Stock 1998 Virtual Stick"
-    };
-    if (ImGui::Combo("Gunner Mouse Mode", &g_cfg.gunnerMouseMode, mouseModes, 3)) {
-        changed = true;
-    }
-    if (g_cfg.gunnerMouseMode != GUNNER_STOCK_1998) {
-        if (ImGui::SliderFloat("Mouse Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx")) {
-            changed = true;
-        }
-    }
-    if (g_cfg.gunnerMouseMode == GUNNER_PRECISION_STICK) {
-        ImGui::TextWrapped("Replaces M1TP2's 640x480 quantization and integer /8 deadzone with sub-pixel smooth tracking for crisp long-range aiming in 10x zoom.");
-    } else if (g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW) {
-        ImGui::TextWrapped("Uses raw SDL mouse deltas for direct 1:1 aiming when left-clicked into GPS/GAS sight (right-click releases). Capped to authentic M1A2 turret slew speed.");
-    }
-
-    if (ImGui::Checkbox("Disable Joystick / Gamepad Input", &g_cfg.disableJoystick)) {
-        JoystickSDLOnConfigChanged();
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("When unchecked, uses the SDL3 Joystick/HOTAS backend configured in the Launcher\n(works with any USB stick/HOTAS/gamepad regardless of WinMM slot).");
-    }
-    if (!g_cfg.disableJoystick) {
-        ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.0f, 1.0f), "Active Stick: %s", JoystickSDLGetActiveName());
-        int dzPct = std::clamp(static_cast<int>(std::lround(g_cfg.joyDeadzone * 100.0f)), 0, 35);
-        if (ImGui::SliderInt("Stick Deadzone", &dzPct, 0, 35, "%d%%")) {
-            g_cfg.joyDeadzone = static_cast<float>(dzPct) / 100.0f;
-            changed = true;
-        }
-    }
-
-    ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Ballistic Dynamic Lead Computer (90-deg Broadside Fix)");
-    const char* leadModes[] = {
-        "Smooth FCS (0.45s Avg + 35 m/s Clamp - Recommended)",
-        "Manual Aim (Disable Hidden Auto-Lead)",
-        "Stock 1998 (Unclamped Single-Frame Lead)"
-    };
-    if (ImGui::Combo("Ballistic Lead FCS", &g_cfg.ballisticLeadMode, leadModes, 3)) {
-        changed = true;
-    }
-    ImGui::TextWrapped("Fixes M1TP2's single-frame turret-rate lead spike that throws rounds 40-60m forward when tracking sideways while driving.");
-
-    ImGui::Separator();
-    GunneryTelemetry gt;
-    GunneryGetTelemetry(gt);
-    if (ImGui::Checkbox("Keep Round Loaded After AI Gunner Fires", &g_cfg.keepAmmoAfterAiFire)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("While you are out of the gunner/TC sights (F2/F3/F7/F8...), the AI gunner fires your main gun.\n"
-                          "Stock 1998 code then leaves the ammo grayed out, forcing a fresh 4-6 s load when you return.\n"
-                          "With this on, the gun stays loaded (AI's ammo choice) and is ready after the normal reload.");
-    }
-    ImGui::Text("Rounds kept after AI shots this session: %u", gt.ammoKeptCount);
-
-    changed |= ImGui::Checkbox("Allow spotting through treeline gaps", &g_cfg.treelineSpotting);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Dense woods always block sight and shells.\n"
-                          "When off (recommended with 3D foliage), thin treelines block spotting and AI fire control.\n"
-                          "Shells already in flight still punch through thin treelines.");
-    }
-    changed |= ImGui::Checkbox("Enhanced damage (single player, next battle)", &g_cfg.enhancedDamage);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Angled armor, local ERA wear, crew risk, fires, evacuation and ammunition cook-offs.");
-    if (ImGui::Checkbox("Realistic Combat AI & Ballistics (single player)", &g_cfg.realisticCombatAI)) {
-        CombatAIApplyTables();
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Fixes 1998 AI weapon-selection fallback (stops OPFOR MBTs/BMP-3s from firing 12.7mm MG\n"
-                          "at tanks), adds 30/70 ATGM/sabot MBT doctrine, realistic 125mm penetration retention\n"
-                          "(hull-down M1A2 turret stays strong), 2-shot helo bursts, and armor deflection feedback.");
-    }
-    if (ImGui::Checkbox("Show Lakes & Ponds on 2D Tactical Map", &g_cfg.showMapLakes)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Fixes a 1998 map-renderer omission where water tiles (terrain == 7, ponds/lakes)\n"
-                          "were never drawn on the 2D tactical map, leaving hidden water hazards.");
-    }
-
-    ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.50f, 0.92f, 0.65f, 1.0f), "Live FCS Telemetry");
-    ImGui::Text("Sight Control: %s  |  Zoom: %s",
-                gt.sightActive ? "ACTIVE (Captured)" : "Idle",
-                gt.zoom10x ? "10x" : "3x");
-    ImGui::Text("Turret Slew:   %+.2f deg/s  (Smooth FCS: %+.2f deg/s)",
-                gt.instOmegaDegS, gt.smoothOmegaDegS);
-    ImGui::Text("Tank Speed:    %.1f m/s (%.0f km/h)", gt.tankSpeedMps, gt.tankSpeedMps * 3.6f);
-    ImGui::Text("Last Shot:     Range %.0fm | FCS Lead %+.1f m/s (Stock would be %+.1f m/s)",
-                gt.lastLasedRangeM, gt.lastLeadMps, gt.lastStockLeadMps);
-
-    if (changed) SaveConfig();
-    ImGui::End();
-}
-
-static void DrawCampaignModsWindow() {
-    ImGui::SetNextWindowPos(ImVec2(470.0f, 420.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 250.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Campaign & Mods VFS", &g_showCampaign)) {
-        ImGui::End();
-        return;
-    }
-
-    bool changed = false;
-    ImGui::TextColored(ImVec4(0.55f, 0.94f, 0.68f, 1.0f), "Dynamic Campaign Engine");
-    changed |= ImGui::Checkbox("Individual campaign crews (next battle)", &g_cfg.individualCrew);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use each crewman's rating and decorations. Survivors earn extra practice for their work.");
-    if (ImGui::Checkbox("Fix 1998 AI-Front /10 Bug (0x42A395)", &g_cfg.fixCampaignFrontBug)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Fixes the 1998 /10 permille bug at 0x42A395 AND softens stock's Day 1-2 (+50)\nOPFOR opening blitz & (+20/+10) retreat snowball so allied fronts don't all collapse at 100%% win rate.");
-    }
-    if (ImGui::Checkbox("Show Campaign Intel HUD (Map & Briefing Sidebar)", &g_cfg.campaignIntelHud)) {
-        changed = true;
-    }
-    {
-        const char* modes[] = {"Original (1998 Stock)", "Enhanced (Director v2)", "Dynamic Campaign (Beta)"};
-        if (ImGui::Combo("Campaign Mode", &g_cfg.campaignMode, modes, 3)) {
-            g_cfg.enhancedCampaignMissions = (g_cfg.campaignMode != CAMPAIGN_ORIGINAL);
-            changed = true;
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Original: stock 1998 battles.\nEnhanced: Campaign Director v2 (default).\nDynamic: persistent formations drive enemy platoons, sectors, Rest & Refit, and enemy AI.");
-    }
-    if (g_cfg.enhancedCampaignMissions) {
-        if (ImGui::Checkbox("Interactive Ops Tasking Board (Pre-Battle Mission Choice)", &g_cfg.interactiveOpsBoard)) {
-            changed = true;
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Displays 3-4 selectable Easy/Medium/Hard operations on the Pre-Battle Briefing screen\nwith live IADS (Air Support) & enemy logistics state.");
-        }
-    }
-    if (ImGui::Checkbox("Expanded Towns & Villages (Street Grids + Dense Urban)", &g_cfg.expandedTowns)) {
-        changed = true;
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Replaces sparse 1998 TOWN 1/2/3 clusters with larger towns (~220-550m), paved street grids,\n"
-                          "multi-story blocks, industrial edges, and shoreline/forest terrain safety (next battle).");
-    }
-    DirectorOpInfo curOp{};
-    CampaignDirectorGetOp(curOp);
-    if (curOp.active) {
-        ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.42f, 1.0f), "Op [%s]: %s", curOp.posture, curOp.title);
-        if (curOp.landmark[0]) ImGui::Text("Landmark: %s  |  Grid: %d %d", curOp.landmark, curOp.objGridX, curOp.objGridZ);
-        if (curOp.hvts[0])     ImGui::TextWrapped("Targets: %s", curOp.hvts);
-        if (curOp.allies[0])   ImGui::Text("Allies: %s", curOp.allies);
-        ImGui::TextWrapped("%s", curOp.summary);
-        if (g_stats.inGlide3D && curOp.opKind > 0 && ImGui::SmallButton("Flash Op Brief Banner")) {
-            g_opToastUntilMs = SDL_GetTicks() + 10000;
-        }
-    }
-
-    ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.55f, 0.94f, 0.68f, 1.0f), "Native Modding VFS (mods/ folder)");
-    if (ImGui::Checkbox("Enable mods/ VFS Override Loader", &g_cfg.enableMods)) {
-        VfsModReload();
-        changed = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Reload Mods")) {
-        VfsModReload();
-        SetStatusMsg("Reloaded mods/ VFS");
-    }
-    ImGui::Text("Active Mods: %d  |  Override Files: %d  |  Unit JSON Overrides: %d",
-                g_stats.activeMods, g_stats.modFiles, g_stats.unitOverrides);
-    ImGui::TextDisabled("Live VFS Hits This Session: %d", g_stats.vfsHits);
-    if (ImGui::Button("Open mods/ Folder in Explorer")) {
-        CreateDirectoryA("mods", nullptr);
-        ShellExecuteA(nullptr, "open", "mods", nullptr, nullptr, SW_SHOWNORMAL);
-    }
-
-    if (changed) SaveConfig();
     ImGui::End();
 }
 
@@ -1413,14 +1100,14 @@ static void DrawCoopLobbyStrip(int winW, int /*winH*/) {
 static void DrawNetWindow() {
     ImGui::SetNextWindowPos(ImVec2(560.0f, 515.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(470.0f, 360.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("LAN Multiplayer", &g_showNet)) {
+    if (!ImGui::Begin("LAN co-op", &g_showNet)) {
         ImGui::End();
         return;
     }
     NetLanStatus st;
     NetLanGetStatus(st);
     if (!st.active) {
-        ImGui::TextDisabled("No session. Main Menu -> Multiplayer -> any connection type -> HOST / JOIN.");
+        ImGui::TextDisabled("No session. Host or join from the launcher, or from Multiplayer in the main menu.");
     } else {
         ImGui::Text("%s \"%s\"  |  port %d  |  %s", st.isHost ? "HOSTING" : "JOINED", st.sessionName, st.port,
                     st.locked ? "LOCKED (battle)" : "open");
@@ -1449,36 +1136,29 @@ static void DrawNetWindow() {
                     static_cast<double>(st.bytesRecv) / 1024.0, st.msgsRecv);
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Settings (apply to the next session; LAN transport/sync need a restart)");
-    if (ImGui::Checkbox("Native LAN multiplayer (replaces DirectPlay)", &g_cfg.lanMultiplayer)) SaveConfig();
-    if (ImGui::Checkbox("Overhead player name tags in 3D", &g_cfg.lanPlayerTags)) SaveConfig();
-    if (ImGui::InputTextWithHint("Username (host & guest)", "Leave empty for game.cfg name",
+    ImGui::TextDisabled("These apply to the next session.");
+    if (ImGui::Checkbox("Name tags above players", &g_cfg.lanPlayerTags)) SaveConfig();
+    if (ImGui::InputTextWithHint("Name", "Empty uses your game name",
                                  g_cfg.netPlayerName, sizeof(g_cfg.netPlayerName))) SaveConfig();
-    if (ImGui::InputInt("Port (TCP + UDP)", &g_cfg.netPort)) {
+    if (ImGui::InputInt("Port", &g_cfg.netPort)) {
         if (g_cfg.netPort < 1024) g_cfg.netPort = 1024;
         if (g_cfg.netPort > 65535) g_cfg.netPort = 65535;
         SaveConfig();
     }
     if (ImGui::InputText("Extra host addresses", g_cfg.netJoinAddress, sizeof(g_cfg.netJoinAddress))) SaveConfig();
     ImGui::TextDisabled("e.g. 10.0.0.5, 192.168.2.20:47710  (VPN / other subnets)");
-    if (ImGui::SliderInt("Vehicle sync interval (s)", &g_cfg.netSyncInterval, 0, 8,
-                         g_cfg.netSyncInterval == 0 ? "stock 8-16 s" : "%d s")) SaveConfig();
-    ImGui::TextDisabled("F12 = lobby chat while in a session; Insert opens this overlay.");
+    ImGui::TextDisabled("In a lobby F12 opens chat. Insert opens this menu.");
     ImGui::End();
 }
 
 static void DrawDebugWindow() {
     ImGui::SetNextWindowPos(ImVec2(24.0f, 515.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(520.0f, 420.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Stats & Diagnostics", &g_showDebug)) {
+    if (!ImGui::Begin("Diagnostics", &g_showDebug)) {
         ImGui::End();
         return;
     }
 
-    if (ImGui::Checkbox("Show Top-Left FPS / Renderer Stats Pill", &g_cfg.showStatsHud)) {
-        SaveConfig();
-    }
-    ImGui::Separator();
     int winW = 0, winH = 0;
     VideoGetWindowSize(winW, winH);
     ImGui::Text("Window: %dx%d  |  FPS: %.1f", winW, winH, g_stats.fps);
@@ -1497,14 +1177,6 @@ static void DrawDebugWindow() {
     DiagSnapshot d;
     DiagnosticsGetSnapshot(d);
     ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "World Object Pool (this mission)");
-    if (ImGui::Checkbox("Reserve 48 Slots for Shells/Missiles/Vehicles", &g_cfg.reservePoolForShells)) {
-        SaveConfig();
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("M1TP2 has only 512 world-object slots. In heavy fights smoke/dust puffs fill them and\n"
-                          "new shells silently fail to spawn (no tracer, no hit). With this on, cosmetic effects\n"
-                          "stop at 464 so gameplay objects always get a slot.");
-    }
     ImGui::Text("Effects skipped to keep the reserve free: %u", d.effectsSkippedForReserve);
     ImGui::Text("In use: %d / %d  |  Peak: %d  |  Frames at 100%%: %u",
                 d.poolUsed, kDiagObjectPoolSlots, d.poolPeak, d.framesPoolFull);
@@ -1519,24 +1191,11 @@ static void DrawDebugWindow() {
         ImGui::Text("Last: %u bytes (w=%d h=%d) from 0x%08X",
                     d.badSurfaceLastSize, d.badSurfaceLastW, d.badSurfaceLastH, d.badSurfaceLastSite);
     }
-    ImGui::TextDisabled("Details are written to m1tp2_recomp.log ([DIAG] lines).");
 
     ImGui::Separator();
     RadioStats rs;
     RadioGetStats(rs);
     ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Platoon Radio Calls");
-    if (ImGui::Checkbox("Friendly Units Use the Radio", &g_cfg.radioChatter)) {
-        SaveConfig();
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Other friendly tanks report on the platoon net using radio lines the game shipped but\n"
-                          "never used: CONTACT / SPOTREP, SHELLREP, CASREP, \"taking heavy fire\",\n"
-                          "\"cease fire, you just shot a friendly\" and \"FRAGO received, wilco\" after your orders.\n"
-                          "Calls wait until the crew and radio are quiet.");
-    }
-    if (ImGui::Checkbox("Show Radio Subtitles (last 5 calls, top-left)", &g_cfg.radioSubtitles)) {
-        SaveConfig();
-    }
     ImGui::Text("Calls this mission: %u  |  Dropped (radio busy): %u  |  Waiting: %u",
                 rs.callsSent, rs.callsDropped, rs.queued);
     ImGui::Text("Last: %s", rs.lastCall[0] ? rs.lastCall : "-");
@@ -1546,7 +1205,29 @@ static void DrawDebugWindow() {
     }
     ImGui::SameLine();
     if (ImGui::Button("List Platoons in Log")) RadioRequestUnitDump();
-    ImGui::TextDisabled("Every call is logged to m1tp2_recomp.log ([RADIO] lines).");
+
+    ImGui::Separator();
+    GunneryTelemetry gt;
+    GunneryGetTelemetry(gt);
+    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Fire control");
+    ImGui::Text("Turret %+.2f deg/s (smoothed %+.2f)  |  Tank %.1f m/s", gt.instOmegaDegS, gt.smoothOmegaDegS, gt.tankSpeedMps);
+    ImGui::Text("Last shot: %.0f m, lead %+.1f m/s (stock %+.1f)  |  Rounds kept after AI shots: %u",
+                gt.lastLasedRangeM, gt.lastLeadMps, gt.lastStockLeadMps, gt.ammoKeptCount);
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Mods");
+    ImGui::Text("Active: %d  |  Files: %d  |  Unit changes: %d  |  Reads this session: %d",
+                g_stats.activeMods, g_stats.modFiles, g_stats.unitOverrides, g_stats.vfsHits);
+    if (ImGui::Button("Reload mods")) {
+        VfsModReload();
+        SetStatusMsg("Mods reloaded");
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Open mods folder")) {
+        CreateDirectoryA("mods", nullptr);
+        ShellExecuteA(nullptr, "open", "mods", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::TextDisabled("Details are in m1tp2_recomp.log.");
     ImGui::End();
 }
 
@@ -1836,26 +1517,15 @@ void OverlayRender(int winW, int winH) {
             ImGui::Separator();
 
             if (ImGui::BeginMenu("Game")) {
-                if (ImGui::MenuItem("Launch War College (DSG)")) {
+                if (ImGui::MenuItem("War College")) {
                     ShellExecuteA(nullptr, "open", "m1tp2_native.exe", "--war-college", nullptr, SW_SHOWNORMAL);
                     SetStatusMsg("Launching War College...");
                 }
-                if (ImGui::MenuItem("Open Official Manual (PDF)")) {
+                if (ImGui::MenuItem("Manual (PDF)")) {
                     OpenExternalFile("M1_Tank_Platoon_II_Manual.pdf", "Official Manual PDF");
                 }
-                if (ImGui::MenuItem("Open v1.2 Patch Notes")) {
+                if (ImGui::MenuItem("v1.2 patch notes")) {
                     OpenExternalFile("M1TP2Readme.txt", "v1.2 Patch Notes");
-                }
-                ImGui::Separator();
-                if (ImGui::MenuItem("Show Launcher on Startup", nullptr, &g_cfg.showLauncherOnStartup)) {
-                    SaveConfig();
-                }
-                if (ImGui::MenuItem("Skip Intro Videos on Launch", nullptr, &g_cfg.skipIntro)) {
-                    SaveConfig();
-                }
-                if (ImGui::MenuItem("Save Settings Now (m1tp2_recomp.ini)")) {
-                    SaveConfig();
-                    SetStatusMsg("Saved m1tp2_recomp.ini!");
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Quit M1 Tank Platoon II")) {
@@ -1868,15 +1538,13 @@ void OverlayRender(int winW, int winH) {
                 ImGui::EndMenu();
             }
 
-            ImGui::MenuItem("3D / Display",    nullptr, &g_showDisplay);
-            ImGui::MenuItem("Audio Mixer",     nullptr, &g_showAudio);
-            ImGui::MenuItem("Gunnery & FCS",   nullptr, &g_showGunnery);
-            ImGui::MenuItem("Campaign & Mods", nullptr, &g_showCampaign);
-            if (CampaignIsActive() && !NetLanSessionActive()) ImGui::MenuItem("Crew",nullptr,&g_showCrew);
+            ImGui::MenuItem("Settings", nullptr, &g_showSettings);
+            const bool campaign = CampaignIsActive() && !NetLanSessionActive();
+            if (campaign) ImGui::MenuItem("Campaign", nullptr, &g_showCampaign);
             range::menuItem();
-            ImGui::MenuItem("Quick Keys",      nullptr, &g_showKeys);
-            ImGui::MenuItem("Stats / Debug",   nullptr, &g_showDebug);
-            ImGui::MenuItem("LAN Multiplayer", nullptr, &g_showNet);
+            ImGui::MenuItem("Keys", nullptr, &g_showKeys);
+            ImGui::MenuItem("Diagnostics", nullptr, &g_showDebug);
+            ImGui::MenuItem("LAN co-op", nullptr, &g_showNet);
             if (ImGui::MenuItem("Screenshot")) {
                 VideoRequestScreenshotToClipboard();
             }
@@ -1885,24 +1553,13 @@ void OverlayRender(int winW, int winH) {
             if (!g_statusBanner.empty() && SDL_GetTicks() < g_statusUntilMs) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f), "%s", g_statusBanner.c_str());
             } else {
-                ImGui::TextDisabled("[PrtScr] Screenshot | [F11] 2D Filter | [Alt+Enter] Fullscreen | [F12 / Esc] Close");
+                ImGui::TextDisabled("[PrtScr] Screenshot | [Alt+Enter] Fullscreen | [F12 / Esc] Close");
             }
             ImGui::EndMainMenuBar();
         }
 
-        if (g_showDisplay)  DrawDisplayWindow();
-        if (g_showAudio)    DrawAudioWindow();
-        if (g_showGunnery)  DrawGunneryWindow();
-        if (g_showCampaign) DrawCampaignModsWindow();
-        if (g_showCrew && CampaignIsActive() && !NetLanSessionActive()) {
-            ImGui::SetNextWindowSize({std::min(640.f,winW-24.f),std::min(420.f,winH-50.f)},ImGuiCond_Appearing);
-            if (ImGui::Begin("Platoon crews",&g_showCrew)) {
-                dynamic::draw();
-                deploy::draw();
-                crew::draw(CampaignRoster());
-            }
-            ImGui::End();
-        }
+        if (g_showSettings) DrawSettingsWindow();
+        if (g_showCampaign && CampaignIsActive() && !NetLanSessionActive()) DrawCampaignWindow(winW, winH);
         if (g_showKeys)     DrawQuickKeysWindow(winW, winH);
         if (g_showDebug)    DrawDebugWindow();
         if (g_showNet)      DrawNetWindow();

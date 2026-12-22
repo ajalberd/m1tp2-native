@@ -21,6 +21,7 @@ template <class T> T& testMem(uint32_t address) {
     return *reinterpret_cast<T*>(fixture + address);
 }
 void range::collectLabels(Project) {}
+namespace coop { void collectLabels(range::Project) {} }
 bool range::levelIraqRange() { return false; }
 const crew::Skills* crew::skills(unsigned) { return nullptr; }
 Config g_cfg;
@@ -2807,15 +2808,17 @@ static void checkCombatAI() {
         c.targetIsAir = false; c.observerIsOpfor = false;
         assert(OpforNightSpotChance(c) == 1.0f);
 
-        // Night & twilight long-range gunnery dispersion: 0 at <=350m, escalates sharply 1000m -> 2000m
-        NightAimJitter jClose = OpforNightAimJitter(1.0f, true, false, 300.f);
+        // Night & twilight gunnery dispersion: 0 at <=200m, already telling at 800m, escalates to 2000m
+        NightAimJitter jClose = OpforNightAimJitter(1.0f, true, false, 200.f);
+        NightAimJitter jNear  = OpforNightAimJitter(1.0f, true, false, 800.f);
+        assert(jNear.yawHalfDeg * 800.f * .01745f > 4.f);   // wider than half an Abrams seen from the side
         NightAimJitter jMid   = OpforNightAimJitter(1.0f, true, false, 1000.f);
         NightAimJitter jLong  = OpforNightAimJitter(1.0f, true, false, 2000.f);
         NightAimJitter jTwil  = OpforNightAimJitter(0.55f, true, false, 1500.f);
         NightAimJitter jBlue  = OpforNightAimJitter(1.0f, false, false, 2000.f);
         NightAimJitter jDay   = OpforNightAimJitter(0.0f, true, false, 2000.f);
         assert(jClose.yawHalfDeg == 0.f && jBlue.yawHalfDeg == 0.f && jDay.yawHalfDeg == 0.f);
-        assert(jMid.yawHalfDeg > 0.20f && jLong.yawHalfDeg > jMid.yawHalfDeg * 3.5f);
+        assert(jMid.yawHalfDeg > 0.45f && jLong.yawHalfDeg > jMid.yawHalfDeg * 2.5f);
         assert(jTwil.yawHalfDeg > 0.15f && jTwil.yawHalfDeg < jLong.yawHalfDeg);
         assert(jLong.rangeFracErr > 0.20f);
 

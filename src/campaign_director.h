@@ -22,6 +22,16 @@ enum AirSupportPolicy : int {
     AIR_POLICY_FULL      = 3, // Hard + IADS Suppressed: full fixed-wing A-10 CAS + attack helos
 };
 
+// The battle that ends the war gets everything NATO can send. Active SAMs still keep jets away.
+inline int finalBattleAir(int policy, bool storm) {
+    return policy == AIR_POLICY_DENIED && !storm ? AIR_POLICY_HELI_ONLY : policy;
+}
+inline const char* finalBattleSupport(int policy, bool storm) {
+    return storm || policy == AIR_POLICY_DENIED ? "Artillery. Storm grounds all aircraft"
+         : policy == AIR_POLICY_HELI_ONLY       ? "Attack helicopters and artillery. Jets can't fly"
+                                                : "Jets, attack helicopters and artillery";
+}
+
 struct DirectorOpOffer {
     int  opKind = 0;      // 0=Maneuver, 1=SEAD, 2=DeepStrike, 3=Airfield, 4=Strongpoint, 5=Coalition, 6=FortDefense, 7=FuelRaid, 8=ReconAmbush, 9=DelayScreen
     int  difficulty = OP_DIFF_MEDIUM;
@@ -195,6 +205,8 @@ void CampaignDirectorAdjustRequisitionUnit(int pid, int delta);
 void CampaignDirectorSetSupport(int support);
 // The current battle is in Iraq, Egypt, Libya or the NTC.
 bool CampaignDirectorDesertWorld();
+// Enemy fuel burned by a raid in the battle just finished, in the units of dynamic::fuel. Reads once.
+int  CampaignDirectorFuelBurned();
 void CampaignDirectorGetTheaterSummary(DirectorTheaterSummary& out);
 
 // Query the currently active director operation & live 3D HVT progress.

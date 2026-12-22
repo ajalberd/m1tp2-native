@@ -82,6 +82,7 @@ struct LastBattleReport {
     uint8_t goalShare[3]{};       // percentage of the ground each one was worth
     bool    platoonLost = false;  // the win stands, but nobody was left to hold the sector
     bool    finale = false;
+    int16_t fuelBurned = 0;       // percent of the enemy's stock
 };
 
 // A unit the player can see change place on the map. Sector indices, or kNoSector for the reserve.
@@ -143,7 +144,7 @@ bool corridorProgress(int outPct[4]);
 int  planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
                        char* outFormationName = nullptr, size_t nameCap = 0,
                        int explicitRedIdx = -1);
-// Full ImGui panel for F12 -> Crew.
+// Full ImGui panel for F12 -> Campaign.
 void draw();
 // Compact read-only strategic summary & mini-map for the campaign map sidebar.
 void drawSidebarSummary();

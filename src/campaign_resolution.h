@@ -56,6 +56,7 @@ struct BattleResult {
     int strongpoints = 0;
     objectives::Plan goals{};
     objectives::Progress progress{};
+    int fuelBurned = 0; // by a raid on a fuel site, in the units of fuel::kFull
 };
 // Plain ground taken near the sector in a lost battle is worth this much control of it.
 inline constexpr int siteControl = 6;
@@ -118,6 +119,8 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
     rep.fortBefore = sec.fortified;
     sec.fortified = uint8_t(std::max(0, sec.fortified - rep.strongpoints));
     rep.fortAfter = sec.fortified;
+    s.ensureLedger();
+    int burned = battle.fuelBurned;
     rep.goalCount = uint8_t(battle.goals.count);
     rep.goalMain = uint8_t(std::max(0, battle.goals.main()));
     for (int i = 0; i < battle.goals.count; ++i) {
@@ -129,10 +132,13 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
         std::snprintf(rep.goalName[i], sizeof rep.goalName[i], "%s", g.name);
         if (!rep.goalDone[i] || g.kind == objectives::Kind::Main) continue;
         rep.goalCp += objectives::rewardCp;
+        if (g.type == objectives::Fuel) burned += fuel::kSite;
         const bool target = g.type == objectives::Sam || g.type == objectives::Depot ||
                             g.type == objectives::Fuel || g.type == objectives::Airfield;
         if (!victory && g.kind == objectives::Kind::Site && !target) sec.control = uint8_t(std::min(100, sec.control + siteControl));
     }
+    rep.fuelBurned = int16_t((s.ledger.burn(Side::Red, burned) + 5) / 10);
+    for (Side side : {Side::Blue, Side::Red}) s.ledger.burn(side, fuel::kBattle);
     rep.goalCp = int16_t(std::min(500 - s.economy.commandPoints, int(rep.goalCp)));
     s.economy.commandPoints += rep.goalCp;
     auto out = applyBattleToSectorIndex(s.sectors, sector, victory, battle.blueTotal + battle.redTotal,
@@ -179,8 +185,10 @@ inline TickResult advanceStrategicTick(DynamicCampaignSlot& s, int tick, Commitm
     s.ensureWorld();
     TickResult result{};
     result.expired = expireMissions(s.missions, s.sectors, s.economy, tick);
-    result.formations = tickFormations(s.formations, s.theater.fuelDegradedTurns, s.theater.artyDisruptedTurns);
+    result.formations = tickFormations(s.formations, s.fuelShort(Side::Red), s.theater.artyDisruptedTurns,
+                                       s.fuelShort(Side::Blue));
     result.ai = tickStrategicAi(s.formations, s.sectors, s.economy, s.playerFront, tick, s.difficulty, true, busy);
+    s.tickFuel(tick);
     // No new orders are offered mid-operation. An offscreen battle may
     // supersede an ignored objective before its deadline, however.
     if (busy && tick < s.clock.lastTick) {

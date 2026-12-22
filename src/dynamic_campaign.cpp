@@ -330,7 +330,8 @@ int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts
     const bool hadLosses = g_havePendingLosses;
     const BattleResult battle{won, kia, bonusAdvance, g_pendingBlueLoss.total(), g_pendingRedLoss.total(),
                               g_pendingAirLosses, g_pendingBlueRoster, g_pendingRedRoster,
-                              g_pendingStrongpoints, objectives::planned, objectives::now};
+                              g_pendingStrongpoints, objectives::planned, objectives::now,
+                              CampaignDirectorFuelBurned()};
     g_havePendingLosses = false;
     g_pendingBlueLoss = g_pendingRedLoss = {};
     g_pendingBlueRoster = g_pendingRedRoster = {};

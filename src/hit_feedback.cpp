@@ -1,4 +1,5 @@
 #include "hit_feedback.h"
+#include "overlay_ui.h"
 #include "common.h"
 #include "diagnostics.h"
 #include "impacts.h"
@@ -407,6 +408,12 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
         if (dmgAfter != dmgBefore) Rock(player, dx, dy, dz, 0x0E38E380); // ~4x main-gun recoil, shoved away from the strike
         LogPrintf("[HITFX] DAMAGED (vehicle %08X) by %s%s (%s) from %d o'clock, dmg %08X->%08X\n", static_cast<uint32_t>(playerId),
                   wname, from, splash ? "blast" : "direct", dir.clock, dmgBefore, dmgAfter);
+        const uint32_t lost = dmgAfter & ~dmgBefore;
+        const char* fault = lost & 0x40u ? "Lead computer out. Stop before you fire, and lead movers by hand."
+                          : lost & 4u    ? "Laser out. Ranges are now estimates."
+                          : lost & 8u    ? "Thermal sight out."
+                          : lost & 0x10u ? "Commander's sight out." : nullptr;
+        if (fault) OverlayShowToast(fault, 6000);
         if (SubtitleReady(Kind::Damaged, 150)) {
             std::snprintf(msg, sizeof(msg), "hit: %s%s, %d o'clock", wname, from, dir.clock);
             CrewCallout(player, splash ? 0 : shooterId, dir, "damaged", msg);

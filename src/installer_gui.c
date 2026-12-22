@@ -272,67 +272,8 @@ static void UpgradeGameCfgAndIni(const char* gameDir, int enableGlideAndSkipIntr
     if (!FileExistsA(iniPath)) {
         FILE* f = fopen(iniPath, "w");
         if (f) {
-            fprintf(f,
-                "# M1 Tank Platoon II Native Recomp Settings (press F12 in-game to configure)\n"
-                "WindowWidth = 0\n"
-                "WindowHeight = 0\n"
-                "Fullscreen = 1\n"
-                "VSync = 1\n"
-                "Unlock100Fps = 1\n"
-                "# MenuAspectMode: 0=FillScreen, 1=4:3 (Default), 2=16:10, 3=CropZoom\n"
-                "MenuAspectMode = 1\n"
-                "# AspectMode (3D Combat): 0=SmartHor+ (Default), 1=All3DHor+, 2=4:3, 3=Stretch\n"
-                "AspectMode = 0\n"
-                "# MapAspectMode (Battleplanner / IVIS Map): 0=AutoNative4:3 (Default), 2=16:10, 3=16:9, 4=Stretch\n"
-                "MapAspectMode = 0\n"
-                "MSAA = 4\n"
-                "Anisotropy = 16\n"
-                "TexFilter3D = 0\n"
-                "LinearFilter2D = 1\n"
-                "LinearFilterLfb = 0\n"
-                "# DrawDistance: 0=2km(Stock), 1=3km(Extended), 2=4km(Long), 3=6km(Max)\n"
-                "DrawDistance = 3\n"
-                "FogMode = 0\n"
-                "Gamma = 1.00\n"
-                "ForceGlideOnD3D = 1\n"
-                "SkipIntro = %d\n"
-                "ShowLauncherOnStartup = 1\n"
-                "CheckForUpdates = 1\n"
-                "EnableMods = 1\n"
-                "FixCampaignFrontBug = 1\n"
-                "CampaignIntelHud = 1\n"
-                "# RealisticSight: gunner's primary sight with true optical field, larger eyepiece and GPS data line\n"
-                "RealisticSight = 1\n"
-                "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n"
-                "TreelineSpotting = 0\n"
-                "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n"
-                "GunnerMouseMode = 0\n"
-                "GunnerMouseSens = 1.00\n"
-                "# BallisticLeadMode: 0=SmoothFCS (Default), 1=ManualNoAutoLead, 2=Stock1998\n"
-                "BallisticLeadMode = 0\n"
-                "DisableJoystick = 1\n"
-                "JoyDeviceName = Auto\n"
-                "JoyAxisX = 0\n"
-                "JoyAxisY = 1\n"
-                "JoyAxisZ = 2\n"
-                "JoyAxisR = 3\n"
-                "JoyInvertX = 0\n"
-                "JoyInvertY = 0\n"
-                "JoyInvertZ = 0\n"
-                "JoyInvertR = 0\n"
-                "JoyDeadzone = 0.08\n"
-                "JoyBtn1 = 0\n"
-                "JoyBtn2 = 1\n"
-                "JoyBtn3 = 2\n"
-                "JoyBtn4 = 3\n"
-                "AudioMute = 0\n"
-                "AudioMasterVol = 1.00\n"
-                "AudioMusicVol = 1.00\n"
-                "AudioSfxVol = 1.00\n"
-                "AudioEngineVol = 1.00\n"
-                "AudioVoiceVol = 1.00\n"
-                "ShowStatsHud = 0\n",
-                enableGlideAndSkipIntro ? 1 : 0);
+            // The game fills in the rest with its defaults.
+            fprintf(f, "SkipIntro = %d\n", enableGlideAndSkipIntro ? 1 : 0);
             fclose(f);
         }
     }
@@ -657,7 +598,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageA(h, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
             SendMessageA(h, BM_SETCHECK, BST_CHECKED, 0);
 
-            h = CreateWindowA("BUTTON", "Enable Glide HD in game.cfg && skip startup intros (F12 to customize)",
+            h = CreateWindowA("BUTTON", "Use the recommended settings && skip the intro videos (F12 to change)",
                               WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                               20, 240, 520, 22, hwnd, (HMENU)IDC_CHK_GLIDE, NULL, NULL);
             SendMessageA(h, WM_SETFONT, (WPARAM)g_fontBody, TRUE);

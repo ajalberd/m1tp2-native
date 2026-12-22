@@ -13,6 +13,7 @@ struct SimResult {
     int blueSectors = 0, redSectors = 0, contested = 0;
     int blueVehicles = 0, redVehicles = 0;
     int battles = 0, wins = 0, offscreen = 0, expired = 0, reserves = 0, merges = 0;
+    int shortTicks[2]{};
     int redTotal = 0, redRoster = 0, blueRoster = 0, flights = 0, idle = 0;
     TheaterOutcome outcome = TheaterOutcome::Ongoing;
     bool valid = true;
@@ -153,7 +154,7 @@ struct CampaignSimulation {
         AirSituation air{};
         air.wing = wing;
         air.seed = s.campaignKey ^ (uint32_t(s.lastBattles) * 0x27d4eb2du);
-        air.fuelShort = s.theater.fuelDegradedTurns > 0;
+        air.fuelShort = s.fuelShort(Side::Red);
         air.natoPatrols = sideControlsAirfield(s.sectors, Side::Blue);
         air.runwayShort = (s.theaterId == 1 || s.theaterId == 4) && !sideControlsAirfield(s.sectors, Side::Red);
         step.flight = air.plan(raid ? 1 : 2, mission.sectorIdx, mission.opKind == 2);
@@ -212,7 +213,7 @@ struct CampaignSimulation {
         if (battle.won && raid) {
             if (!suppressed) { th.iadsTurns = duration; th.iadsStatus = 2; }
             else if (!artilleryDown) th.artyDisruptedTurns = duration;
-            else th.fuelDegradedTurns = duration;
+            else { th.fuelDegradedTurns = duration; battle.fuelBurned = fuel::kRaid; }
         }
         if (battle.won && mission.opKind == 3 && sec.kind == uint8_t(SectorKind::Airfield))
             th.airbaseControlTurns = 3;
@@ -250,6 +251,7 @@ struct CampaignSimulation {
             auto t = advanceStrategicTick(state, tick, busy);
             step.offscreen += t.ai.offscreenBattles;
             step.expired += t.expired;
+            for (int i = 0; i < 2; ++i) result.shortTicks[i] += state.ledger.isShort(static_cast<Side>(i));
             result.reserves += t.ai.reservesCommitted;
             result.merges += t.formations.merged;
         }

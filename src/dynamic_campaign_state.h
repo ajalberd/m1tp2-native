@@ -6,6 +6,7 @@
 #include "campaign_hud.h"
 #include "formations.h"
 #include "sectors.h"
+#include "war_ledger.h"
 #include "dynamic_engine.h"
 #include <algorithm>
 #include <cstddef>
@@ -128,9 +129,35 @@ struct DynamicCampaignSlot {
     Sector                  sectors[kMaxSectors]{};
     DynamicMission          missions[kMaxMissions]{};
     DynamicEconomy          economy{};
+    // v4 fuel stocks and the history shown on the Intel page
+    WarLedger               ledger{};
 
     static constexpr size_t legacyV1Size() { return 84; }
     static constexpr size_t legacyV2Size() { return 760; }
+    static constexpr size_t legacyV3Size() { return 1984; }
+
+    // A raid stops the enemy for a set number of battles, an empty stock for as long as it stays empty.
+    bool fuelShort(Side side) const {
+        return ledger.isShort(side) || (side == Side::Red && theater.fuelDegradedTurns > 0);
+    }
+    WarSample sample() const { return ledger.measure(sectors, formations, economy.intelAccuracy, clock.lastTick); }
+    bool ensureLedger() {
+        if (ledger.ready || !worldInitialized) return false;
+        ledger = {};
+        ledger.ready = 1;
+        for (int i = 0; i < 2; ++i) ledger.fuel[i] = uint16_t(fuel::kStart[i]);
+        ledger.record(sample());
+        return true;
+    }
+    // One 6-hour update of deliveries and use.
+    void tickFuel(int tick) {
+        ensureLedger();
+        for (Side side : {Side::Blue, Side::Red}) {
+            auto& f = ledger.fuel[int(side)];
+            f = uint16_t(std::clamp(f + fuel::flow(sectors, formations, theaterId, side).net(), 0, fuel::kFull));
+        }
+        ledger.record(ledger.measure(sectors, formations, economy.intelAccuracy, tick));
+    }
 
     War war() const {
         if (warEnd == FreePlay) return War::Fighting;
@@ -198,6 +225,7 @@ struct DynamicCampaignSlot {
         generateMissionBoard(missions, sectors, formations, economy, playerFront, clock.lastTick, difficulty);
         selectedMission = 0;
         worldInitialized = 1;
+        ensureLedger();
     }
 
     // Keep outstanding orders, including their original countdown, even if
@@ -264,6 +292,7 @@ struct DynamicCampaignSlot {
               playerFront >= 0 && playerFront <= 3 &&
               clock.valid() &&
               theater.valid() &&
+              ledger.valid() &&
               oobInitialized <= 1 &&
               worldInitialized <= 1 &&
               warEnd <= Defeat &&
@@ -324,7 +353,7 @@ struct DynamicCampaignTick {
 
 struct DynamicCampaignStore {
     static constexpr uint32_t kMagic    = 0x3143444Du; // "MDC1"
-    static constexpr uint32_t kVersion  = 3u;
+    static constexpr uint32_t kVersion  = 4u;
     static constexpr int      kMaxSlots = 8;
     static inline constexpr const char* kFileName = "m1tp2_dynamic_campaign.bin";
 
@@ -368,6 +397,7 @@ struct DynamicCampaignStore {
                   tmp.nextSeq > 0;
         const size_t stride = (tmp.version == 1u) ? DynamicCampaignSlot::legacyV1Size()
                             : (tmp.version == 2u) ? DynamicCampaignSlot::legacyV2Size()
+                            : (tmp.version == 3u) ? DynamicCampaignSlot::legacyV3Size()
                             : sizeof(DynamicCampaignSlot);
         for (auto& slot : tmp.slots) {
             ok = ok && std::fread(&slot, stride, 1, f) == 1;
@@ -489,6 +519,7 @@ struct DynamicCampaignStore {
         } else if (!elapsed && s->repairMissionBoard()) {
             theaterChanged = true;
         }
+        if (s->ensureLedger()) theaterChanged = true;
 
         info.changed = metaChanged || theaterChanged;
         if (info.changed) s->lastUsedSeq = nextSeq++;
@@ -502,6 +533,7 @@ static_assert(sizeof(StrategicClock) == 16);
 static_assert(sizeof(StrategicTheaterSummary) == 28);
 static_assert(offsetof(DynamicCampaignSlot, oobInitialized) == DynamicCampaignSlot::legacyV1Size());
 static_assert(offsetof(DynamicCampaignSlot, worldInitialized) == DynamicCampaignSlot::legacyV2Size());
-static_assert(sizeof(DynamicCampaignSlot) == 1984);
+static_assert(offsetof(DynamicCampaignSlot, ledger) == DynamicCampaignSlot::legacyV3Size());
+static_assert(sizeof(DynamicCampaignSlot) == 2888);
 
 } // namespace m1::dynamic

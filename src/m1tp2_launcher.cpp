@@ -19,6 +19,7 @@
 #include "build_info.h"
 #include "campaign_styles.h"
 #include "loadout.h"
+#include "settings.h"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
 
@@ -47,66 +48,28 @@ namespace {
 constexpr const char* kLauncherVersion = "2.0.0-rc.4";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
+// Same fields and defaults as Config in common.h; settings.h reads and writes both.
 struct LauncherCfg {
     int   windowWidth           = 0;
     int   windowHeight          = 0;
     bool  fullscreen            = true;
     bool  vsync                 = true;
-    bool  unlock100Fps          = true;
-    int   menuAspectMode        = 1;    // 4:3
-    int   aspectMode            = 0;    // Smart Hor+
-    int   mapAspectMode         = 0;    // Auto Aspect-Native (4:3)
     int   msaaSamples           = 4;
-    int   anisotropy            = 16;
-    int   texFilter3D           = 0;
+    bool  lightGraphics         = false;
     bool  linearFilter2D        = true;
-    bool  linearFilterLfb       = false;
-    int  foliageMode = 2;
-    int  foliageDensity = 1;
-    int  foliageStyle = 1;
-    bool foliageWind = true;
-    bool effectLighting = true;
-    bool daylightShadows = true;
-    bool ambientOcclusion = true;
-    bool enhancedDamage = true;
-    bool individualCrew = true;
-    bool wreckLighting = true;
-    bool weatherLighting = true;
-    bool atmosphericHaze = true;
-    bool vehicleDust = true;
-    bool realisticSight = true;
-    int  terrainRelief = 1;
-    bool terrainDetail = true;
-    bool worldPowerlines = true;
-    bool smartRoads = true;
-    bool betterDriving = true;
-    int   drawDistMode          = 3;    // 6.0 km (Max)
-    int   fogMode               = 0;    // Auto
     float gamma                 = 1.0f;
-    float starSize              = 1.0f;
-    bool  forceGlideOnD3D       = true;
+    bool  showStatsHud          = false;
     bool  skipIntro             = true;
     bool  showLauncherOnStartup = true;
     bool  checkForUpdates       = true;
     bool  enableMods            = true;
-    bool  fixCampaignFrontBug   = true;
-    bool  campaignIntelHud      = true;
-    bool  enhancedCampaignMissions = true;
-    bool  interactiveOpsBoard   = true;
-    int   campaignMode          = 1;    // 0=Original, 1=Enhanced, 2=Dynamic
-    int   campaignStyle = 0;
-    int   campaignZoom = 100;
-    int   ammoLoad[4] = {20, 12, 4, 4};
-    bool  treelineSpotting      = false; // 3D treelines & groves block spotting / AI fire control
-    bool  showMapLakes          = true;
-    bool  expandedTowns         = true;
-    int   gunnerMouseMode       = 0;    // Precision Stick
+    int   campaignMode          = 2;    // 0=Original, 1=Enhanced, 2=Dynamic
+    int   campaignStyle         = 0;
+    int   campaignZoom          = 100;
+    int   ammoLoad[4]           = {20, 12, 4, 4};
+    int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct
     float gunnerMouseSens       = 1.0f;
-    int   ballisticLeadMode     = 0;    // Smooth FCS
-    bool  keepAmmoAfterAiFire   = true; // Keep a round selected after the AI gunner fires
-    bool  reservePoolForShells  = true; // Keep 48 object slots free of smoke/dust effects
-    bool  radioChatter          = true; // Friendly units make platoon-net radio calls
-    bool  radioSubtitles        = true; // Last 5 radio calls as text, top-left
+    bool  radioSubtitles        = true;
     bool  disableJoystick       = true;
     std::string joyDeviceName   = "Auto";
     int   joyAxisX              = 0;
@@ -123,65 +86,48 @@ struct LauncherCfg {
     int   joyBtn3               = 2;
     int   joyBtn4               = 3;
     bool  audioMute             = false;
-    bool  spatialAudio3D        = true;
     float audioMasterVol        = 1.0f;
     float audioMusicVol         = 1.0f;
     float audioSfxVol           = 1.0f;
     float audioEngineVol        = 1.0f;
     float audioVoiceVol         = 1.0f;
-    bool  showStatsHud          = false;
-    bool  lanMultiplayer        = true;
     int   netPort               = 47710;
     char  netJoinAddress[128]   = "";
-    int   netSyncInterval       = 2;
     char  netPlayerName[16]     = "";
     bool  lanPlayerTags         = true;
 };
 
+// The two parts of the stock game.cfg the launcher sets: menu music and the player's name.
 struct StockGameCfg {
-    bool    loaded      = false;
-    bool    dirty       = false;
-    int32_t menuMusicOn = 0; // 0x872B80: menu/briefing music on/off (disabled by default)
-    int32_t detailHigh  = 1;
-    int32_t renderMode  = 1; // 0=SW, 1=Glide, 2=D3D
-    int32_t alphaBlend  = 1;
-    int32_t extraFlag   = 1;
-    char    hostName[9]   = "HOST";
-    char    playerName[9] = "PLAYER";
+    bool loaded = false;
+    bool dirty  = false;
+    bool music  = false;
+    uint8_t raw[38] = {};
+    void setName(const char* name) {
+        std::memset(raw + 29, 0, 9);
+        std::strncpy(reinterpret_cast<char*>(raw + 29), name, 8);
+        dirty = loaded;
+    }
 };
 
 static bool LoadStockGameCfg(const std::string& path, StockGameCfg& g) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
-    uint8_t buf[38] = {};
-    size_t rd = std::fread(buf, 1, sizeof(buf), f);
+    g.loaded = std::fread(g.raw, 1, sizeof g.raw, f) == sizeof g.raw;
     std::fclose(f);
-    if (rd < 20) return false;
-    int32_t ints[5] = {};
-    std::memcpy(ints, buf, sizeof(ints));
-    g.menuMusicOn = ints[0] ? 1 : 0;
-    g.detailHigh  = ints[1] ? 1 : 0;
-    g.renderMode  = std::clamp(ints[2], 0, 2);
-    g.alphaBlend  = ints[3] ? 1 : 0;
-    g.extraFlag   = ints[4] ? 1 : 0;
-    if (rd >= 38) {
-        std::memcpy(g.hostName,   buf + 20, 8); g.hostName[8]   = '\0';
-        std::memcpy(g.playerName, buf + 29, 8); g.playerName[8] = '\0';
-    }
-    g.loaded = true;
-    return true;
+    int32_t music = 0;
+    std::memcpy(&music, g.raw, 4);
+    g.music = music != 0;
+    return g.loaded;
 }
 
-static void SaveStockGameCfg(const std::string& path, const StockGameCfg& g) {
+static void SaveStockGameCfg(const std::string& path, StockGameCfg& g) {
     if (!g.loaded || !g.dirty) return;
-    uint8_t buf[38] = {};
-    int32_t ints[5] = { g.menuMusicOn, g.detailHigh, g.renderMode, g.alphaBlend, g.extraFlag };
-    std::memcpy(buf, ints, sizeof(ints));
-    std::strncpy(reinterpret_cast<char*>(buf + 20), g.hostName, 8);
-    std::strncpy(reinterpret_cast<char*>(buf + 29), g.playerName, 8);
-    FILE* f = std::fopen(path.c_str(), "wb");
+    const int32_t music = g.music;
+    std::memcpy(g.raw, &music, 4);
+    FILE* f = std::fopen(path.c_str(), "r+b");
     if (!f) return;
-    std::fwrite(buf, 1, sizeof(buf), f);
+    std::fwrite(g.raw, 1, sizeof g.raw, f);
     std::fclose(f);
 }
 
@@ -193,236 +139,16 @@ static bool FileExists(const std::string& p) {
 static void LoadIni(const std::string& path, LauncherCfg& c) {
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
-    char line[256];
-    while (std::fgets(line, sizeof(line), f)) {
-        if (line[0] == '#' || line[0] == ';') continue;
-        char k[128], v[128];
-        int fields = std::sscanf(line, " %127[^= \t] = %127[^\r\n]", k, v);
-        if (fields >= 1 && _stricmp(k, "NetPlayerName") == 0) {
-            if (fields == 2) {
-                std::strncpy(c.netPlayerName, v, sizeof(c.netPlayerName) - 1);
-                c.netPlayerName[sizeof(c.netPlayerName) - 1] = '\0';
-            } else {
-                c.netPlayerName[0] = '\0';
-            }
-            continue;
-        }
-        if (fields >= 1 && _stricmp(k, "NetJoinAddress") == 0) {
-            if (fields == 2) {
-                std::strncpy(c.netJoinAddress, v, sizeof(c.netJoinAddress) - 1);
-                c.netJoinAddress[sizeof(c.netJoinAddress) - 1] = '\0';
-            } else {
-                c.netJoinAddress[0] = '\0';
-            }
-            continue;
-        }
-        if (fields == 2) {
-            size_t vlen = std::strlen(v);
-            while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) v[--vlen] = '\0';
-            if (_stricmp(k, "LanMultiplayer") == 0)        c.lanMultiplayer        = (std::atoi(v) != 0);
-            if (_stricmp(k, "NetPort") == 0)               c.netPort               = std::clamp(std::atoi(v), 1024, 65535);
-            if (_stricmp(k, "NetSyncInterval") == 0)       c.netSyncInterval       = std::clamp(std::atoi(v), 0, 8);
-            if (_stricmp(k, "LanPlayerTags") == 0)         c.lanPlayerTags         = (std::atoi(v) != 0);
-            if (_stricmp(k, "WindowWidth") == 0)           c.windowWidth           = std::atoi(v);
-            if (_stricmp(k, "WindowHeight") == 0)          c.windowHeight          = std::atoi(v);
-            if (_stricmp(k, "Fullscreen") == 0)            c.fullscreen            = (std::atoi(v) != 0);
-            if (_stricmp(k, "VSync") == 0)                 c.vsync                 = (std::atoi(v) != 0);
-            if (_stricmp(k, "Unlock100Fps") == 0)          c.unlock100Fps          = (std::atoi(v) != 0);
-            if (_stricmp(k, "MenuAspectMode") == 0)        c.menuAspectMode        = std::atoi(v);
-            if (_stricmp(k, "AspectMode") == 0)            c.aspectMode            = std::atoi(v);
-            if (_stricmp(k, "MapAspectMode") == 0) {
-                int mv = std::atoi(v);
-                c.mapAspectMode = (mv == 1) ? 0 : mv;
-            }
-            if (_stricmp(k, "MSAA") == 0)                  c.msaaSamples           = std::atoi(v);
-            if (_stricmp(k, "Anisotropy") == 0)            c.anisotropy            = std::atoi(v);
-            if (_stricmp(k, "TexFilter3D") == 0)           c.texFilter3D           = std::atoi(v);
-            if (_stricmp(k, "LinearFilter2D") == 0)        c.linearFilter2D        = (std::atoi(v) != 0);
-            if (_stricmp(k, "LinearFilterLfb") == 0)       c.linearFilterLfb       = (std::atoi(v) != 0);
-            if (_stricmp(k, "Foliage3D") == 0) c.foliageMode = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "FoliageDensity") == 0) c.foliageDensity = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "FoliageStyle") == 0) c.foliageStyle = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "FoliageWind") == 0) c.foliageWind = std::atoi(v) != 0;
-            if (_stricmp(k, "EffectLighting") == 0) c.effectLighting = std::atoi(v) != 0;
-            if (_stricmp(k, "DaylightShadows") == 0) c.daylightShadows = std::atoi(v) != 0;
-            if (_stricmp(k, "AmbientOcclusion") == 0) c.ambientOcclusion = std::atoi(v) != 0;
-            if (_stricmp(k, "EnhancedDamage") == 0) c.enhancedDamage = std::atoi(v) != 0;
-            if (_stricmp(k, "IndividualCrew") == 0) c.individualCrew = std::atoi(v) != 0;
-            if (_stricmp(k, "WreckLighting") == 0) c.wreckLighting = std::atoi(v) != 0;
-            if (_stricmp(k, "WeatherLighting") == 0) c.weatherLighting = std::atoi(v) != 0;
-            if (_stricmp(k, "AtmosphericHaze") == 0) c.atmosphericHaze = std::atoi(v) != 0;
-            if (_stricmp(k, "VehicleDust") == 0) c.vehicleDust = std::atoi(v) != 0;
-            if (_stricmp(k, "RealisticSight") == 0) c.realisticSight = std::atoi(v) != 0;
-            if (_stricmp(k, "TerrainRelief") == 0)   c.terrainRelief   = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "TerrainDetail") == 0)   c.terrainDetail   = std::atoi(v) != 0;
-            if (_stricmp(k, "WorldPowerlines") == 0) c.worldPowerlines = std::atoi(v) != 0;
-            if (_stricmp(k, "SmartRoads") == 0)      c.smartRoads      = std::atoi(v) != 0;
-            if (_stricmp(k, "BetterDriving") == 0) c.betterDriving = std::atoi(v) != 0;
-            if (_stricmp(k, "DrawDistance") == 0)          c.drawDistMode          = std::atoi(v);
-            if (_stricmp(k, "FogMode") == 0)               c.fogMode               = std::atoi(v);
-            if (_stricmp(k, "Gamma") == 0)                 c.gamma                 = static_cast<float>(std::atof(v));
-            if (_stricmp(k, "StarSize") == 0)              c.starSize              = static_cast<float>(std::atof(v));
-            if (_stricmp(k, "ForceGlideOnD3D") == 0)       c.forceGlideOnD3D       = (std::atoi(v) != 0);
-            if (_stricmp(k, "SkipIntro") == 0)             c.skipIntro             = (std::atoi(v) != 0);
-            if (_stricmp(k, "ShowLauncherOnStartup") == 0) c.showLauncherOnStartup = (std::atoi(v) != 0);
-            if (_stricmp(k, "CheckForUpdates") == 0)       c.checkForUpdates       = (std::atoi(v) != 0);
-            if (_stricmp(k, "EnableMods") == 0)            c.enableMods            = (std::atoi(v) != 0);
-            if (_stricmp(k, "FixCampaignFrontBug") == 0)   c.fixCampaignFrontBug   = (std::atoi(v) != 0);
-            if (_stricmp(k, "CampaignIntelHud") == 0)      c.campaignIntelHud      = (std::atoi(v) != 0);
-            if (_stricmp(k, "EnhancedCampaignMissions") == 0) c.enhancedCampaignMissions = (std::atoi(v) != 0);
-            if (_stricmp(k, "InteractiveOpsBoard") == 0)   c.interactiveOpsBoard   = (std::atoi(v) != 0);
-            if (_stricmp(k, "CampaignMode") == 0)          c.campaignMode          = std::clamp(std::atoi(v), 0, 2);
-            if (_stricmp(k, "CampaignStyle") == 0) c.campaignStyle = std::clamp(std::atoi(v), 0, m1::campaign_ui::StyleCount-1);
-            if (m1::loadout::Load load; _stricmp(k, "AmmoLoad") == 0 && m1::loadout::parse(v, load)) std::copy_n(load.n, 4, c.ammoLoad);
-            if (_stricmp(k, "CampaignZoom") == 0)  c.campaignZoom = std::clamp(std::atoi(v), 80, 150);
-            if (_stricmp(k, "TreelineSpotting") == 0)      c.treelineSpotting      = (std::atoi(v) != 0);
-            if (_stricmp(k, "ShowMapLakes") == 0)          c.showMapLakes          = (std::atoi(v) != 0);
-            if (_stricmp(k, "ExpandedTowns") == 0)         c.expandedTowns         = (std::atoi(v) != 0);
-            if (_stricmp(k, "GunnerMouseMode") == 0)       c.gunnerMouseMode       = std::atoi(v);
-            if (_stricmp(k, "GunnerMouseSens") == 0)       c.gunnerMouseSens       = static_cast<float>(std::atof(v));
-            if (_stricmp(k, "BallisticLeadMode") == 0)     c.ballisticLeadMode     = std::atoi(v);
-            if (_stricmp(k, "KeepAmmoAfterAiGunner") == 0) c.keepAmmoAfterAiFire   = (std::atoi(v) != 0);
-            if (_stricmp(k, "ReservePoolForShells") == 0)  c.reservePoolForShells  = (std::atoi(v) != 0);
-            if (_stricmp(k, "RadioChatter") == 0)          c.radioChatter          = (std::atoi(v) != 0);
-            if (_stricmp(k, "RadioSubtitles") == 0)        c.radioSubtitles        = (std::atoi(v) != 0);
-            if (_stricmp(k, "DisableJoystick") == 0)       c.disableJoystick       = (std::atoi(v) != 0);
-            if (_stricmp(k, "JoyDeviceName") == 0)         c.joyDeviceName         = v;
-            if (_stricmp(k, "JoyAxisX") == 0)              c.joyAxisX              = std::atoi(v);
-            if (_stricmp(k, "JoyAxisY") == 0)              c.joyAxisY              = std::atoi(v);
-            if (_stricmp(k, "JoyAxisZ") == 0)              c.joyAxisZ              = std::atoi(v);
-            if (_stricmp(k, "JoyAxisR") == 0)              c.joyAxisR              = std::atoi(v);
-            if (_stricmp(k, "JoyInvertX") == 0)            c.joyInvertX            = (std::atoi(v) != 0);
-            if (_stricmp(k, "JoyInvertY") == 0)            c.joyInvertY            = (std::atoi(v) != 0);
-            if (_stricmp(k, "JoyInvertZ") == 0)            c.joyInvertZ            = (std::atoi(v) != 0);
-            if (_stricmp(k, "JoyInvertR") == 0)            c.joyInvertR            = (std::atoi(v) != 0);
-            if (_stricmp(k, "JoyDeadzone") == 0)           c.joyDeadzone           = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 0.40f);
-            if (_stricmp(k, "JoyBtn1") == 0)               c.joyBtn1               = std::atoi(v);
-            if (_stricmp(k, "JoyBtn2") == 0)               c.joyBtn2               = std::atoi(v);
-            if (_stricmp(k, "JoyBtn3") == 0)               c.joyBtn3               = std::atoi(v);
-            if (_stricmp(k, "JoyBtn4") == 0)               c.joyBtn4               = std::atoi(v);
-            if (_stricmp(k, "AudioMute") == 0)             c.audioMute             = (std::atoi(v) != 0);
-            if (_stricmp(k, "SpatialAudio3D") == 0)        c.spatialAudio3D        = (std::atoi(v) != 0);
-            if (_stricmp(k, "AudioMasterVol") == 0)        c.audioMasterVol        = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
-            if (_stricmp(k, "AudioMusicVol") == 0)         c.audioMusicVol         = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
-            if (_stricmp(k, "AudioSfxVol") == 0)           c.audioSfxVol           = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
-            if (_stricmp(k, "AudioEngineVol") == 0)        c.audioEngineVol        = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
-            if (_stricmp(k, "AudioVoiceVol") == 0)         c.audioVoiceVol         = std::clamp(static_cast<float>(std::atof(v)), 0.0f, 1.0f);
-            if (_stricmp(k, "ShowStatsHud") == 0)          c.showStatsHud          = (std::atoi(v) != 0);
-        }
-    }
+    char line[256], key[128], val[128];
+    while (std::fgets(line, sizeof line, f))
+        if (m1::settings::split(line, key, val)) m1::settings::read(c, key, val);
     std::fclose(f);
 }
 
 static void SaveIni(const std::string& path, const LauncherCfg& c) {
     FILE* f = std::fopen(path.c_str(), "w");
     if (!f) return;
-    std::fprintf(f, "# M1 Tank Platoon II Native Recomp Settings (press F12 in-game to configure)\n");
-    std::fprintf(f, "WindowWidth = %d\n", c.windowWidth);
-    std::fprintf(f, "WindowHeight = %d\n", c.windowHeight);
-    std::fprintf(f, "Fullscreen = %d\n", c.fullscreen ? 1 : 0);
-    std::fprintf(f, "VSync = %d\n", c.vsync ? 1 : 0);
-    std::fprintf(f, "Unlock100Fps = %d\n", c.unlock100Fps ? 1 : 0);
-    std::fprintf(f, "# MenuAspectMode: 0=FillScreen, 1=4:3 (Default), 2=16:10, 3=CropZoom\n");
-    std::fprintf(f, "MenuAspectMode = %d\n", c.menuAspectMode);
-    std::fprintf(f, "# AspectMode (3D Combat): 0=SmartHor+ (Default), 1=All3DHor+, 2=4:3, 3=Stretch\n");
-    std::fprintf(f, "AspectMode = %d\n", c.aspectMode);
-    std::fprintf(f, "# MapAspectMode (Battleplanner / IVIS Map): 0=AutoNative4:3 (Default), 2=16:10, 3=16:9, 4=Stretch\n");
-    std::fprintf(f, "MapAspectMode = %d\n", c.mapAspectMode);
-    std::fprintf(f, "# MSAA: 0, 2, 4, 8\n");
-    std::fprintf(f, "MSAA = %d\n", c.msaaSamples);
-    std::fprintf(f, "# Anisotropy: 1, 2, 4, 8, 16\n");
-    std::fprintf(f, "Anisotropy = %d\n", c.anisotropy);
-    std::fprintf(f, "# TexFilter3D: 0=Trilinear, 1=Bilinear, 2=Nearest, 3=GameDefault\n");
-    std::fprintf(f, "TexFilter3D = %d\n", c.texFilter3D);
-    std::fprintf(f, "LinearFilter2D = %d\n", c.linearFilter2D ? 1 : 0);
-    std::fprintf(f, "LinearFilterLfb = %d\n", c.linearFilterLfb ? 1 : 0);
-    std::fprintf(f, "# FoliageStyle  0 = Faceted, 1 = Retro cutouts (default), 2 = Natural woodland\n");
-    std::fprintf(f, "FoliageStyle = %d\n", c.foliageStyle);
-    std::fprintf(f, "Foliage3D = %d\nFoliageDensity = %d\nFoliageWind = %d\n",
-                 c.foliageMode, c.foliageDensity, c.foliageWind ? 1 : 0);
-    std::fprintf(f, "EffectLighting = %d\n", c.effectLighting ? 1 : 0);
-    std::fprintf(f, "DaylightShadows = %d\n", c.daylightShadows ? 1 : 0);
-    std::fprintf(f, "AmbientOcclusion = %d\n", c.ambientOcclusion ? 1 : 0);
-    std::fprintf(f, "EnhancedDamage = %d\n", c.enhancedDamage ? 1 : 0);
-    std::fprintf(f, "IndividualCrew = %d\n", c.individualCrew ? 1 : 0);
-    std::fprintf(f, "WreckLighting = %d\n", c.wreckLighting ? 1 : 0);
-    std::fprintf(f, "WeatherLighting = %d\n", c.weatherLighting ? 1 : 0);
-    std::fprintf(f, "AtmosphericHaze = %d\n", c.atmosphericHaze ? 1 : 0);
-    std::fprintf(f, "VehicleDust = %d\n", c.vehicleDust ? 1 : 0);
-    std::fprintf(f, "RealisticSight = %d\n", c.realisticSight ? 1 : 0);
-    std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
-    std::fprintf(f, "TerrainRelief = %d\n", c.terrainRelief);
-    std::fprintf(f, "TerrainDetail = %d\n", c.terrainDetail ? 1 : 0);
-    std::fprintf(f, "WorldPowerlines = %d\n", c.worldPowerlines ? 1 : 0);
-    std::fprintf(f, "SmartRoads = %d\n", c.smartRoads ? 1 : 0);
-    std::fprintf(f, "BetterDriving = %d\n", c.betterDriving ? 1 : 0);
-    std::fprintf(f, "# DrawDistance: 0=2km(Stock), 1=3km(Extended), 2=4km(Long), 3=6km(Max, Default)\n");
-    std::fprintf(f, "DrawDistance = %d\n", c.drawDistMode);
-    std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
-    std::fprintf(f, "FogMode = %d\n", c.fogMode);
-    std::fprintf(f, "Gamma = %.2f\n", c.gamma);
-    std::fprintf(f, "# StarSize: night-sky star size, 1.00 = original proportion (0.33 - 2.00)\n");
-    std::fprintf(f, "StarSize = %.2f\n", c.starSize);
-    std::fprintf(f, "ForceGlideOnD3D = %d\n", c.forceGlideOnD3D ? 1 : 0);
-    std::fprintf(f, "SkipIntro = %d\n", c.skipIntro ? 1 : 0);
-    std::fprintf(f, "ShowLauncherOnStartup = %d\n", c.showLauncherOnStartup ? 1 : 0);
-    std::fprintf(f, "CheckForUpdates = %d\n", c.checkForUpdates ? 1 : 0);
-    std::fprintf(f, "EnableMods = %d\n", c.enableMods ? 1 : 0);
-    std::fprintf(f, "FixCampaignFrontBug = %d\n", c.fixCampaignFrontBug ? 1 : 0);
-    std::fprintf(f, "CampaignIntelHud = %d\n", c.campaignIntelHud ? 1 : 0);
-    std::fprintf(f, "EnhancedCampaignMissions = %d\n", c.enhancedCampaignMissions ? 1 : 0);
-    std::fprintf(f, "InteractiveOpsBoard = %d\n", c.interactiveOpsBoard ? 1 : 0);
-    std::fprintf(f, "CampaignMode = %d\n", c.campaignMode);
-    std::fprintf(f, "CampaignStyle = %d\nCampaignZoom = %d\n", c.campaignStyle, c.campaignZoom);
-    std::fprintf(f, "# AmmoLoad: sabot, HEAT, MPAT and STAFF per tank, 40 in all\nAmmoLoad = %d %d %d %d\n", c.ammoLoad[0], c.ammoLoad[1], c.ammoLoad[2], c.ammoLoad[3]);
-    std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
-    std::fprintf(f, "TreelineSpotting = %d\n", c.treelineSpotting ? 1 : 0);
-    std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
-    std::fprintf(f, "ShowMapLakes = %d\n", c.showMapLakes ? 1 : 0);
-    std::fprintf(f, "# ExpandedTowns: 1 = procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density\n");
-    std::fprintf(f, "ExpandedTowns = %d\n", c.expandedTowns ? 1 : 0);
-    std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
-    std::fprintf(f, "GunnerMouseMode = %d\n", c.gunnerMouseMode);
-    std::fprintf(f, "GunnerMouseSens = %.2f\n", c.gunnerMouseSens);
-    std::fprintf(f, "# BallisticLeadMode: 0=SmoothFCS (Default), 1=ManualNoAutoLead, 2=Stock1998\n");
-    std::fprintf(f, "BallisticLeadMode = %d\n", c.ballisticLeadMode);
-    std::fprintf(f, "# KeepAmmoAfterAiGunner: 1 = after the AI gunner fires your gun, keep a round selected (no grayed-out ammo)\n");
-    std::fprintf(f, "KeepAmmoAfterAiGunner = %d\n", c.keepAmmoAfterAiFire ? 1 : 0);
-    std::fprintf(f, "# ReservePoolForShells: 1 = keep 48 of the 512 world-object slots free of smoke/dust so shells always spawn\n");
-    std::fprintf(f, "ReservePoolForShells = %d\n", c.reservePoolForShells ? 1 : 0);
-    std::fprintf(f, "# RadioChatter: 1 = friendly units call contacts, artillery, losses and friendly fire on the radio\n");
-    std::fprintf(f, "RadioChatter = %d\n", c.radioChatter ? 1 : 0);
-    std::fprintf(f, "# RadioSubtitles: 1 = show the last 5 radio calls as text in the top-left corner\n");
-    std::fprintf(f, "RadioSubtitles = %d\n", c.radioSubtitles ? 1 : 0);
-    std::fprintf(f, "DisableJoystick = %d\n", c.disableJoystick ? 1 : 0);
-    std::fprintf(f, "JoyDeviceName = %s\n", c.joyDeviceName.empty() ? "Auto" : c.joyDeviceName.c_str());
-    std::fprintf(f, "JoyAxisX = %d\n", c.joyAxisX);
-    std::fprintf(f, "JoyAxisY = %d\n", c.joyAxisY);
-    std::fprintf(f, "JoyAxisZ = %d\n", c.joyAxisZ);
-    std::fprintf(f, "JoyAxisR = %d\n", c.joyAxisR);
-    std::fprintf(f, "JoyInvertX = %d\n", c.joyInvertX ? 1 : 0);
-    std::fprintf(f, "JoyInvertY = %d\n", c.joyInvertY ? 1 : 0);
-    std::fprintf(f, "JoyInvertZ = %d\n", c.joyInvertZ ? 1 : 0);
-    std::fprintf(f, "JoyInvertR = %d\n", c.joyInvertR ? 1 : 0);
-    std::fprintf(f, "JoyDeadzone = %.2f\n", c.joyDeadzone);
-    std::fprintf(f, "JoyBtn1 = %d\n", c.joyBtn1);
-    std::fprintf(f, "JoyBtn2 = %d\n", c.joyBtn2);
-    std::fprintf(f, "JoyBtn3 = %d\n", c.joyBtn3);
-    std::fprintf(f, "JoyBtn4 = %d\n", c.joyBtn4);
-    std::fprintf(f, "AudioMute = %d\n", c.audioMute ? 1 : 0);
-    std::fprintf(f, "SpatialAudio3D = %d\n", c.spatialAudio3D ? 1 : 0);
-    std::fprintf(f, "AudioMasterVol = %.2f\n", c.audioMasterVol);
-    std::fprintf(f, "AudioMusicVol = %.2f\n", c.audioMusicVol);
-    std::fprintf(f, "AudioSfxVol = %.2f\n", c.audioSfxVol);
-    std::fprintf(f, "AudioEngineVol = %.2f\n", c.audioEngineVol);
-    std::fprintf(f, "AudioVoiceVol = %.2f\n", c.audioVoiceVol);
-    std::fprintf(f, "ShowStatsHud = %d\n", c.showStatsHud ? 1 : 0);
-    std::fprintf(f, "LanMultiplayer = %d\n", c.lanMultiplayer ? 1 : 0);
-    std::fprintf(f, "NetPort = %d\n", std::clamp(c.netPort, 1024, 65535));
-    std::fprintf(f, "NetJoinAddress = %s\n", c.netJoinAddress);
-    std::fprintf(f, "NetSyncInterval = %d\n", std::clamp(c.netSyncInterval, 0, 8));
-    std::fprintf(f, "NetPlayerName = %s\n", c.netPlayerName);
-    std::fprintf(f, "LanPlayerTags = %d\n", c.lanPlayerTags ? 1 : 0);
+    m1::settings::write(f, c);
     std::fclose(f);
 }
 
@@ -1056,7 +782,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
         std::mutex mtx;
         std::atomic<bool> scanning{false};
         std::vector<m1::netproto::ProbeResult> results;
-        std::string status = "Click Scan LAN or Probe IP to see live campaigns without launching the game.";
+        std::string status = "Find games searches your network. Check host tries one address.";
     };
     auto lanState = std::make_shared<LanBrowserState>();
     int selLanIdx = -1;
@@ -1071,7 +797,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
         if (lanState->scanning.exchange(true)) return;
         {
             std::lock_guard<std::mutex> lk(lanState->mtx);
-            lanState->status = broadcast ? "Scanning LAN and configured hosts..." : "Probing host...";
+            lanState->status = broadcast ? "Searching..." : "Checking the host...";
         }
         std::vector<std::string> hosts;
         size_t pos = 0;
@@ -1089,9 +815,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 std::lock_guard<std::mutex> lk(lanState->mtx);
                 lanState->results = std::move(found);
                 if (lanState->results.empty())
-                    lanState->status = "No LAN sessions answered. Check host firewall / port / IP.";
+                    lanState->status = "No answer. Check the host's address, port and firewall.";
                 else
-                    lanState->status = "Found " + std::to_string(lanState->results.size()) + " session(s). Double-click to join.";
+                    lanState->status = "Found " + std::to_string(lanState->results.size()) + " game(s). Double-click to join.";
             }
             lanState->scanning.store(false);
         }).detach();
@@ -1322,14 +1048,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
             ImGui::TextColored(launcher::ink, desk.open ?
                 "FIELD LIBRARY     /     Esc returns to the launcher." :
-                "COMMAND POST     /     Select a program and press Enter to launch.     /     F12 opens settings in game.");
+                "COMMAND POST     /     Select a program and press Enter to launch.");
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
 
             // Show Quickstart Keyboard Layout Full Viewer OR Main Launcher Body
             if (desk.open) {
-                desk.draw(contentW, s, art[1], cfg.enableMods, cfg.enhancedCampaignMissions);
+                desk.draw(contentW, s, art[1], cfg.enableMods, cfg.campaignMode == 2);
             } else if (showKeysModal) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "QUICKSTART KEYBOARD & GUNNERY LAYOUT");
@@ -1392,7 +1118,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     ImGui::Text("TANKS:   Shift+F1..F4 = Jump to Tank #1..#4 | F9/F10 = Prev/Next Vehicle");
                     ImGui::Text("GUNNERY: 1=Sabot 2=HEAT 3=MPAT 4=STAFF 5=Coax | Space=Lase | Enter/LMB=Fire | T=Thermal | Z=10x X=3x");
                     ImGui::Text("DRIVE:   Arrow Keys=Drive | A=Auto-Drive | S=Stop | C/V/B=1/3, 2/3, Max Speed | Shift+G=Hull to Gun");
-                    ImGui::Text("RECOMP:  F12=In-Game Overlay | F11=2D Filter | Alt+Enter=Fullscreen");
+                    ImGui::Text("EXTRAS:  F12=Settings | F11=Smooth 2D screens | Alt+Enter=Fullscreen");
                 }
             } else {
                 // 2 Side-by-Side Launch Cards (matching Falcon 3.0 Trilogy Launcher)
@@ -1406,12 +1132,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 };
 
                 const float cardGap = S(16.0f);
-                const float cardW   = (contentW - cardGap) * 0.5f;
-                const float cardH   = S(194.0f);
+                const bool  warOn   = cfg.campaignMode == 2 && desk.war.ready;
+                const float cardH   = S(216.0f);
 
                 for (int i = 0; i < 2; ++i) {
                     if (i > 0) ImGui::SameLine(0.0f, cardGap);
                     const auto& cd = cards[i];
+                    const float cardW = (contentW - cardGap) * (i ? 0.34f : 0.66f);
                     bool isSel = (selCard == i);
 
                     ImVec4 bg=ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
@@ -1432,8 +1159,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     ImGui::TextUnformatted(cd.title);
                     ImGui::SetWindowFontScale(1);
                     ImGui::SetCursorPos({S(17),S(121)});
-                    ImGui::TextUnformatted(cd.desc);
-                    ImGui::SetCursorPos({S(17),S(155)});
+                    if (i == 0 && warOn) {
+                        ImGui::TextUnformatted(desk.war.headline().c_str());
+                        ImGui::SetCursorPos({S(17),S(144)});
+                        ImGui::TextColored(launcher::ink, "%s", desk.war.when().c_str());
+                        const ImVec2 p = ImGui::GetWindowPos();
+                        desk.war.map(ImGui::GetWindowDrawList(), {p.x + cardW * .56f, p.y + S(20)},
+                                     {p.x + cardW - S(26), p.y + cardH - S(20)}, s, false);
+                    } else ImGui::TextUnformatted(cd.desc);
+                    ImGui::SetCursorPos({S(17),S(177)});
                     ImGui::TextColored(isSel ? launcher::sand : launcher::ink,
                         !cd.ready ? "UNAVAILABLE" : isSel ? "SELECTED     /     ENTER TO LAUNCH" : "READY");
                     ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
@@ -1525,315 +1259,100 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::BeginChild("##QuickSettingsPanel", ImVec2(contentW, S(374.0f)), ImGuiChildFlags_Borders);
                 ImGui::PopStyleVar();
 
-                auto pctSlider = [](const char* label, float& v, float w) {
-                    int pct = std::clamp(static_cast<int>(std::lround(v * 100.0f)), 0, 100);
-                    ImGui::SetNextItemWidth(w);
-                    if (ImGui::SliderInt(label, &pct, 0, 100, "%d%%")) {
-                        v = static_cast<float>(pct) / 100.0f;
-                    }
-                };
-
+                auto heading = [](const char* text) { ImGui::TextColored(launcher::sand, "%s", text); };
+                auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
                 if (ImGui::BeginTabBar("##LauncherSettingsTabs")) {
-                    if (ImGui::BeginTabItem("  Quick Launch, Audio & Gunnery  ")) {
+                    if (ImGui::BeginTabItem("  Settings  ")) {
                         ImGui::Spacing();
-                        const float col1W = contentW * 0.195f;
-                        const float col2W = contentW * 0.190f;
+                        const float w = contentW * 0.165f;
                         const float baseY = ImGui::GetCursorPosY();
+                        auto percent = [&](const char* label, float& v) {
+                            int pct = static_cast<int>(std::lround(v * 100.0f));
+                            ImGui::SetNextItemWidth(w);
+                            const bool moved = ImGui::SliderInt(label, &pct, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                            if (moved) v = pct / 100.0f;
+                            return moved;
+                        };
 
-                        // Column 1: Graphics & Widescreen
                         ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
                         ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.88f, 0.82f, 0.45f, 1.0f), "Graphics & Widescreen");
-                        const char* asp3d[] = { "Smart Hor+ (Auto)", "All 3D Hor+", "4:3 Original", "Stretch Fill" };
-                        ImGui::SetNextItemWidth(col1W);
-                        ImGui::Combo("3D Aspect", &cfg.aspectMode, asp3d, 4);
-
-                        const int mapVals[] = { 0, 2, 3, 4 };
-                        const char* mapAsp[] = { "Auto Native (4:3)", "16:10 Wide", "16:9 Wide", "Stretch Fill" };
-                        int mapIdx = 0;
-                        for (int i = 0; i < 4; ++i) if (mapVals[i] == cfg.mapAspectMode) mapIdx = i;
-                        ImGui::SetNextItemWidth(col1W);
-                        if (ImGui::Combo("Map Aspect", &mapIdx, mapAsp, 4)) cfg.mapAspectMode = mapVals[mapIdx];
-
-                        const char* drawOpts[] = { "2.0 km (Stock)", "3.0 km (2x LOD)", "4.0 km (3x LOD)", "6.0 km (4x LOD)" };
-                        ImGui::SetNextItemWidth(col1W);
-                        ImGui::Combo("Draw Dist", &cfg.drawDistMode, drawOpts, 4);
-
-                        const int msaaVals[] = { 0, 2, 4, 8 };
-                        const char* msaaLbls[] = { "Off", "2x MSAA", "4x MSAA", "8x MSAA" };
-                        int msaaIdx = 0;
-                        for (int i = 0; i < 4; ++i) if (msaaVals[i] == cfg.msaaSamples) msaaIdx = i;
-                        ImGui::SetNextItemWidth(col1W);
-                        if (ImGui::Combo("MSAA", &msaaIdx, msaaLbls, 4)) cfg.msaaSamples = msaaVals[msaaIdx];
-
-                        const int afVals[] = { 1, 2, 4, 8, 16 };
-                        const char* afLbls[] = { "Off (1x)", "2x AF", "4x AF", "8x AF", "16x AF" };
-                        int afIdx = 0;
-                        for (int i = 0; i < 5; ++i) if (afVals[i] == cfg.anisotropy) afIdx = i;
-                        ImGui::SetNextItemWidth(col1W);
-                        if (ImGui::Combo("Anisotropy", &afIdx, afLbls, 5)) cfg.anisotropy = afVals[afIdx];
-
-                        const char* fogOpts[] = { "Auto (Match Draw)", "Extended 2x", "Extended 4x", "Off (Clear)" };
-                        ImGui::SetNextItemWidth(col1W);
-                        ImGui::Combo("3D Fog", &cfg.fogMode, fogOpts, 4);
-
-                        ImGui::SetNextItemWidth(col1W);
-                        ImGui::SliderFloat("3D Gamma", &cfg.gamma, 0.70f, 1.60f, "%.2f");
-
-                        ImGui::Spacing();
-                        ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Platoon Radio");
-                        ImGui::Checkbox("Friendly Radio Chatter", &cfg.radioChatter);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Other friendly platoons report on the radio using lines the game shipped\n"
-                                              "but never used: CONTACT / SPOTREP, SHELLREP, CASREP, \"taking heavy fire\",\n"
-                                              "\"cease fire, you just shot a friendly\" and \"FRAGO received, wilco\".\n"
-                                              "Off = the original 1998 radio traffic only.");
+                        heading("DISPLAY");
+                        ImGui::Checkbox("Full screen", &cfg.fullscreen);
+                        {
+                            struct Size { int w, h; const char* name; };
+                            static constexpr Size sizes[] = {{0, 0, "Automatic"}, {1280, 720, "1280 x 720"}, {1600, 900, "1600 x 900"},
+                                                             {1920, 1080, "1920 x 1080"}, {2560, 1440, "2560 x 1440"}};
+                            char custom[32];
+                            std::snprintf(custom, sizeof custom, "%d x %d", cfg.windowWidth, cfg.windowHeight);
+                            const char* now = custom;
+                            for (const auto& z : sizes) if (z.w == cfg.windowWidth && z.h == cfg.windowHeight) now = z.name;
+                            ImGui::BeginDisabled(cfg.fullscreen);
+                            ImGui::SetNextItemWidth(w);
+                            if (ImGui::BeginCombo("Window size", now)) {
+                                for (const auto& z : sizes)
+                                    if (ImGui::Selectable(z.name, now == z.name)) { cfg.windowWidth = z.w; cfg.windowHeight = z.h; }
+                                ImGui::EndCombo();
+                            }
+                            ImGui::EndDisabled();
                         }
-                        ImGui::Checkbox("Radio Subtitles", &cfg.radioSubtitles);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Show the last 5 radio calls as text in the top-left corner.");
-                        }
-                        ImGui::EndGroup();
-
-                        // Column 2: Audio Mixer & Gunnery FCS
-                        ImGui::SetCursorPos(ImVec2(contentW * 0.340f, baseY));
-                        ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.45f, 0.86f, 1.00f, 1.0f), "Audio Mixer");
-                        ImGui::SameLine(0.0f, S(14.0f));
-                        ImGui::Checkbox("Mute All", &cfg.audioMute);
-                        ImGui::Checkbox("3D Spatial Audio (Binaural)", &cfg.spatialAudio3D);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("48 kHz 40-voice polyphonic binaural 3D audio:\n"
-                                              "ITD/ILD + rear pinna cues, live turret panning, speed-of-sound delay,\n"
-                                              "air absorption, interior armor acoustics vs open-hatch terrain echo.");
-                        }
-                        if (cfg.audioMute) ImGui::BeginDisabled();
-                        pctSlider("Master",      cfg.audioMasterVol, col2W);
-                        pctSlider("Music",       cfg.audioMusicVol,  col2W);
-                        pctSlider("Weapons/SFX", cfg.audioSfxVol,    col2W);
-                        pctSlider("Engines",     cfg.audioEngineVol, col2W);
-                        pctSlider("Crew Voice",  cfg.audioVoiceVol,  col2W);
-                        if (cfg.audioMute) ImGui::EndDisabled();
-
-                        ImGui::Spacing();
-                        ImGui::TextColored(ImVec4(0.98f, 0.65f, 0.36f, 1.0f), "Gunnery & Ballistic FCS");
-                        const char* mouseModes[] = { "Precision Stick", "Direct Raw", "Stock 1998" };
-                        ImGui::SetNextItemWidth(col2W);
-                        ImGui::Combo("Gunner Aim", &cfg.gunnerMouseMode, mouseModes, 3);
-                        ImGui::SetNextItemWidth(col2W);
-                        ImGui::SliderFloat("Mouse Sens", &cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx");
-                        const char* leadModes[] = { "Smooth FCS", "Manual Lead", "Stock 1998" };
-                        ImGui::SetNextItemWidth(col2W);
-                        ImGui::Combo("Broadside FCS", &cfg.ballisticLeadMode, leadModes, 3);
-                        ImGui::Checkbox("Realistic Gunner Sight", &cfg.realisticSight);
-                        if (ImGui::IsItemHovered()) {
-                            ImGui::SetTooltip("Gunner's primary sight (F4) as through the real eyepiece:\n"
-                                              "true optical field (~18 deg at 3x, ~6 deg at 10x), larger eyepiece circle,\n"
-                                              "ammo / laser range / ready line instead of the ammo list and turret dial,\n"
-                                              "and image shading when hull motion or the gun knock your eye off the eyepiece.");
-                        }
-                        ImGui::EndGroup();
-
-                        // Column 3: Runtime, Input & Campaign Toggles
-                        ImGui::SetCursorPos(ImVec2(contentW * 0.680f, baseY));
-                        ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.45f, 0.94f, 0.62f, 1.0f), "Runtime & Campaign");
-                        ImGui::Checkbox("Borderless Fullscreen", &cfg.fullscreen);
+                        ImGui::SetNextItemWidth(w);
+                        ImGui::SliderFloat("Brightness", &cfg.gamma, 0.70f, 1.60f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        int aa = cfg.msaaSamples >= 8 ? 3 : cfg.msaaSamples >= 4 ? 2 : cfg.msaaSamples >= 2 ? 1 : 0;
+                        ImGui::SetNextItemWidth(w);
+                        if (ImGui::Combo("Anti-aliasing", &aa, "Off\0" "2x\0" "4x\0" "8x\0")) cfg.msaaSamples = aa ? 1 << aa : 0;
                         ImGui::Checkbox("VSync", &cfg.vsync);
-                        ImGui::SameLine();
-                        ImGui::Checkbox("100 FPS Mode", &cfg.unlock100Fps);
-                        ImGui::Checkbox("Fast-Boot", &cfg.skipIntro);
-                        ImGui::SameLine();
-                        ImGui::Checkbox("Show Launcher", &cfg.showLauncherOnStartup);
-                        ImGui::Checkbox("Fix 1998 Campaign AI Bug", &cfg.fixCampaignFrontBug);
-                        ImGui::Checkbox("Campaign Intel Sidebar", &cfg.campaignIntelHud);
-                        {
-                            const char* modes[] = {"Original (1998 Stock)", "Enhanced (Director v2)", "Dynamic Campaign (Beta)"};
-                            ImGui::SetNextItemWidth(220.0f);
-                            if (ImGui::Combo("Campaign Mode", &cfg.campaignMode, modes, 3)) {
-                                cfg.enhancedCampaignMissions = (cfg.campaignMode != 0);
-                            }
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Original: stock 1998 campaign.\nEnhanced: Campaign Director v2 (SAM/SRBM/airfield/coalition ops).\nDynamic: persistent formations, 20-sector map, mission expiry, Rest & Refit, enemy AI.");
+                        ImGui::Checkbox("Light graphics for slow PCs", &cfg.lightGraphics);
+                        tip("Turns off sun shadows and contact shading.");
+                        ImGui::Checkbox("Smooth menus and maps (F11)", &cfg.linearFilter2D);
+                        tip("Softens the 1998 menu and map artwork. Off keeps the pixels sharp.");
+                        ImGui::Checkbox("Show frame rate", &cfg.showStatsHud);
+                        ImGui::EndGroup();
+
+                        ImGui::SetCursorPos(ImVec2(contentW * 0.345f, baseY));
+                        ImGui::BeginGroup();
+                        heading("SOUND");
+                        ImGui::Checkbox("Mute all", &cfg.audioMute);
+                        ImGui::BeginDisabled(cfg.audioMute);
+                        percent("Master", cfg.audioMasterVol);
+                        // Zero also turns the stock menu music off in game.cfg.
+                        float music = stockCfg.loaded && !stockCfg.music ? 0.0f : cfg.audioMusicVol;
+                        if (percent("Music", music)) {
+                            cfg.audioMusicVol = music;
+                            if (stockCfg.loaded) { stockCfg.music = music > 0.0f; stockCfg.dirty = true; }
                         }
-                        if (cfg.campaignMode != 0) {
-                            ImGui::Checkbox("Ops Board", &cfg.interactiveOpsBoard);
-                            if (ImGui::IsItemHovered())
-                                ImGui::SetTooltip("Interactive 3-4 mission Tasking Board on the Pre-Battle Briefing screen\nwith Easy/Medium/Hard choices and IADS Air Support gating.");
-                        }
-                        ImGui::Checkbox("Enable mods/ VFS Loader", &cfg.enableMods);
-                        ImGui::Checkbox("Disable Joystick / Gamepad", &cfg.disableJoystick);
-                        ImGui::Checkbox("Show FPS / Stats HUD", &cfg.showStatsHud);
-                        if (stockCfg.loaded) {
-                            bool mus = (stockCfg.menuMusicOn != 0);
-                            if (ImGui::Checkbox("Menu Music (game.cfg)", &mus)) {
-                                stockCfg.menuMusicOn = mus ? 1 : 0;
-                                stockCfg.dirty = true;
-                            }
-                        }
+                        percent("Guns and effects", cfg.audioSfxVol);
+                        percent("Engines", cfg.audioEngineVol);
+                        percent("Crew and radio", cfg.audioVoiceVol);
+                        ImGui::EndDisabled();
+                        ImGui::Checkbox("Radio subtitles", &cfg.radioSubtitles);
+                        tip("Shows the last five radio calls in the top left corner.");
+                        ImGui::EndGroup();
+
+                        ImGui::SetCursorPos(ImVec2(contentW * 0.690f, baseY));
+                        ImGui::BeginGroup();
+                        heading("CAMPAIGN");
+                        ImGui::SetNextItemWidth(w);
+                        ImGui::Combo("Mode", &cfg.campaignMode, "Original 1998\0Enhanced\0Dynamic\0");
+                        tip("Original 1998: the stock campaign.\n"
+                            "Enhanced: new missions on the stock campaign.\n"
+                            "Dynamic: a sector map with battalions, supply and intel that carry over between battles.");
+                        ImGui::Spacing();
+                        heading("CONTROLS");
+                        ImGui::SetNextItemWidth(w);
+                        ImGui::Combo("Gunner mouse", &cfg.gunnerMouseMode, "Smooth stick\0Direct\0");
+                        tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
+                        ImGui::SetNextItemWidth(w);
+                        ImGui::SliderFloat("Sensitivity", &cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::Spacing();
+                        heading("START-UP");
+                        ImGui::Checkbox("Skip the intro videos", &cfg.skipIntro);
+                        ImGui::Checkbox("Open this launcher first", &cfg.showLauncherOnStartup);
                         ImGui::EndGroup();
 
                         ImGui::EndTabItem();
                     }
 
-                    if (ImGui::BeginTabItem("  Advanced Graphics, Filters & game.cfg  ")) {
-                        ImGui::Spacing();
-                        const float colW = contentW * 0.195f;
-                        const float baseY = ImGui::GetCursorPosY();
-
-                        // Column 1: Advanced 2D/3D Filtering & Window
-                        ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
-                        ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.88f, 0.82f, 0.45f, 1.0f), "Advanced Filters & Display");
-                        const char* menuAsp[] = { "Fill Screen", "4:3 Original (Rec.)", "16:10 Wide", "Crop Zoom" };
-                        ImGui::SetNextItemWidth(colW);
-                        ImGui::Combo("2D Menu Aspect", &cfg.menuAspectMode, menuAsp, 4);
-
-                        const char* texFilt[] = { "Trilinear (Mipmaps)", "Bilinear", "Nearest (Retro)", "Game Default" };
-                        ImGui::SetNextItemWidth(colW);
-                        ImGui::Combo("3D Tex Filter", &cfg.texFilter3D, texFilt, 4);
-
-                        ImGui::Checkbox("2D Menu Bilinear Filter (F11)", &cfg.linearFilter2D);
-                        ImGui::Checkbox("3D Cockpit / HUD Bilinear Filter", &cfg.linearFilterLfb);
-                        ImGui::Checkbox("Force Native Glide on D3D", &cfg.forceGlideOnD3D);
-
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("Custom Window Size (0 = Native)");
-                        ImGui::SetNextItemWidth(colW * 0.6f);
-                        ImGui::InputInt("Width", &cfg.windowWidth, 0, 0);
-                        cfg.windowWidth = std::clamp(cfg.windowWidth, 0, 7680);
-                        ImGui::SetNextItemWidth(colW * 0.6f);
-                        ImGui::InputInt("Height", &cfg.windowHeight, 0, 0);
-                        cfg.windowHeight = std::clamp(cfg.windowHeight, 0, 4320);
-                        ImGui::EndGroup();
-
-                        // Column 2: Original M1TP2 game.cfg
-                        ImGui::SetCursorPos(ImVec2(contentW * 0.365f, baseY));
-                        ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.45f, 0.86f, 1.00f, 1.0f), "Original Game Config (game.cfg)");
-                        if (stockCfg.loaded) {
-                            bool mus = (stockCfg.menuMusicOn != 0);
-                            if (ImGui::Checkbox("Menu Music (game.cfg)", &mus)) {
-                                stockCfg.menuMusicOn = mus ? 1 : 0; stockCfg.dirty = true;
-                            }
-                            bool hiDet = (stockCfg.detailHigh != 0);
-                            if (ImGui::Checkbox("High 3D Detail Level", &hiDet)) {
-                                stockCfg.detailHigh = hiDet ? 1 : 0; stockCfg.dirty = true;
-                            }
-                            bool alpha = (stockCfg.alphaBlend != 0);
-                            if (ImGui::Checkbox("Alpha Blending (Smoke/FX)", &alpha)) {
-                                stockCfg.alphaBlend = alpha ? 1 : 0; stockCfg.dirty = true;
-                            }
-                            const char* rends[] = { "Software (2D)", "Glide HD (Recommended)", "Direct3D (Auto->Glide)" };
-                            ImGui::SetNextItemWidth(colW);
-                            if (ImGui::Combo("Renderer", &stockCfg.renderMode, rends, 3)) {
-                                stockCfg.dirty = true;
-                            }
-                            ImGui::SetNextItemWidth(colW * 0.85f);
-                            if (ImGui::InputText("Player Name", stockCfg.playerName, sizeof(stockCfg.playerName))) {
-                                stockCfg.dirty = true;
-                            }
-                            ImGui::SetNextItemWidth(colW * 0.85f);
-                            if (ImGui::InputText("Host Name", stockCfg.hostName, sizeof(stockCfg.hostName))) {
-                                stockCfg.dirty = true;
-                            }
-                        } else {
-                            ImGui::TextDisabled("game.cfg not found yet (created on first run).");
-                        }
-                        ImGui::EndGroup();
-
-                        // Column 3: Updates, Maintenance & Logs
-                        ImGui::SetCursorPos(ImVec2(contentW * 0.710f, baseY));
-                        ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.45f, 0.94f, 0.62f, 1.0f), "Updates, Maintenance & Logs");
-                        const float mBtnW = contentW * 0.255f;
-                        const float mBtnH = S(28.0f);
-                        ImGui::Checkbox("Check for Updates on Startup", &cfg.checkForUpdates);
-                        {
-                            auto up = static_cast<UpdatePhase>(updater->phase.load());
-                            bool busy = (up == UpdatePhase::ReadyToInstall || up == UpdatePhase::Checking || up == UpdatePhase::Downloading || up == UpdatePhase::Verifying);
-                            if (busy) ImGui::BeginDisabled();
-                            if (ImGui::Button("Check for Updates Now", ImVec2(mBtnW, mBtnH))) {
-                                StartUpdateCheck(updater);
-                            }
-                            if (busy) ImGui::EndDisabled();
-
-                            std::lock_guard<std::mutex> lk(updater->mtx);
-                            if (up == UpdatePhase::Checking) {
-                                ImGui::TextColored(ImVec4(0.65f, 0.82f, 0.98f, 1.0f), "Checking GitHub Releases...");
-                            } else if (up == UpdatePhase::UpToDate) {
-                                ImGui::TextColored(ImVec4(0.42f, 0.95f, 0.55f, 1.0f), "Up to date (v%s)", kLauncherVersion);
-                            } else if (up == UpdatePhase::Available) {
-                                ImGui::TextColored(ImVec4(0.98f, 0.85f, 0.32f, 1.0f), "Update %s ready (click top-right)", updater->latestTag.c_str());
-                            } else if (up == UpdatePhase::Error) {
-                                ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "Update check: %s", updater->errorMsg.c_str());
-                            }
-                        }
-                        ImGui::Spacing();
-                        if (ImGui::Button("Reset Audio Mixer to 100%", ImVec2(mBtnW, mBtnH))) {
-                            cfg.audioMute = false;
-                            cfg.audioMasterVol = cfg.audioMusicVol = cfg.audioSfxVol = 1.0f;
-                            cfg.audioEngineVol = cfg.audioVoiceVol = 1.0f;
-                            statusNote = "Audio Mixer reset to 100%";
-                        }
-                        if (ImGui::Button("Reset All Recomp Defaults", ImVec2(mBtnW, mBtnH))) {
-                            cfg = LauncherCfg{};
-                            statusNote = "Restored default m1tp2_recomp.ini settings";
-                        }
-                        std::string logPath   = dir + "\\m1tp2_recomp.log";
-                        std::string crashPath = dir + "\\m1tp2_crash.log";
-                        bool hasLog   = FileExists(logPath);
-                        bool hasCrash = FileExists(crashPath);
-                        if (!hasLog) ImGui::BeginDisabled();
-                        if (ImGui::Button("Open Runtime Log", ImVec2(mBtnW, mBtnH))) {
-                            ShellExecuteA(nullptr, "open", logPath.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
-                            statusNote = "Opened m1tp2_recomp.log";
-                        }
-                        if (!hasLog) ImGui::EndDisabled();
-                        if (!hasCrash) ImGui::BeginDisabled();
-                        if (ImGui::Button("Open Crash Log", ImVec2(mBtnW, mBtnH))) {
-                            ShellExecuteA(nullptr, "open", crashPath.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
-                            statusNote = "Opened m1tp2_crash.log";
-                        }
-                        if (!hasCrash) ImGui::EndDisabled();
-                        const auto backups=dir+"\\_m1tp2_updates";
-                        if (GetFileAttributesA(backups.c_str())!=INVALID_FILE_ATTRIBUTES &&
-                            ImGui::Button("Open Update Backups",{mBtnW,mBtnH}))
-                            ShellExecuteA(nullptr,"open",backups.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
-                        ImGui::EndGroup();
-
-                        ImGui::EndTabItem();
-                    }
-
-                    if (ImGui::BeginTabItem("  Foliage  ")) {
-                        ImGui::Spacing();
-                        ImGui::Combo("3D Foliage", &cfg.foliageMode, "Off (stock)\0Treelines + Forests\0Rich Countryside\0");
-                        ImGui::Combo("Tree style", &cfg.foliageStyle, "A - Faceted\0B - Retro cutouts\0C - Natural woodland\0");
-                        ImGui::Combo("Density", &cfg.foliageDensity, "Low\0Medium\0High\0");
-                        ImGui::Checkbox("Wind sway", &cfg.foliageWind);
-                        ImGui::Checkbox("Allow spotting through treeline gaps", &cfg.treelineSpotting);
-                        ImGui::TextDisabled("Dense woods block movement and sight. Only thin 3D treelines are crossable in single player.");
-                        ImGui::TextDisabled("Treelines stop missiles even where spotting is possible.");
-                        ImGui::Checkbox("Flash and explosion lighting", &cfg.effectLighting);
-                        ImGui::Checkbox("Daylight shading and cast shadows", &cfg.daylightShadows);
-                        ImGui::Checkbox("Ambient occlusion", &cfg.ambientOcclusion);
-                        ImGui::Checkbox("Enhanced damage (single player)", &cfg.enhancedDamage);
-                        ImGui::Checkbox("Individual campaign crews", &cfg.individualCrew);
-                        ImGui::Checkbox("Burning wreck light", &cfg.wreckLighting);
-                        ImGui::Checkbox("Weather-dependent sunlight", &cfg.weatherLighting);
-                        ImGui::Checkbox("Atmospheric haze", &cfg.atmosphericHaze);
-                        ImGui::Checkbox("Vehicle dust", &cfg.vehicleDust);
-                        ImGui::Separator();
-                        ImGui::Combo("Terrain Hills & Valleys", &cfg.terrainRelief,
-                                     "Stock (1x flat)\0Enhanced (2x rolling ridges)\0Dramatic (3x hills & valleys)\0");
-                        ImGui::Checkbox("World-space terrain detail (farmland & slopes)", &cfg.terrainDetail);
-                        ImGui::Checkbox("3D powerlines, forest cuts & roadside poles", &cfg.worldPowerlines);
-                        ImGui::Checkbox("Smart road spurs & stub cleanup", &cfg.smartRoads);
-                        ImGui::Checkbox("Improved vehicle avoidance (single player)", &cfg.betterDriving);
-                        ImGui::EndTabItem();
-                    }
-
-                    if (ImGui::BeginTabItem("  Joystick & HOTAS Tester / Binder  ")) {
+                    if (ImGui::BeginTabItem("  Joystick  ")) {
                         ImGui::Spacing();
                         SDL_UpdateJoysticks();
                         if (activeJoy && !SDL_JoystickConnected(activeJoy)) {
@@ -1881,7 +1400,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
                         ImGui::BeginGroup();
                         bool joyEn = !cfg.disableJoystick;
-                        if (ImGui::Checkbox("Enable Joystick / HOTAS (SDL3)", &joyEn)) {
+                        if (ImGui::Checkbox("Use a joystick or gamepad", &joyEn)) {
                             cfg.disableJoystick = !joyEn;
                         }
                         ImGui::SameLine(0.0f, S(8.0f));
@@ -1892,7 +1411,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                         // Device dropdown
                         std::string preview = (cfg.joyDeviceName.empty() || _stricmp(cfg.joyDeviceName.c_str(), "Auto") == 0)
-                            ? (joyDevices.empty() ? "No Stick Detected" : ("Auto (" + joyDevices[0].name + ")"))
+                            ? (joyDevices.empty() ? "No joystick found" : ("Auto (" + joyDevices[0].name + ")"))
                             : cfg.joyDeviceName;
                         ImGui::SetNextItemWidth(contentW * 0.31f);
                         if (ImGui::BeginCombo("##JoyDevCombo", preview.c_str())) {
@@ -1984,7 +1503,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         // Column 2: Axis Mapping & Deadzone
                         ImGui::SetCursorPos(ImVec2(contentW * 0.355f, baseY));
                         ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.88f, 0.82f, 0.45f, 1.0f), "Axis Mapping & Deadzone");
+                        ImGui::TextColored(ImVec4(0.88f, 0.82f, 0.45f, 1.0f), "AXES");
                         const char* axisOpts[] = { "None", "Axis 0", "Axis 1", "Axis 2", "Axis 3", "Axis 4", "Axis 5", "Axis 6", "Axis 7" };
                         auto axisRow = [&](const char* label, const char* invId, int& axisVal, bool& invVal) {
                             int idx = std::clamp(axisVal + 1, 0, 8);
@@ -2005,22 +1524,22 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             cfg.joyDeadzone = static_cast<float>(dzPct) / 100.0f;
                         }
                         ImGui::Spacing();
-                        if (ImGui::Button("Reset Default Stick Bindings", ImVec2(contentW * 0.275f, S(28.0f)))) {
+                        if (ImGui::Button("Reset axes and buttons", ImVec2(contentW * 0.275f, S(28.0f)))) {
                             cfg.joyAxisX = 0; cfg.joyAxisY = 1; cfg.joyAxisZ = 2; cfg.joyAxisR = 3;
                             cfg.joyInvertX = cfg.joyInvertY = cfg.joyInvertZ = cfg.joyInvertR = false;
                             cfg.joyDeadzone = 0.08f;
                             cfg.joyBtn1 = 0; cfg.joyBtn2 = 1; cfg.joyBtn3 = 2; cfg.joyBtn4 = 3;
                             bindingBtnSlot = -1;
-                            statusNote = "Reset joystick axis & button bindings to defaults";
+                            statusNote = "Joystick axes and buttons reset";
                         }
                         ImGui::Spacing();
-                        ImGui::TextWrapped("Bypasses 1998 WinMM slot-0 limit: any USB stick, HOTAS, pedals, or gamepad works.");
+                        ImGui::TextWrapped("Any USB stick, HOTAS, pedals or gamepad works.");
                         ImGui::EndGroup();
 
                         // Column 3: 1-Click Button Binder
                         ImGui::SetCursorPos(ImVec2(contentW * 0.685f, baseY));
                         ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.45f, 0.94f, 0.62f, 1.0f), "Button Binder (Click Bind, Press Stick)");
+                        ImGui::TextColored(launcher::sand, "BUTTONS");
                         const char* btnNames[4] = { "Btn 1 (Fire Gun)", "Btn 2 (Lase/Coax)", "Btn 3 (Aux 1)", "Btn 4 (Aux 2)" };
                         int* btnPtrs[4] = { &cfg.joyBtn1, &cfg.joyBtn2, &cfg.joyBtn3, &cfg.joyBtn4 };
                         for (int i = 0; i < 4; ++i) {
@@ -2052,13 +1571,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             }
                         }
                         ImGui::Spacing();
-                        ImGui::TextDisabled("Tip: Uncheck 'Disable Joystick' or check\n'Enable Joystick / HOTAS' above to use\nyour stick in-game. Press Esc to cancel\nbutton capture.");
+                        ImGui::TextDisabled("Click one, then press the stick button. Esc cancels.");
                         ImGui::EndGroup();
 
                         ImGui::EndTabItem();
                     }
 
-                    if (ImGui::BeginTabItem("  LAN Co-op  ")) {
+                    if (ImGui::BeginTabItem("  LAN co-op  ")) {
                         // Auto-retry probe when guest clicked Join on an IN BATTLE host.
                         if (lanWaitingForLobby && !lanState->scanning.load()) {
                             bool launched = false;
@@ -2068,8 +1587,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                     if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && !pr.locked) {
                                         joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                         selLanTank = lanWaitTank;
-                                        cfg.lanMultiplayer = true;
-                                        lanWaitingForLobby = false;
+                                                        lanWaitingForLobby = false;
                                         launchChoice = 5;
                                         running = false;
                                         launched = true;
@@ -2090,26 +1608,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         // Left column: Host settings
                         ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
                         ImGui::BeginGroup();
-                        ImGui::TextColored(launcher::sand, "Player & Host Settings");
+                        ImGui::TextColored(launcher::sand, "HOST");
                         ImGui::SetNextItemWidth(hostColW * 0.85f);
-                        if (ImGui::InputTextWithHint("Username", "Callsign (host & guest)",
-                                                     cfg.netPlayerName, sizeof(cfg.netPlayerName))) {
-                            if (stockCfg.loaded) {
-                                std::strncpy(stockCfg.playerName, cfg.netPlayerName, 8);
-                                stockCfg.playerName[8] = '\0';
-                                stockCfg.dirty = true;
-                            }
-                        }
-                        ImGui::Checkbox("LAN Mode (replace DirectPlay)", &cfg.lanMultiplayer);
-                        ImGui::Checkbox("Overhead player tags in 3D", &cfg.lanPlayerTags);
+                        if (ImGui::InputTextWithHint("Name", "Your callsign",
+                                                     cfg.netPlayerName, sizeof(cfg.netPlayerName)))
+                            stockCfg.setName(cfg.netPlayerName);
+                        ImGui::Checkbox("Name tags above players", &cfg.lanPlayerTags);
                         ImGui::SetNextItemWidth(hostColW * 0.55f);
-                        if (ImGui::InputInt("Port (TCP/UDP)", &cfg.netPort))
+                        if (ImGui::InputInt("Port", &cfg.netPort))
                             cfg.netPort = std::clamp(cfg.netPort, 1024, 65535);
-                        ImGui::SetNextItemWidth(hostColW * 0.72f);
-                        ImGui::SliderInt("Sync interval", &cfg.netSyncInterval, 0, 8,
-                                         cfg.netSyncInterval == 0 ? "stock 8-16s" : "%d s");
                         ImGui::Spacing();
-                        ImGui::BeginDisabled(!hasGame || !cfg.lanMultiplayer);
+                        ImGui::BeginDisabled(!hasGame);
                         ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.52f, 0.30f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.64f, 0.38f, 1.0f));
                         if (ImGui::Button("HOST CO-OP CAMPAIGN", ImVec2(hostColW * 0.90f, S(34.0f)))) {
@@ -2120,26 +1629,26 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::EndDisabled();
                         ImGui::Spacing();
                         ImGui::PushTextWrapPos(S(14.0f) + hostColW * 0.92f);
-                        ImGui::TextDisabled("Opens straight into Platoon Records -> Campaign lobby. "
-                                            "Allow UDP/TCP %d in Windows Firewall.", cfg.netPort);
+                        ImGui::TextDisabled("Opens the campaign lobby. "
+                                            "Allow port %d (TCP and UDP) in Windows Firewall.", cfg.netPort);
                         ImGui::PopTextWrapPos();
                         ImGui::EndGroup();
 
                         // Right column: Guest browser / Connect to IP
                         ImGui::SetCursorPos(ImVec2(S(24.0f) + hostColW, baseY));
                         ImGui::BeginGroup();
-                        ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.98f, 1.0f), "Join Session (No Launch Required)");
+                        ImGui::TextColored(launcher::sand, "JOIN");
                         const float rightW = contentW - hostColW - S(42.0f);
                         ImGui::SetNextItemWidth(rightW - S(202.0f));
-                        ImGui::InputTextWithHint("##connectip", "Host IP or host:port (e.g. 192.168.1.50)",
+                        ImGui::InputTextWithHint("##connectip", "Host address, e.g. 192.168.1.50",
                                                  cfg.netJoinAddress, sizeof(cfg.netJoinAddress));
                         ImGui::SameLine(0.0f, S(6.0f));
                         const bool busy = lanState->scanning.load();
                         ImGui::BeginDisabled(busy);
-                        if (ImGui::Button("Probe IP", ImVec2(S(92.0f), 0.0f)))
+                        if (ImGui::Button("Check host", ImVec2(S(92.0f), 0.0f)))
                             StartLanProbe(cfg.netJoinAddress, cfg.netPort, false);
                         ImGui::SameLine(0.0f, S(6.0f));
-                        if (ImGui::Button("Scan LAN", ImVec2(S(92.0f), 0.0f)))
+                        if (ImGui::Button("Find games", ImVec2(S(92.0f), 0.0f)))
                             StartLanProbe(cfg.netJoinAddress, cfg.netPort, true);
                         ImGui::EndDisabled();
 
@@ -2163,7 +1672,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                         ImGui::BeginChild("##LanSessions", ImVec2(rightW, S(140.0f)), ImGuiChildFlags_Borders);
                         if (snap.empty()) {
-                            ImGui::TextDisabled("No sessions listed yet.");
+                            ImGui::TextDisabled("No games found yet.");
                         } else {
                             for (int i = 0; i < static_cast<int>(snap.size()); ++i) {
                                 const auto& pr = snap[i];
@@ -2190,8 +1699,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hasGame) {
                                         if (!pr.locked) {
                                             joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
-                                            cfg.lanMultiplayer = true;
-                                            launchChoice = 5;
+                                                                launchChoice = 5;
                                             running = false;
                                         } else {
                                             lanWaitingForLobby = true;
@@ -2244,8 +1752,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             if (ImGui::Button(jLbl, ImVec2(rightW * 0.55f, S(30.0f)))) {
                                 if (!pr.locked) {
                                     joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
-                                    cfg.lanMultiplayer = true;
-                                    launchChoice = 5;
+                                                launchChoice = 5;
                                     running = false;
                                 } else {
                                     lanWaitingForLobby = true;
@@ -2257,6 +1764,71 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             }
                             ImGui::EndDisabled();
                         }
+                        ImGui::EndGroup();
+
+                        ImGui::EndTabItem();
+                    }
+
+                    if (ImGui::BeginTabItem("  Updates and files  ")) {
+                        ImGui::Spacing();
+                        const float baseY = ImGui::GetCursorPosY();
+                        const ImVec2 button(contentW * 0.255f, S(30.0f));
+
+                        ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
+                        ImGui::BeginGroup();
+                        heading("UPDATES");
+                        ImGui::Checkbox("Check when the launcher opens", &cfg.checkForUpdates);
+                        {
+                            auto up = static_cast<UpdatePhase>(updater->phase.load());
+                            ImGui::BeginDisabled(up == UpdatePhase::ReadyToInstall || up == UpdatePhase::Checking ||
+                                                 up == UpdatePhase::Downloading || up == UpdatePhase::Verifying);
+                            if (ImGui::Button("Check now", button)) StartUpdateCheck(updater);
+                            ImGui::EndDisabled();
+                            std::lock_guard<std::mutex> lk(updater->mtx);
+                            if (up == UpdatePhase::Checking)
+                                ImGui::TextDisabled("Checking...");
+                            else if (up == UpdatePhase::UpToDate)
+                                ImGui::TextColored(launcher::okCol, "You have the latest version, v%s.", kLauncherVersion);
+                            else if (up == UpdatePhase::Available)
+                                ImGui::TextColored(launcher::warnCol, "%s is out. Download it at the top right.", updater->latestTag.c_str());
+                            else if (up == UpdatePhase::Error)
+                                ImGui::TextColored(launcher::redCol, "Update check failed: %s", updater->errorMsg.c_str());
+                        }
+                        ImGui::EndGroup();
+
+                        ImGui::SetCursorPos(ImVec2(contentW * 0.345f, baseY));
+                        ImGui::BeginGroup();
+                        heading("FILES");
+                        auto file = [&](const char* label, const std::string& path) {
+                            ImGui::BeginDisabled(GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+                            if (ImGui::Button(label, button))
+                                ShellExecuteA(nullptr, "open", path.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+                            ImGui::EndDisabled();
+                        };
+                        file("Game log", dir + "\\m1tp2_recomp.log");
+                        file("Crash report", dir + "\\m1tp2_crash.log");
+                        file("Backups from updates", dir + "\\_m1tp2_updates");
+                        ImGui::EndGroup();
+
+                        ImGui::SetCursorPos(ImVec2(contentW * 0.690f, baseY));
+                        ImGui::BeginGroup();
+                        heading("RESET");
+                        if (ImGui::Button("Reset display, sound and controls", button)) {
+                            LauncherCfg fresh;
+                            fresh.campaignMode = cfg.campaignMode;
+                            fresh.campaignStyle = cfg.campaignStyle;
+                            fresh.campaignZoom = cfg.campaignZoom;
+                            std::copy_n(cfg.ammoLoad, 4, fresh.ammoLoad);
+                            fresh.enableMods = cfg.enableMods;
+                            fresh.netPort = cfg.netPort;
+                            std::memcpy(fresh.netJoinAddress, cfg.netJoinAddress, sizeof fresh.netJoinAddress);
+                            std::memcpy(fresh.netPlayerName, cfg.netPlayerName, sizeof fresh.netPlayerName);
+                            fresh.lanPlayerTags = cfg.lanPlayerTags;
+                            cfg = fresh;
+                            RefreshJoyList();
+                            statusNote = "Settings reset";
+                        }
+                        ImGui::TextDisabled("Keeps your campaign, mods and co-op details.");
                         ImGui::EndGroup();
 
                         ImGui::EndTabItem();

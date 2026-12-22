@@ -484,6 +484,51 @@ int main(int argc, char** argv) {
         auto& L = samplePrev;
         const auto* oldPreview = input.preview;
         input.preview = &L;
+        // The Intel page, over a war in which the enemy lost half its fuel sites.
+        {
+            const auto before = iraq;
+            render(1280, 720, "intel_start0");
+            campaign_ui::reset();
+            for (int t = 1; t <= 44; ++t) {
+                if (t == 14) iraq.sectors[14].owner = uint8_t(dynamic::SectorOwner::Contested);
+                if (t == 20) iraq.sectors[2].owner = uint8_t(dynamic::SectorOwner::Blue);
+                if (t == 22) iraq.sectors[18].owner = uint8_t(dynamic::SectorOwner::Contested);
+                iraq.economy.intelAccuracy = uint8_t(t < 26 ? 65 : 85);
+                auto& hit = iraq.formations[t % dynamic::kMaxFormations];
+                if (hit.valid && t % 2 && hit.pools[0].count > 2) hit.pools[0].count -= 2;
+                if (hit.valid) hit.supply = uint8_t(std::max(20, hit.supply - t % 9));
+                iraq.clock.addRest(6);
+                iraq.tickFuel(t);
+            }
+            assert(iraq.validSlot());
+            style = campaign_ui::Classic1998;
+            click(292, 95);
+            render(1280, 720, "intel_fuel");
+            assert(!click(80, 685).cancel); // back to the map, not out of the campaign
+            click(292, 95);
+            io.AddMousePosEvent(300, 330);
+            render(1920, 1080, "intel_hover");
+            io.AddMousePosEvent(-100, -100);
+            const char* names[] = {"intel_vehicles", "intel_supply", "intel_sectors"};
+            io.DisplaySize = {1280, 720}; frame();
+            for (int i = 0; i < 3; ++i) { click(150 + 105 * i + 40, 147); render(1280, 720, names[i]); }
+            click(60, 147);
+            render(3440, 1440, "intel_wide");
+            render(640, 480, "intel_small");
+            for (int i = 0; i < campaign_ui::StyleCount; ++i) {
+                style = i;
+                char name[24];
+                std::snprintf(name, sizeof name, "intel_%c", 'A' + i);
+                render(1280, 720, name);
+            }
+            style = campaign_ui::Classic1998;
+            zoom = 150;
+            render(1280, 720, "intel_150");
+            zoom = 100;
+            iraq = before;
+            render(1280, 720, "intel_start");
+            campaign_ui::reset();
+        }
         const auto& sec = iraq.sectors[7];
         L.objGridX = sec.gx; L.objGridZ = sec.gz;
         L.blueGridX = sec.gx - 28; L.blueGridZ = sec.gz - 22;
@@ -522,6 +567,26 @@ int main(int argc, char** argv) {
         style = campaign_ui::Classic1998;
         click(1100, 685);
         render(1280, 720, "iraq_attack");
+        // The tactical map zooms towards the cursor, pans inside the battle area and fits again.
+        {
+            auto drawn = [&] { frame(); return ImGui::GetDrawData()->TotalVtxCount; };
+            io.AddMousePosEvent(300, 300);
+            const int fitted = drawn();
+            io.AddMouseWheelEvent(0, 4);
+            frame();
+            for (int i = 0; i < 20; ++i) frame();
+            assert(drawn() != fitted);
+            render(1280, 720, "iraq_zoomed");
+            io.AddMouseButtonEvent(0, true); frame();
+            io.AddMousePosEvent(380, 340); frame(); frame();
+            io.AddMouseButtonEvent(0, false); frame();
+            for (int i = 0; i < 20; ++i) frame();
+            render(1280, 720, "iraq_panned");
+            io.AddMouseWheelEvent(0, -30); frame(); frame();
+            io.AddMousePosEvent(300, 300); frame();
+            assert(drawn() == fitted);
+            io.AddMousePosEvent(-100, -100); frame();
+        }
         std::snprintf(board.theater.lastAfterAction, sizeof board.theater.lastAfterAction,
                       "SAMs suppressed for 3 battles. NATO jets and helicopters can support hard missions.");
         render(1920, 1080, "iraq_hd");

@@ -959,7 +959,8 @@ void draw(bool menu, int width, int height) {
         ImGui::End();
     }
     if (!menu || !panel) return;
-    ImGui::SetNextWindowPos({width*.5f,height*.52f},ImGuiCond_Appearing,{.5f,.5f});
+    // Right of the Settings window where there is room for both.
+    ImGui::SetNextWindowPos({std::max(width*.5f,std::min(824.f,width-362.f)),height*.52f},ImGuiCond_Appearing,{.5f,.5f});
     ImGui::SetNextWindowSize({std::min(700.f,width-24.f),std::min(760.f,height-60.f)},ImGuiCond_Appearing);
     if (ImGui::Begin("Proving Grounds",&panel,ImGuiWindowFlags_NoSavedSettings)) {
         if (!active()) {

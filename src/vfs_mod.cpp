@@ -121,7 +121,7 @@ static void EnsureModsReadme(const std::string& modsDir) {
                 "  - If loadorder.txt is absent, all folders in mods\\ load in\n"
                 "    alphabetical order, with mods\\override\\ loaded last (highest).\n\n"
                 "IN-GAME:\n"
-                "  - Press F12 to toggle Mods VFS ON/OFF and view live override stats.\n"
+                "  - Turn mods on or off on the launcher's Mods page.\n"
                 "  - Check m1tp2_recomp.log to see every overridden asset loaded.\n");
             std::fclose(f);
         }

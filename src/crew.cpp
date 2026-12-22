@@ -211,7 +211,7 @@ void finish(uint8_t* camp,bool won,bool kia) {
     finished=true;
     if (total) {
         char message[96];
-        std::snprintf(message,sizeof message,"Crew earned %d extra practice points   /   F12 > Crew",total);
+        std::snprintf(message,sizeof message,"Crew earned %d extra practice points   /   F12 > Campaign",total);
         OverlayShowToast(message,5500);
     }
 }
@@ -222,7 +222,7 @@ void draw(const uint8_t* camp) {
         return;
     }
     if (!g_cfg.individualCrew && !active)
-        ImGui::TextWrapped("Individual crew effects are off. Enable them under Campaign & Mods for the next mission.");
+        ImGui::TextWrapped("Crew effects are off.");
     ImGui::TextWrapped("Skill includes native experience, promotions and awards. Stars contribute to composure even when the native award bonus is full.");
     if (!ImGui::BeginTabBar("##platoon")) return;
     for(int i=0;i<4;i++) {

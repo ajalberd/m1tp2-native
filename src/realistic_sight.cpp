@@ -435,6 +435,13 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     float dotX = cx + R * .30f;
     dl->AddCircleFilled(ImVec2(dotX, baseY), size * .22f, ready ? lit : dim, 16);
     text("RDY", dotX + size * 1.25f, ready ? lit : dim);
+    // The stock sight shows an F here. Without the lead computer a round drifts with the tank's own movement.
+    const uint32_t faults = *reinterpret_cast<const uint32_t*>(td + 0xB4);
+    if (const char* fault = (faults & 0x44u) == 0x44u ? "LEAD AND LASER OUT" : faults & 0x40u ? "LEAD OUT"
+                          : faults & 4u ? "LASER OUT" : nullptr) {
+        baseY -= size * 1.15f;
+        text(fault, cx, lit);
+    }
     (void)winW;
 }
 

@@ -88,7 +88,7 @@ Examples:
 - Crew 1's tank is damaged and crew 3 stays behind: crew 1 takes tank 3, and crew 3 stays with the damaged tank.
 - Crew 1's tank is damaged and everyone goes: crew 1 takes tank 4, and crew 4 goes out in the damaged tank.
 
-F12 → Crew previews the assignment and the estimated repair time before the battle. During the battle it lists any crew in another tank.
+F12 → Campaign previews the assignment and the estimated repair time before the battle. During the battle it lists any crew in another tank.
 
 Still open: whether the player should ever choose a specific tank by hand. For now the best available tank is picked automatically.
 
@@ -106,7 +106,7 @@ Implemented in `src/deployment.cpp` / `deployment.h`.
 | Repairs | `m1tp2_repairs.bin` used spawn order. The battle read it from `Game\` while the campaign screens wrote it to the game folder, so **no campaign battle ever loaded its repair record** (a bug in the mod that predates Phase 0, found by the playtest). | Always opened by full game-folder path (`damage::gameFile`). The theater state and campaign history files got the same fix. Keyed by real tank, with tanks reassigned so the deploying crews get the best ones (see above). Tanks left behind keep repairing on the campaign clock. Leftover hours carry over (`Repairs::rest`, appended; older files still load), so short battles don't round the repair away. |
 | Stock tank losses | The stock campaign never records a lost **tank**, only crew deaths. Vehicles are replaced for free. | Unchanged for now. Readiness timers come in Phase 5. |
 
-**Player control:** F12 → Crew → *Next battle deployment*. The choice applies to one battle, then resets to the whole platoon. For tests, `M1TP2_DEPLOY=124` sets it from the environment.
+**Player control:** F12 → Campaign → *Next battle deployment*. The choice applies to one battle, then resets to the whole platoon. For tests, `M1TP2_DEPLOY=124` sets it from the environment.
 
 ### Verification
 
@@ -150,7 +150,7 @@ Implemented in `src/dynamic_campaign_state.h` (pure headless structs/logic, no e
 - **Isolation:** keyed by `CampaignSnapshot::repairKey` (up to 8 concurrent campaigns with LRU eviction). Unlike `TheaterStateStore` (which keys on `theaterId` + `difficulty`), two campaigns in the same theater and difficulty stay completely separate. New campaigns and rewound saves (lower wins, losses, or `nativeHours`) reset their slot cleanly.
 - **Clock:** `StrategicClock` tracks `nativeHours` (from `CampaignSnapshot::elapsedHours`), `restHours` (reserved for Phase 5 rest/refit so strategic time skips don't have to mutate native campaign memory), `lastTick`, and `totalTicks`. Strategic ticks fire once for every 6-hour boundary crossed (`totalHours() / 6`). Rewind detection compares against `nativeHours`.
 - **Theater summary:** snapshots `TheaterSlot` status (`iadsStatus`, `iadsTurns`, `artyDisruptedTurns`, `fuelDegradedTurns`, `airbaseControlTurns`, `reconIntelTurns`, `lastDefenseBattle`) when Enhanced ops are enabled. `DirectorTheaterSummary` now exposes `lastDefenseBattle`.
-- **Lifecycle:** `dynamic::install()` runs from `CampaignInstallHooks()`. `onCampaignEnter()` syncs on map/briefing entry; `onPostBattle()` syncs after `CampaignDirectorOnBattleFinished()` and bonus front advance, fires each crossed 6-hour tick, and saves atomically. `dynamic::draw()` shows Day, hour, tick, countdown to next tick, save key, and W/L inside F12 → Crew.
+- **Lifecycle:** `dynamic::install()` runs from `CampaignInstallHooks()`. `onCampaignEnter()` syncs on map/briefing entry; `onPostBattle()` syncs after `CampaignDirectorOnBattleFinished()` and bonus front advance, fires each crossed 6-hour tick, and saves atomically. `dynamic::draw()` shows Day, hour, tick, countdown to next tick, save key, and W/L inside F12 → Campaign.
 - **Verification:**
   - **Unit tests** (`tests/campaign_test.cpp`): clock boundaries (0→5→6→20→20→10), `addRest()` without mutating `nativeHours`, `repairKey` isolation in the same theater/difficulty, new-campaign and rewind resets, atomic save/reload, corruption/truncation/trailing-byte rejection, invalid slot rejection, LRU eviction across 9 campaigns, and invalid snapshot rejection.
   - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium campaign, two short-handed 1-2-4 battles): created `m1tp2_dynamic_campaign.bin` in the game root (684 bytes, none in `Game\`), synced Day 1 00:00 tick 0 on entry, saved Day 1 03:00 tick 0 after battle 1, fired **Strategic tick 1** at hour 6 and saved Day 1 11:00 tick 1 after battle 2. Phase 0 deployment, casualty recording (tank 4 gunner replaced), crew 3 record preservation, and tank 1/3 hull swap all passed unchanged.
@@ -167,7 +167,7 @@ Implemented in `src/formations.h` (pure headless header) and integrated into `sr
 - **Native platoon mapping (resolved):** `planPlatoons()` maps remaining inventories onto exact native platoon table IDs (`0x4847E0`, verified directly against `M1TP2_bin.exe`) without exceeding `maxPlatoons` or drawing more vehicles than owned (e.g., `7 × M1A2` → `pid 1 (4x) + pid 79 (2x) + pid 104 (1x)`; `T-90E → pid 35 (3x)`, `T-80U → pid 37 (3x)`, `T-72B1 → pid 39 (4x)`, `BMP-3 → pid 43 (3x)`, `BMP-2 → pid 45 (3x)`, `BRDM-2 → pid 60 (4x)`, `2S6 → pid 55 (2x)`).
 - **Live loss accounting:** `dynamic::captureBattleLosses()` runs inside `Impl_DeploySlotResults()` at `0x40EFCD` before world teardown, counting destroyed vehicles (`td+0x30` low byte `== 0`) by side (`0x8000` / `0x4000`) and unit type (`obj+0x74`). `onPostBattle()` deducts them from the engaged formation (only vehicles matched to the deployed platoon and inventory pool), updates readiness/supply, drops `Attack → Defend` below 55%, withdraws below 35% (or readiness `< 25`), and marks `Depleted` at 0.
 - **Strategic tick updates:** every 6-hour tick runs `tickFormations()` — recovering supply (halved for RED during `fuelDegradedTurns`) and readiness, reinforcing resting/withdrawn formations (issuing downgraded Soviet hulls `T-90E→T-80U→T-72B1→T-72M1`, `BMP-3→BMP-2→BMP-1`, `2S6→ZSU-23-4` when damaged RED units sit below 55%), returning recovered `Withdrawn` formations to `Defend`, and merging shattered same-side `Withdrawn` units (`<= 25%` strength).
-- **UI:** F12 → Crew now includes a collapsible **Order of Battle** table for both sides, marking the last-engaged formations with `*` and showing per-unit pools on hover.
+- **UI:** F12 → Campaign now includes a collapsible **Order of Battle** table for both sides, marking the last-engaged formations with `*` and showing per-unit pools on hover.
 - **Verification:**
   - **Unit tests** (`tests/campaign_test.cpp`): v1→v2 binary migration, Poland 6v6 OOB seeding, difficulty readiness/supply scaling, exact `planPlatoons()` sizing and cap enforcement, source-based loss deduction, `Attack→Defend→Withdrawn→Depleted` transitions, reserve fallback selection, fuel-disrupted resupply, downgraded Soviet replacements, and shattered-formation merging. All campaign and foliage GPU tests pass.
   - **Campaign playtest** (`tools/run_campaign.py`, fresh Poland Medium copy, crews `124,124`, `--kill-red 5,2` via test-only `damage::testKill` calling real `0x408FC0`): confirmed native death preserves side bits (`0x00005001/5003 → 0x00005000`), captured `red=5` and `red=2` at debrief, deducted all 7 losses from `42nd Tank Rgt` (`25/25 → 20/25 → 18/25`, T-80U pool `9→2`, `rdy=56 sup=82` after tick 2), saved `m1tp2_dynamic_campaign.bin` v2 (6,092 bytes) in the game root (none in `Game\`), and left Phase 0 short-handed deployment, hull swap, and crew 3 preservation intact.
@@ -175,7 +175,7 @@ Implemented in `src/formations.h` (pure headless header) and integrated into `sr
 
 ### 5.3 Territory and strategic map — ✅ (Phase 3, 2026-12-19)
 
-Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 → Crew (`Strategic Map`) and the campaign map sidebar when `CampaignMode = 2` (*Dynamic*).
+Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 → Campaign (`Strategic Map`) and the campaign map sidebar when `CampaignMode = 2` (*Dynamic*).
 
 - **20 Poland sectors** (4 corridors × 5 depths, `depth 0` NATO rear → `depth 2` contested line of contact → `depth 4` OPFOR rear). Both Poland airfields are anchored to the real `TOWN 4` coordinates in `World/poland/objects.txt`: **West Airbase** `(359, 855)` and **East Airbase** `(1315, 287)`.
 - **Sector kinds & logistics:** `Depot` (+4 supply/tick), `Airfield` (+2 supply/tick + intel bonus), `City` (+1 supply/tick, VP 2), `Crossing` (+12% defensive modifier offscreen), `Ridge`, `Town`.
@@ -183,7 +183,7 @@ Implemented in `src/sectors.h` and rendered as a vector ImGui map inside F12 →
 
 ### 5.4 Mission board & Dynamic mode — ✅ (Phase 4, 2026-12-19)
 
-- **Launcher & F12 mode switch:** `CampaignMode` in `m1tp2_recomp.ini` (`0 = Original`, `1 = Enhanced` default, `2 = Dynamic`).
+- **Launcher & F12 mode switch:** `CampaignMode` in `m1tp2_recomp.ini` (`0 = Original`, `1 = Enhanced`, `2 = Dynamic`, the default).
 - **Dynamic Mission Board** (`src/dynamic_engine.h`, persisted in v3 save): 3–4 missions emerge from active frontline sectors and real formations, showing **intel confidence %** with fuzzy enemy counts, **expiration timers** in hours, **CP rewards**, and **stated consequences**. Ignored urgent missions expire on the 6-hour clock and drop sector control; quiet secondary sectors leave allied units to hold them via offscreen resolution.
 - **Live battle integration:** in *Dynamic* mode, `campaign_director.cpp` calls `dynamic::planEnemyPlatoons()` so generated `m1tp2_director_battle.txt` files spawn real platoons from the engaged RED formation's remaining inventory.
 
@@ -204,7 +204,7 @@ Run `.\build.ps1 -TestCampaignUI` for offscreen rendering and input checks. Pass
 
 ### 5.5 Platoon management, readiness & Rest/Refit — ✅ (Phase 5, 2026-12-19)
 
-- **Rest & Refit (+12h / +24h)** on the command screen and in F12 → Crew advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
+- **Rest & Refit (+12h / +24h)** on the command screen and in F12 → Campaign advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
 - Combines with Phase 0's crew deployment selection and automatic crew/hull swaps.
 - **Still open / later polish:** manual hull choice, crew transfers between tank slots in `pltrcd.dat`, ammunition stocks, and continuing after total platoon loss.
 
@@ -330,6 +330,9 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 | 2026-12-22 | On the Task force page the orders come first, then attachments and support, then the sector background. Bought support shows on its buttons only, so a click never shifts them. |
 | 2026-12-22 | A win gains ground by objective: 40% for the main one, 60% for the sites, out of 130% of the plain gain (`objectives::share`, `pool`). A platoon lost afterwards caps the sector at 69%. `src/resupply.cpp` brings up one M985 HEMTT (stock platoon 30, trimmed at spawn). `DynamicCampaignSlot::war()` replaces the raw theater outcome: at 15 sectors `generateFinalBattle` offers one battle with no deadline, and `warEnd`, formerly a padding byte, records the ending. The simulator models one extra site per attack. At 20 days urgent play on Medium wins about 46% of Iraq campaigns, down from 62%. |
 | 2026-12-21 | Dropped the separate Tactical page. Task force shows the same battle map beside the forces and the briefing, so the map styles go from Map straight to Task force. |
+| 2026-12-22 | Fuel stocks and the Intel page (`src/war_ledger.h`). Save version 4 appends a 904-byte `WarLedger` to each slot (1,984 to 2,888 bytes); v1 to v3 files still load and start at 75% fuel. Income comes from depots, refineries (Iraq sectors 4, 5, 14) and, outside Iraq, rear railheads, scaled to what a side held at the start. `DynamicCampaignSlot::fuelShort` is true below 30%, or while a raid's `fuelDegradedTurns` lasts. The record keeps 64 samples and doubles its spacing when full. `estimate()` always contains the true value. In 2,000-run simulations Iraq win rates move by under 3 points; in Poland NATO wins 2 to 7 points more often. |
+| 2026-12-22 | The final battle always has artillery and, unless a storm grounds them, attack helicopters even with SAMs active. A stock mortar section (platoon 106) no longer blocks the howitzers or MLRS a mission brings. OPFOR night scatter starts at 200 m instead of 350 m and is wider between 600 and 1,300 m. |
+| 2026-12-22 | Player settings cut to one list in `src/settings.h`, shared by the launcher and F12. World, damage, AI and sight options are fixed; `M1TP2_DEV=1` still reads them from the INI for tests. The launcher's front page and Campaign Report show the Dynamic war from the save (`src/war_status.h`, read only). |
 
 ## Recorded Follow-Ups / Backlog (2026-12-20)
 

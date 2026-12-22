@@ -3,6 +3,7 @@
 #include "common.h"
 #include "campaign_styles.h"
 #include "loadout.h"
+#include "settings.h"
 #include "campaign_tactics.h"
 #include "patch.h"
 #include "heap_guard.h"
@@ -185,252 +186,90 @@ void LogPrintf(const char* fmt, ...) {
     LeaveCriticalSection(&g_logLock);
 }
 
+// Fixed settings, read only for tests (M1TP2_DEV=1).
+static void ReadFixedSetting(const char* key, const char* val) {
+    Config& c = g_cfg;
+    if (_stricmp(key, "Unlock100Fps") == 0) c.unlock100Fps = (std::atoi(val) != 0);
+    if (_stricmp(key, "MenuAspectMode") == 0) c.menuAspectMode = std::atoi(val);
+    if (_stricmp(key, "AspectMode") == 0) c.aspectMode = std::atoi(val);
+    if (_stricmp(key, "Anisotropy") == 0) c.anisotropy = std::atoi(val);
+    if (_stricmp(key, "TexFilter3D") == 0) c.texFilter3D = std::atoi(val);
+    if (_stricmp(key, "LinearFilterLfb") == 0) c.linearFilterLfb = (std::atoi(val) != 0);
+    if (_stricmp(key, "Foliage3D") == 0) c.foliageMode = std::clamp(std::atoi(val), 0, 2);
+    if (_stricmp(key, "FoliageDensity") == 0) c.foliageDensity = std::clamp(std::atoi(val), 0, 2);
+    if (_stricmp(key, "FoliageStyle") == 0) c.foliageStyle = std::clamp(std::atoi(val), 0, 2);
+    if (_stricmp(key, "FoliageWind") == 0) c.foliageWind = std::atoi(val) != 0;
+    if (_stricmp(key, "EffectLighting") == 0) c.effectLighting = std::atoi(val) != 0;
+    if (_stricmp(key, "DaylightShadows") == 0) c.daylightShadows = std::atoi(val) != 0;
+    if (_stricmp(key, "AmbientOcclusion") == 0) c.ambientOcclusion = std::atoi(val) != 0;
+    if (_stricmp(key, "WreckLighting") == 0) c.wreckLighting = std::atoi(val) != 0;
+    if (_stricmp(key, "WeatherLighting") == 0) c.weatherLighting = std::atoi(val) != 0;
+    if (_stricmp(key, "AtmosphericHaze") == 0) c.atmosphericHaze = std::atoi(val) != 0;
+    if (_stricmp(key, "VehicleDust") == 0) c.vehicleDust = std::atoi(val) != 0;
+    if (_stricmp(key, "RealisticThermal") == 0) c.realisticThermal = std::atoi(val) != 0;
+    if (_stricmp(key, "RealisticSight") == 0) c.realisticSight = std::atoi(val) != 0;
+    if (_stricmp(key, "EnhancedDamage") == 0) c.enhancedDamage = std::atoi(val) != 0;
+    if (_stricmp(key, "IndividualCrew") == 0) c.individualCrew = std::atoi(val) != 0;
+    if (_stricmp(key, "RealisticCombatAI") == 0) c.realisticCombatAI = std::atoi(val) != 0;
+    if (_stricmp(key, "TerrainRelief") == 0) c.terrainRelief = std::clamp(std::atoi(val), 0, 2);
+    if (_stricmp(key, "TerrainDetail") == 0) c.terrainDetail = std::atoi(val) != 0;
+    if (_stricmp(key, "WorldPowerlines") == 0) c.worldPowerlines = std::atoi(val) != 0;
+    if (_stricmp(key, "SmartRoads") == 0) c.smartRoads = std::atoi(val) != 0;
+    if (_stricmp(key, "BetterDriving") == 0) c.betterDriving = std::atoi(val) != 0;
+    if (_stricmp(key, "DrawDistance") == 0) c.drawDistMode = std::atoi(val);
+    if (_stricmp(key, "FogMode") == 0) c.fogMode = std::atoi(val);
+    if (_stricmp(key, "StarSize") == 0) c.starSize = static_cast<float>(std::atof(val));
+    if (_stricmp(key, "ForceGlideOnD3D") == 0) c.forceGlideOnD3D = (std::atoi(val) != 0);
+    if (_stricmp(key, "FixCampaignFrontBug") == 0) c.fixCampaignFrontBug = (std::atoi(val) != 0);
+    if (_stricmp(key, "CampaignIntelHud") == 0) c.campaignIntelHud = (std::atoi(val) != 0);
+    if (_stricmp(key, "InteractiveOpsBoard") == 0) c.interactiveOpsBoard = (std::atoi(val) != 0);
+    if (_stricmp(key, "TreelineSpotting") == 0) c.treelineSpotting = (std::atoi(val) != 0);
+    if (_stricmp(key, "ShowMapLakes") == 0) c.showMapLakes = (std::atoi(val) != 0);
+    if (_stricmp(key, "ExpandedTowns") == 0) c.expandedTowns = (std::atoi(val) != 0);
+    if (_stricmp(key, "BallisticLeadMode") == 0) c.ballisticLeadMode = std::atoi(val);
+    if (_stricmp(key, "KeepAmmoAfterAiGunner") == 0) c.keepAmmoAfterAiFire = (std::atoi(val) != 0);
+    if (_stricmp(key, "ReservePoolForShells") == 0) c.reservePoolForShells = (std::atoi(val) != 0);
+    if (_stricmp(key, "RadioChatter") == 0) c.radioChatter = (std::atoi(val) != 0);
+    if (_stricmp(key, "SpatialAudio3D") == 0) c.spatialAudio3D = (std::atoi(val) != 0);
+    if (_stricmp(key, "LanMultiplayer") == 0) c.lanMultiplayer = (std::atoi(val) != 0);
+    if (_stricmp(key, "NetSyncInterval") == 0) c.netSyncInterval = std::atoi(val);
+}
+
+void ApplyLightGraphics() {
+    g_cfg.daylightShadows = g_cfg.ambientOcclusion = !g_cfg.lightGraphics;
+}
+
 void LoadConfig() {
+    settings::fixGameCfg("game.cfg");
     FILE* f = std::fopen("m1tp2_recomp.ini", "r");
     if (!f) {
         SaveConfig();
         return;
     }
-    char line[256];
+    char dev[4] = {};
+    const bool fixed = GetEnvironmentVariableA("M1TP2_DEV", dev, sizeof dev) && dev[0] == '1';
+    char line[256], key[128], val[128];
     while (std::fgets(line, sizeof(line), f)) {
-        if (line[0] == '#' || line[0] == ';') continue;
-        char key[128], val[128];
-        if (std::sscanf(line, " %127[^= \t] = %127[^\r\n]", key, val) == 2) {
-            size_t vlen = std::strlen(val);
-            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) val[--vlen] = '\0';
-            if (_stricmp(key, "WindowWidth") == 0)     g_cfg.windowWidth     = std::atoi(val);
-            if (_stricmp(key, "WindowHeight") == 0)    g_cfg.windowHeight    = std::atoi(val);
-            if (_stricmp(key, "Fullscreen") == 0)      g_cfg.fullscreen      = (std::atoi(val) != 0);
-            if (_stricmp(key, "VSync") == 0)           g_cfg.vsync           = (std::atoi(val) != 0);
-            if (_stricmp(key, "Unlock100Fps") == 0)    g_cfg.unlock100Fps    = (std::atoi(val) != 0);
-            if (_stricmp(key, "MenuAspectMode") == 0)  g_cfg.menuAspectMode  = std::atoi(val);
-            if (_stricmp(key, "AspectMode") == 0)      g_cfg.aspectMode      = std::atoi(val);
-            if (_stricmp(key, "MapAspectMode") == 0) {
-                int v = std::atoi(val);
-                g_cfg.mapAspectMode = (v == MAP_ASPECT_4_3_LEGACY) ? MAP_ASPECT_AUTO_NATIVE : v;
-            }
-            if (_stricmp(key, "MSAA") == 0)            g_cfg.msaaSamples     = std::atoi(val);
-            if (_stricmp(key, "Anisotropy") == 0)      g_cfg.anisotropy      = std::atoi(val);
-            if (_stricmp(key, "TexFilter3D") == 0)     g_cfg.texFilter3D     = std::atoi(val);
-            if (_stricmp(key, "LinearFilter") == 0 ||
-                _stricmp(key, "LinearFilter2D") == 0)  g_cfg.linearFilter2D  = (std::atoi(val) != 0);
-            if (_stricmp(key, "LinearFilterLfb") == 0) g_cfg.linearFilterLfb = (std::atoi(val) != 0);
-            if (_stricmp(key, "Foliage3D") == 0) g_cfg.foliageMode = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "FoliageDensity") == 0) g_cfg.foliageDensity = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "FoliageStyle") == 0) g_cfg.foliageStyle = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "FoliageWind") == 0) g_cfg.foliageWind = std::atoi(val) != 0;
-            if (_stricmp(key, "EffectLighting") == 0) g_cfg.effectLighting = std::atoi(val) != 0;
-            if (_stricmp(key, "DaylightShadows") == 0) g_cfg.daylightShadows = std::atoi(val) != 0;
-            if (_stricmp(key, "AmbientOcclusion") == 0) g_cfg.ambientOcclusion = std::atoi(val) != 0;
-            if (_stricmp(key, "WreckLighting") == 0) g_cfg.wreckLighting = std::atoi(val) != 0;
-            if (_stricmp(key, "WeatherLighting") == 0) g_cfg.weatherLighting = std::atoi(val) != 0;
-            if (_stricmp(key, "AtmosphericHaze") == 0) g_cfg.atmosphericHaze = std::atoi(val) != 0;
-            if (_stricmp(key, "VehicleDust") == 0) g_cfg.vehicleDust = std::atoi(val) != 0;
-            if (_stricmp(key, "RealisticThermal") == 0) g_cfg.realisticThermal = std::atoi(val) != 0;
-            if (_stricmp(key, "RealisticSight") == 0) g_cfg.realisticSight = std::atoi(val) != 0;
-            if (_stricmp(key, "EnhancedDamage") == 0) g_cfg.enhancedDamage = std::atoi(val) != 0;
-            if (_stricmp(key, "IndividualCrew") == 0) g_cfg.individualCrew = std::atoi(val) != 0;
-            if (_stricmp(key, "RealisticCombatAI") == 0) g_cfg.realisticCombatAI = std::atoi(val) != 0;
-            if (_stricmp(key, "TerrainRelief") == 0)   g_cfg.terrainRelief   = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "TerrainDetail") == 0)   g_cfg.terrainDetail   = std::atoi(val) != 0;
-            if (_stricmp(key, "WorldPowerlines") == 0) g_cfg.worldPowerlines = std::atoi(val) != 0;
-            if (_stricmp(key, "SmartRoads") == 0)      g_cfg.smartRoads      = std::atoi(val) != 0;
-            if (_stricmp(key, "BetterDriving") == 0) g_cfg.betterDriving = std::atoi(val) != 0;
-            if (_stricmp(key, "DrawDistance") == 0)    g_cfg.drawDistMode    = std::atoi(val);
-            if (_stricmp(key, "FogMode") == 0)         g_cfg.fogMode         = std::atoi(val);
-            if (_stricmp(key, "Gamma") == 0)           g_cfg.gamma           = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "StarSize") == 0)        g_cfg.starSize        = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "ForceGlideOnD3D") == 0) g_cfg.forceGlideOnD3D = (std::atoi(val) != 0);
-            if (_stricmp(key, "SkipIntro") == 0)             g_cfg.skipIntro             = (std::atoi(val) != 0);
-            if (_stricmp(key, "ShowLauncherOnStartup") == 0) g_cfg.showLauncherOnStartup = (std::atoi(val) != 0);
-            if (_stricmp(key, "CheckForUpdates") == 0)       g_cfg.checkForUpdates       = (std::atoi(val) != 0);
-            if (_stricmp(key, "EnableMods") == 0)            g_cfg.enableMods            = (std::atoi(val) != 0);
-            if (_stricmp(key, "FixCampaignFrontBug") == 0)   g_cfg.fixCampaignFrontBug   = (std::atoi(val) != 0);
-            if (_stricmp(key, "CampaignIntelHud") == 0)      g_cfg.campaignIntelHud      = (std::atoi(val) != 0);
-            if (_stricmp(key, "EnhancedCampaignMissions") == 0) g_cfg.enhancedCampaignMissions = (std::atoi(val) != 0);
-            if (_stricmp(key, "InteractiveOpsBoard") == 0)   g_cfg.interactiveOpsBoard   = (std::atoi(val) != 0);
-            if (_stricmp(key, "CampaignMode") == 0)          g_cfg.campaignMode          = std::clamp(std::atoi(val), 0, 2);
-            if (_stricmp(key, "CampaignStyle") == 0) g_cfg.campaignStyle = std::clamp(std::atoi(val), 0, m1::campaign_ui::StyleCount-1);
-            if (_stricmp(key, "CampaignZoom") == 0)  g_cfg.campaignZoom = std::clamp(std::atoi(val), 80, 150);
-            if (loadout::Load load; _stricmp(key, "AmmoLoad") == 0 && loadout::parse(val, load)) std::copy_n(load.n, 4, g_cfg.ammoLoad);
-            if (_stricmp(key, "TreelineSpotting") == 0)      g_cfg.treelineSpotting      = (std::atoi(val) != 0);
-            if (_stricmp(key, "ShowMapLakes") == 0)          g_cfg.showMapLakes          = (std::atoi(val) != 0);
-            if (_stricmp(key, "ExpandedTowns") == 0)         g_cfg.expandedTowns         = (std::atoi(val) != 0);
-            if (_stricmp(key, "GunnerMouseMode") == 0)       g_cfg.gunnerMouseMode       = std::atoi(val);
-            if (_stricmp(key, "GunnerMouseSens") == 0)       g_cfg.gunnerMouseSens       = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "BallisticLeadMode") == 0)     g_cfg.ballisticLeadMode     = std::atoi(val);
-            if (_stricmp(key, "KeepAmmoAfterAiGunner") == 0) g_cfg.keepAmmoAfterAiFire   = (std::atoi(val) != 0);
-            if (_stricmp(key, "ReservePoolForShells") == 0)  g_cfg.reservePoolForShells  = (std::atoi(val) != 0);
-            if (_stricmp(key, "RadioChatter") == 0)          g_cfg.radioChatter          = (std::atoi(val) != 0);
-            if (_stricmp(key, "RadioSubtitles") == 0)        g_cfg.radioSubtitles        = (std::atoi(val) != 0);
-            if (_stricmp(key, "DisableJoystick") == 0)       g_cfg.disableJoystick       = (std::atoi(val) != 0);
-            if (_stricmp(key, "JoyDeviceName") == 0) {
-                std::strncpy(g_cfg.joyDeviceName, val, sizeof(g_cfg.joyDeviceName) - 1);
-                g_cfg.joyDeviceName[sizeof(g_cfg.joyDeviceName) - 1] = '\0';
-            }
-            if (_stricmp(key, "JoyAxisX") == 0)              g_cfg.joyAxisX              = std::atoi(val);
-            if (_stricmp(key, "JoyAxisY") == 0)              g_cfg.joyAxisY              = std::atoi(val);
-            if (_stricmp(key, "JoyAxisZ") == 0)              g_cfg.joyAxisZ              = std::atoi(val);
-            if (_stricmp(key, "JoyAxisR") == 0)              g_cfg.joyAxisR              = std::atoi(val);
-            if (_stricmp(key, "JoyInvertX") == 0)            g_cfg.joyInvertX            = (std::atoi(val) != 0);
-            if (_stricmp(key, "JoyInvertY") == 0)            g_cfg.joyInvertY            = (std::atoi(val) != 0);
-            if (_stricmp(key, "JoyInvertZ") == 0)            g_cfg.joyInvertZ            = (std::atoi(val) != 0);
-            if (_stricmp(key, "JoyInvertR") == 0)            g_cfg.joyInvertR            = (std::atoi(val) != 0);
-            if (_stricmp(key, "JoyDeadzone") == 0)           g_cfg.joyDeadzone           = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "JoyBtn1") == 0)               g_cfg.joyBtn1               = std::atoi(val);
-            if (_stricmp(key, "JoyBtn2") == 0)               g_cfg.joyBtn2               = std::atoi(val);
-            if (_stricmp(key, "JoyBtn3") == 0)               g_cfg.joyBtn3               = std::atoi(val);
-            if (_stricmp(key, "JoyBtn4") == 0)               g_cfg.joyBtn4               = std::atoi(val);
-            if (_stricmp(key, "AudioMute") == 0)             g_cfg.audioMute             = (std::atoi(val) != 0);
-            if (_stricmp(key, "SpatialAudio3D") == 0)        g_cfg.spatialAudio3D        = (std::atoi(val) != 0);
-            if (_stricmp(key, "AudioMasterVol") == 0)        g_cfg.audioMasterVol        = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "AudioMusicVol") == 0)         g_cfg.audioMusicVol         = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "AudioSfxVol") == 0)           g_cfg.audioSfxVol           = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "AudioEngineVol") == 0)        g_cfg.audioEngineVol        = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "AudioVoiceVol") == 0)         g_cfg.audioVoiceVol         = static_cast<float>(std::atof(val));
-            if (_stricmp(key, "ShowStatsHud") == 0)          g_cfg.showStatsHud          = (std::atoi(val) != 0);
-            if (_stricmp(key, "LanMultiplayer") == 0)        g_cfg.lanMultiplayer        = (std::atoi(val) != 0);
-            if (_stricmp(key, "NetPort") == 0)               g_cfg.netPort               = std::atoi(val);
-            if (_stricmp(key, "NetSyncInterval") == 0)       g_cfg.netSyncInterval       = std::atoi(val);
-            if (_stricmp(key, "LanPlayerTags") == 0)         g_cfg.lanPlayerTags         = (std::atoi(val) != 0);
-            if (_stricmp(key, "NetPlayerName") == 0) {
-                std::strncpy(g_cfg.netPlayerName, val, sizeof(g_cfg.netPlayerName) - 1);
-                g_cfg.netPlayerName[sizeof(g_cfg.netPlayerName) - 1] = '\0';
-            }
-            if (_stricmp(key, "NetJoinAddress") == 0) {
-                std::strncpy(g_cfg.netJoinAddress, val, sizeof(g_cfg.netJoinAddress) - 1);
-                g_cfg.netJoinAddress[sizeof(g_cfg.netJoinAddress) - 1] = '\0';
-            }
-        }
+        if (!settings::split(line, key, val)) continue;
+        settings::read(g_cfg, key, val);
+    }
+    ApplyLightGraphics();
+    if (fixed) {
+        std::rewind(f);
+        while (std::fgets(line, sizeof(line), f))
+            if (settings::split(line, key, val) && val[0]) ReadFixedSetting(key, val);
     }
     std::fclose(f);
-    LogPrintf("[CFG] Loaded m1tp2_recomp.ini (%dx%d fs=%d menuAsp=%d 3dAsp=%d msaa=%dx af=%dx skipIntro=%d)\n",
-              g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.menuAspectMode,
-              g_cfg.aspectMode, g_cfg.msaaSamples, g_cfg.anisotropy, g_cfg.skipIntro);
+    g_cfg.enhancedCampaignMissions = g_cfg.campaignMode != CAMPAIGN_ORIGINAL;
+    LogPrintf("[CFG] Loaded m1tp2_recomp.ini (%dx%d fs=%d msaa=%dx light=%d campaign=%d skipIntro=%d%s)\n",
+              g_cfg.windowWidth, g_cfg.windowHeight, g_cfg.fullscreen, g_cfg.msaaSamples,
+              g_cfg.lightGraphics, g_cfg.campaignMode, g_cfg.skipIntro, fixed ? ", dev" : "");
 }
 
 void SaveConfig() {
     FILE* f = std::fopen("m1tp2_recomp.ini", "w");
     if (!f) return;
-    std::fprintf(f, "# M1 Tank Platoon II Native Recomp Settings (press F12 in-game to configure)\n");
-    std::fprintf(f, "WindowWidth = %d\n", g_cfg.windowWidth);
-    std::fprintf(f, "WindowHeight = %d\n", g_cfg.windowHeight);
-    std::fprintf(f, "Fullscreen = %d\n", g_cfg.fullscreen ? 1 : 0);
-    std::fprintf(f, "VSync = %d\n", g_cfg.vsync ? 1 : 0);
-    std::fprintf(f, "Unlock100Fps = %d\n", g_cfg.unlock100Fps ? 1 : 0);
-    std::fprintf(f, "# MenuAspectMode: 0=FillScreen, 1=4:3 (Default), 2=16:10, 3=CropZoom\n");
-    std::fprintf(f, "MenuAspectMode = %d\n", g_cfg.menuAspectMode);
-    std::fprintf(f, "# AspectMode (3D Combat): 0=SmartHor+ (Default), 1=All3DHor+, 2=4:3, 3=Stretch\n");
-    std::fprintf(f, "AspectMode = %d\n", g_cfg.aspectMode);
-    std::fprintf(f, "# MapAspectMode (Battleplanner / IVIS Map): 0=AutoNative4:3 (Default), 2=16:10, 3=16:9, 4=Stretch\n");
-    std::fprintf(f, "MapAspectMode = %d\n", g_cfg.mapAspectMode);
-    std::fprintf(f, "# MSAA: 0, 2, 4, 8\n");
-    std::fprintf(f, "MSAA = %d\n", g_cfg.msaaSamples);
-    std::fprintf(f, "# Anisotropy: 1, 2, 4, 8, 16\n");
-    std::fprintf(f, "Anisotropy = %d\n", g_cfg.anisotropy);
-    std::fprintf(f, "# TexFilter3D: 0=Trilinear, 1=Bilinear, 2=Nearest, 3=GameDefault\n");
-    std::fprintf(f, "TexFilter3D = %d\n", g_cfg.texFilter3D);
-    std::fprintf(f, "LinearFilter2D = %d\n", g_cfg.linearFilter2D ? 1 : 0);
-    std::fprintf(f, "LinearFilterLfb = %d\n", g_cfg.linearFilterLfb ? 1 : 0);
-    std::fprintf(f, "# FoliageStyle  0 = Faceted, 1 = Retro cutouts (default), 2 = Natural woodland\n");
-    std::fprintf(f, "FoliageStyle = %d\n", g_cfg.foliageStyle);
-    std::fprintf(f, "Foliage3D = %d\nFoliageDensity = %d\nFoliageWind = %d\n",
-                 g_cfg.foliageMode, g_cfg.foliageDensity, g_cfg.foliageWind ? 1 : 0);
-    std::fprintf(f, "EffectLighting = %d\n", g_cfg.effectLighting ? 1 : 0);
-    std::fprintf(f, "DaylightShadows = %d\n", g_cfg.daylightShadows ? 1 : 0);
-    std::fprintf(f, "AmbientOcclusion = %d\n", g_cfg.ambientOcclusion ? 1 : 0);
-    std::fprintf(f, "WreckLighting = %d\n", g_cfg.wreckLighting ? 1 : 0);
-    std::fprintf(f, "WeatherLighting = %d\n", g_cfg.weatherLighting ? 1 : 0);
-    std::fprintf(f, "AtmosphericHaze = %d\n", g_cfg.atmosphericHaze ? 1 : 0);
-    std::fprintf(f, "VehicleDust = %d\n", g_cfg.vehicleDust ? 1 : 0);
-    std::fprintf(f, "RealisticThermal = %d\n", g_cfg.realisticThermal ? 1 : 0);
-    std::fprintf(f, "# RealisticSight: gunner's primary sight with true optical field, larger eyepiece and GPS data line\n");
-    std::fprintf(f, "RealisticSight = %d\n", g_cfg.realisticSight ? 1 : 0);
-    std::fprintf(f, "EnhancedDamage = %d\n", g_cfg.enhancedDamage ? 1 : 0);
-    std::fprintf(f, "IndividualCrew = %d\n", g_cfg.individualCrew ? 1 : 0);
-    std::fprintf(f, "RealisticCombatAI = %d\n", g_cfg.realisticCombatAI ? 1 : 0);
-    std::fprintf(f, "# TerrainRelief: 0=Stock(1x), 1=Enhanced(2x rolling hills/valleys), 2=Dramatic(3x)\n");
-    std::fprintf(f, "TerrainRelief = %d\n", g_cfg.terrainRelief);
-    std::fprintf(f, "TerrainDetail = %d\n", g_cfg.terrainDetail ? 1 : 0);
-    std::fprintf(f, "WorldPowerlines = %d\n", g_cfg.worldPowerlines ? 1 : 0);
-    std::fprintf(f, "SmartRoads = %d\n", g_cfg.smartRoads ? 1 : 0);
-    std::fprintf(f, "BetterDriving = %d\n", g_cfg.betterDriving ? 1 : 0);
-    std::fprintf(f, "# DrawDistance: 0=2km(Stock), 1=3km(Extended), 2=4km(Long), 3=6km(Max, Default)\n");
-    std::fprintf(f, "DrawDistance = %d\n", g_cfg.drawDistMode);
-    std::fprintf(f, "# FogMode: 0=Auto, 1=2xExtended, 2=4xExtended, 3=Off\n");
-    std::fprintf(f, "FogMode = %d\n", g_cfg.fogMode);
-    std::fprintf(f, "Gamma = %.2f\n", g_cfg.gamma);
-    std::fprintf(f, "# StarSize: night-sky star size, 1.00 = original proportion (0.33 - 2.00)\n");
-    std::fprintf(f, "StarSize = %.2f\n", g_cfg.starSize);
-    std::fprintf(f, "ForceGlideOnD3D = %d\n", g_cfg.forceGlideOnD3D ? 1 : 0);
-    std::fprintf(f, "SkipIntro = %d\n", g_cfg.skipIntro ? 1 : 0);
-    std::fprintf(f, "ShowLauncherOnStartup = %d\n", g_cfg.showLauncherOnStartup ? 1 : 0);
-    std::fprintf(f, "CheckForUpdates = %d\n", g_cfg.checkForUpdates ? 1 : 0);
-    std::fprintf(f, "EnableMods = %d\n", g_cfg.enableMods ? 1 : 0);
-    std::fprintf(f, "FixCampaignFrontBug = %d\n", g_cfg.fixCampaignFrontBug ? 1 : 0);
-    std::fprintf(f, "CampaignIntelHud = %d\n", g_cfg.campaignIntelHud ? 1 : 0);
-    if (g_cfg.campaignMode == CAMPAIGN_ORIGINAL) g_cfg.enhancedCampaignMissions = false;
-    std::fprintf(f, "EnhancedCampaignMissions = %d\n", g_cfg.enhancedCampaignMissions ? 1 : 0);
-    std::fprintf(f, "InteractiveOpsBoard = %d\n", g_cfg.interactiveOpsBoard ? 1 : 0);
-    std::fprintf(f, "# CampaignMode: 0=Original, 1=Enhanced, 2=Dynamic\n");
-    std::fprintf(f, "CampaignMode = %d\n", g_cfg.campaignMode);
-    std::fprintf(f, "CampaignStyle = %d\nCampaignZoom = %d\n", g_cfg.campaignStyle, g_cfg.campaignZoom);
-    std::fprintf(f, "# AmmoLoad: sabot, HEAT, MPAT and STAFF per tank, 40 in all\nAmmoLoad = %d %d %d %d\n", g_cfg.ammoLoad[0], g_cfg.ammoLoad[1], g_cfg.ammoLoad[2], g_cfg.ammoLoad[3]);
-    std::fprintf(f, "# TreelineSpotting  0 = thin treelines block spotting & AI fire control (default), 1 = native 2D gaps\n");
-    std::fprintf(f, "TreelineSpotting = %d\n", g_cfg.treelineSpotting ? 1 : 0);
-    std::fprintf(f, "# ShowMapLakes: 1 = render terrain==7 ponds/lakes on the 2D tactical map in native water blue\n");
-    std::fprintf(f, "ShowMapLakes = %d\n", g_cfg.showMapLakes ? 1 : 0);
-    std::fprintf(f, "# ExpandedTowns: 1 = procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density\n");
-    std::fprintf(f, "ExpandedTowns = %d\n", g_cfg.expandedTowns ? 1 : 0);
-    std::fprintf(f, "# GunnerMouseMode: 0=PrecisionStick (Default), 1=DirectRawMouse, 2=Stock1998\n");
-    std::fprintf(f, "GunnerMouseMode = %d\n", g_cfg.gunnerMouseMode);
-    std::fprintf(f, "GunnerMouseSens = %.2f\n", g_cfg.gunnerMouseSens);
-    std::fprintf(f, "# BallisticLeadMode: 0=SmoothFCS (Default), 1=ManualNoAutoLead, 2=Stock1998\n");
-    std::fprintf(f, "BallisticLeadMode = %d\n", g_cfg.ballisticLeadMode);
-    std::fprintf(f, "# KeepAmmoAfterAiGunner: 1 = after the AI gunner fires your gun, keep a round selected (no grayed-out ammo)\n");
-    std::fprintf(f, "KeepAmmoAfterAiGunner = %d\n", g_cfg.keepAmmoAfterAiFire ? 1 : 0);
-    std::fprintf(f, "# ReservePoolForShells: 1 = keep 48 of the 512 world-object slots free of smoke/dust so shells always spawn\n");
-    std::fprintf(f, "ReservePoolForShells = %d\n", g_cfg.reservePoolForShells ? 1 : 0);
-    std::fprintf(f, "# RadioChatter: 1 = friendly units call contacts, artillery, losses and friendly fire on the radio\n");
-    std::fprintf(f, "RadioChatter = %d\n", g_cfg.radioChatter ? 1 : 0);
-    std::fprintf(f, "# RadioSubtitles: 1 = show the last 5 radio calls as text in the top-left corner\n");
-    std::fprintf(f, "RadioSubtitles = %d\n", g_cfg.radioSubtitles ? 1 : 0);
-    std::fprintf(f, "DisableJoystick = %d\n", g_cfg.disableJoystick ? 1 : 0);
-    std::fprintf(f, "JoyDeviceName = %s\n", g_cfg.joyDeviceName[0] ? g_cfg.joyDeviceName : "Auto");
-    std::fprintf(f, "JoyAxisX = %d\n", g_cfg.joyAxisX);
-    std::fprintf(f, "JoyAxisY = %d\n", g_cfg.joyAxisY);
-    std::fprintf(f, "JoyAxisZ = %d\n", g_cfg.joyAxisZ);
-    std::fprintf(f, "JoyAxisR = %d\n", g_cfg.joyAxisR);
-    std::fprintf(f, "JoyInvertX = %d\n", g_cfg.joyInvertX ? 1 : 0);
-    std::fprintf(f, "JoyInvertY = %d\n", g_cfg.joyInvertY ? 1 : 0);
-    std::fprintf(f, "JoyInvertZ = %d\n", g_cfg.joyInvertZ ? 1 : 0);
-    std::fprintf(f, "JoyInvertR = %d\n", g_cfg.joyInvertR ? 1 : 0);
-    std::fprintf(f, "JoyDeadzone = %.2f\n", g_cfg.joyDeadzone);
-    std::fprintf(f, "JoyBtn1 = %d\n", g_cfg.joyBtn1);
-    std::fprintf(f, "JoyBtn2 = %d\n", g_cfg.joyBtn2);
-    std::fprintf(f, "JoyBtn3 = %d\n", g_cfg.joyBtn3);
-    std::fprintf(f, "JoyBtn4 = %d\n", g_cfg.joyBtn4);
-    std::fprintf(f, "AudioMute = %d\n", g_cfg.audioMute ? 1 : 0);
-    std::fprintf(f, "# SpatialAudio3D: 1 = 48 kHz binaural 3D audio (polyphony, ITD/head-shadow, rear pinna, speed of sound, interior armor acoustics)\n");
-    std::fprintf(f, "SpatialAudio3D = %d\n", g_cfg.spatialAudio3D ? 1 : 0);
-    std::fprintf(f, "AudioMasterVol = %.2f\n", g_cfg.audioMasterVol);
-    std::fprintf(f, "AudioMusicVol = %.2f\n", g_cfg.audioMusicVol);
-    std::fprintf(f, "AudioSfxVol = %.2f\n", g_cfg.audioSfxVol);
-    std::fprintf(f, "AudioEngineVol = %.2f\n", g_cfg.audioEngineVol);
-    std::fprintf(f, "AudioVoiceVol = %.2f\n", g_cfg.audioVoiceVol);
-    std::fprintf(f, "ShowStatsHud = %d\n", g_cfg.showStatsHud ? 1 : 0);
-    std::fprintf(f, "# LanMultiplayer: 1 = native LAN co-op (replaces DirectPlay; any connection type in the MP menu uses it)\n");
-    std::fprintf(f, "LanMultiplayer = %d\n", g_cfg.lanMultiplayer ? 1 : 0);
-    std::fprintf(f, "# NetPort: TCP session + UDP discovery port used by the LAN host\n");
-    std::fprintf(f, "NetPort = %d\n", g_cfg.netPort);
-    std::fprintf(f, "# NetJoinAddress: optional extra host addresses to probe when joining, e.g. 10.0.0.5, 192.168.2.20:47710\n");
-    std::fprintf(f, "NetJoinAddress = %s\n", g_cfg.netJoinAddress);
-    std::fprintf(f, "# NetSyncInterval: MP periodic vehicle position resync in seconds (0 = stock 1998 8-16 s, 2 = LAN default)\n");
-    std::fprintf(f, "NetSyncInterval = %d\n", g_cfg.netSyncInterval);
-    std::fprintf(f, "# NetPlayerName: LAN co-op username (host & guest; empty = use game.cfg name)\n");
-    std::fprintf(f, "NetPlayerName = %s\n", g_cfg.netPlayerName);
-    std::fprintf(f, "# LanPlayerTags: 1 = show floating overhead username tag above player-occupied tanks\n");
-    std::fprintf(f, "LanPlayerTags = %d\n", g_cfg.lanPlayerTags ? 1 : 0);
+    settings::write(f, g_cfg);
     std::fclose(f);
 }
 

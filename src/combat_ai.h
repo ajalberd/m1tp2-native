@@ -279,20 +279,22 @@ struct NightAimJitter {
 inline NightAimJitter OpforNightAimJitter(float lowVisFactor, bool shooterIsOpfor, bool isMissile, float distM) {
     NightAimJitter j{};
     float lv = std::clamp(lowVisFactor, 0.0f, 1.0f);
-    float nearM = 350.0f + (1.0f - lv) * 550.0f; // 350m at full night, ~600m at twilight
+    float nearM = 200.0f + (1.0f - lv) * 700.0f; // 200m at full night, ~515m at twilight
     if (lv <= 0.01f || !shooterIsOpfor || distM <= nearM) return j;
 
-    float t = std::clamp((distM - nearM) / 1450.0f, 0.0f, 1.5f); // 0 @ 350m, 1.0 @ 1800m (full night)
-    float curve = t * (0.40f + 0.60f * t) * lv;
+    float t = std::clamp((distM - nearM) / 1450.0f, 0.0f, 1.5f); // 0 @ 200m, 1.0 @ 1650m (full night)
+    float curve = 1.25f * t * (0.60f + 0.40f * t) * lv;
     if (isMissile) {
         j.yawHalfDeg   = 0.48f * curve;
         j.pitchHalfDeg = 0.34f * curve;
         j.rangeFracErr = 0.0f;
     } else {
         // Full night ballistic scatter:
-        //   @1000m: ~+-0.26 deg yaw (~4.5m), +-0.14 deg pitch, +-7% range error
-        //   @1500m: ~+-0.64 deg yaw (~17m),  +-0.35 deg pitch, +-16% range error
-        //   @2000m: ~+-1.15 deg yaw (~40m),  +-0.63 deg pitch, +-26% range error
+        //   @ 600m: ~+-0.23 deg yaw (~2.4m), +-0.12 deg pitch, +-5% range error
+        //   @1000m: ~+-0.52 deg yaw (~9m),   +-0.28 deg pitch, +-12% range error
+        //   @1500m: ~+-0.99 deg yaw (~26m),  +-0.54 deg pitch, +-24% range error
+        // A parked T-72 hits the side of a parked Abrams about 60% of the time at 800m
+        // and 25% at 1000m, against 95% and 80% by day.
         j.yawHalfDeg   = 0.92f * curve;
         j.pitchHalfDeg = 0.50f * curve;
         j.rangeFracErr = 0.22f * curve;

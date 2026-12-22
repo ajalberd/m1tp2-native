@@ -1220,7 +1220,8 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
                 } else if (!IsBluePlatoonId(spid) && !IsRedCombatAirSupport(spid) && sc8 >= 0 && sc8 < 32) {
                     out.usedRedSupSlots |= (1u << sc8);
                 }
-                if (IsBlueArtySupport(spid))      out.hasBlueArty = true;
+                // A mortar section doesn't replace the howitzers or rockets a mission brings.
+                if (IsBlueArtySupport(spid) && spid != 106) out.hasBlueArty = true;
                 if (IsBlueHeliSupport(spid))      out.hasBlueHeli = true;
                 if (IsBlueFixedWingSupport(spid)) out.hasBlueFixedWing = true;
                 if (IsBlueUavSupport(spid))       out.hasBlueUav = true;
@@ -1323,6 +1324,15 @@ static void FillTheaterSummary(const TheaterSlot& ts, DirectorTheaterSummary& ou
     out.reconIntelTurns = ts.reconIntelTurns;
     out.lastDefenseBattle = ts.lastDefenseBattle;
     std::snprintf(out.lastAfterAction, sizeof out.lastAfterAction, "%s", ts.lastAfterAction);
+}
+
+static int g_fuelBurned = 0;
+
+// After a raid, or in Dynamic mode whenever the enemy's stock is low.
+static bool EnemyFuelShort(const TheaterSlot& ts) {
+    if (ts.fuelDegradedTurns > 0) return true;
+    dynamic::DynamicCampaignSlot slot{};
+    return g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.ledger.isShort(dynamic::Side::Red);
 }
 
 static int HardAirPolicyFromTheater(const TheaterSlot& ts) {
@@ -1438,7 +1448,8 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     bool hasBlueTown   = FindNearestTownByMask(towns, &ts, g_parsed.blueX, g_parsed.blueZ, 95,
                                                kAllTownMask | (1u << 4) | (1u << 7), nearBlueTown);
 
-    const char* resTankName = (ts.fuelDegradedTurns > 0)
+    const bool enemyFuelShort = EnemyFuelShort(ts);
+    const char* resTankName = enemyFuelShort
         ? "T-72M1"
         : (lateCampaign ? (IsDesertWorld(g_parsed.world) ? "T-80U" : "T-90E") : "T-72M1");
     const char* mlrsName = (lateCampaign || !IsDesertWorld(g_parsed.world)) ? "BM9A52 Smerch" : "BM-24 MLRS";
@@ -1458,7 +1469,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     auto& air = g_board.air;
     air.seed = snap.repairKey ^ (uint32_t(snap.totalBattles) * 0x27d4eb2du);
     air.wing = ts.wing;
-    air.fuelShort = ts.fuelDegradedTurns > 0;
+    air.fuelShort = enemyFuelShort;
     air.runwayShort = air.natoPatrols = hasAirbaseCtrl;
     air.stockPid = g_parsed.firstRedAirPid;
     if (g_parsed.wx == 11) air.weather = FlightWeather::Storm;
@@ -2045,20 +2056,26 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (!g_board.ready || g_board.offerCount <= 0) return false;
 
     int selIdx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
-    const DirectorOpOffer sel = g_board.offers[selIdx];
-    g_activeOffer = sel;
+    DirectorOpOffer sel = g_board.offers[selIdx];
 
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     TheaterSlot& ts = g_theaterStore.SyncForCampaign(snap);
     const bool lateCampaign = (snap.wins >= 4);
-    const bool fuelDegraded = (ts.fuelDegradedTurns > 0);
+    const bool fuelDegraded = EnemyFuelShort(ts);
     const bool artyDisrupted = (ts.artyDisruptedTurns > 0);
     const bool hasAirbaseCtrl = (ts.airbaseControlTurns > 0);
     const bool hasReconIntel = (ts.reconIntelTurns > 0);
 
     dynamic::ActiveMission dynMission{};
     const bool hasDynMission = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) && dynamic::activeMission(dynMission);
+    const bool finalBattle = hasDynMission && dynMission.finale;
+    if (finalBattle && sel.difficulty == OP_DIFF_HARD) {
+        const bool storm = g_board.air.weather == FlightWeather::Storm;
+        sel.airPolicy = finalBattleAir(sel.airPolicy, storm);
+        std::snprintf(sel.supportNote, sizeof sel.supportNote, "%s", finalBattleSupport(sel.airPolicy, storm));
+    }
+    g_activeOffer = sel;
     const ParsedBattle battle = AimBattle(g_parsed, sel, hasDynMission ? &dynMission : nullptr, gameRoot);
     BattleLayoutPreview layout{};
     ComputeBattleLayout(battle, sel, g_board.isDefense, hasDynMission ? &dynMission : nullptr, gameRoot, layout);
@@ -2179,7 +2196,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (order2 && order2[0]) injectLines.push_back(order2);
         if (order3 && order3[0]) injectLines.push_back(order3);
     };
+    bool blueGuns = battle.hasBlueArty;
     auto addOffMapSupport = [&](int pid, int c7) {
+        blueGuns |= IsBlueArtySupport(pid);
         char buf[128];
         std::snprintf(buf, sizeof buf, "SUPPORT: %d 0 0 0 0 0 0 %d %d", pid, c7, allocBlueSupSlot());
         injectLines.push_back(buf);
@@ -2344,6 +2363,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             addPlt(mlrsPid,ax,az,attackHeading,9,ax,az,2,21);
         if (!battle.hasBlueArty) addOffMapSupport(85, 2);
     }
+    if (finalBattle && !blueGuns) addOffMapSupport(85, 2);
 
     // The other objectives. Each has its own garrison, and from Medium a platoon that comes
     // to its aid later, so a quick push meets fewer defenders.
@@ -2967,7 +2987,10 @@ std::string CampaignDirectorMaybeRedirectRead(const std::string& origPath, const
     return res;
 }
 
+int CampaignDirectorFuelBurned() { return std::exchange(g_fuelBurned, 0); }
+
 int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
+    g_fuelBurned = 0;
     if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return 0;
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
@@ -2987,7 +3010,7 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
             ts.lastDefenseBattle = snap.totalBattles;
 
         // Decay existing timers before applying this battle's new outcomes
-        ts.wing.finish(g_activeFlight, g_airLosses, ts.fuelDegradedTurns > 0);
+        ts.wing.finish(g_activeFlight, g_airLosses, EnemyFuelShort(ts));
         LogPrintf("[DIRECTOR] Air debrief: pid=%d observed=%d destroyed=%d wing=%d/%d refit=%d\n",
                   g_activeFlight.pid, g_seenAircraft,
                   g_airLosses.confirmed(g_activeFlight),
@@ -3034,11 +3057,13 @@ int CampaignDirectorOnBattleFinished(bool won, bool playerKia) {
             // Fuel & Industrial Interdiction
             if (won && !playerKia) {
                 ts.fuelDegradedTurns = shapeDur;
+                g_fuelBurned = dynamic::fuel::kRaid;
                 ts.MarkSiteCleared(op.landmarkGx, op.landmarkGz, 8, 4);
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
                               "Fuel depot destroyed. Weaker enemy armor and fewer flights for %d battles.", shapeDur);
             } else if (hvtCleared) {
                 ts.fuelDegradedTurns = 1;
+                g_fuelBurned = dynamic::fuel::kPartRaid;
                 std::snprintf(ts.lastAfterAction, sizeof ts.lastAfterAction,
                               "%d of %d trucks destroyed. Weaker enemy armor and fewer flights for one battle.",
                               g_hvtStatus.destroyed, g_hvtStatus.total);
@@ -3444,7 +3469,9 @@ static int DynamicCityReqBonus() {
     if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC) return 0;
     dynamic::DynamicCampaignSlot slot{};
     if (!dynamic::current(slot) || !slot.worldInitialized) return 0;
-    return dynamic::computeTheaterBonuses(slot.sectors, dynamic::Side::Blue).reqBudgetBonus();
+    // A NATO fuel shortage keeps one platoon point at home.
+    return dynamic::computeTheaterBonuses(slot.sectors, dynamic::Side::Blue).reqBudgetBonus() -
+           int(slot.ledger.isShort(dynamic::Side::Blue));
 }
 
 static void ApplyRequisitionPresetLocked(int presetIdx) {
@@ -3702,6 +3729,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
            : dynMission.opKind == 3 ? "SEIZE" : "ASSAULT")
         : (sel.opKind == 6 ? "HARD DEFENSE" : kDiffStr[std::clamp(sel.difficulty, 0, 2)]);
 
+    const bool storm = g_board.air.weather == FlightWeather::Storm;
     const auto flight = g_board.air.plan(sel.difficulty, hasDynMission ? dynMission.sectorIdx : sel.opKind, dynHold,
                                          hasDynMission && (g_board.support & dynamic::spending::AirCover));
     const char* iadsLine = (th.iadsStatus == 2 && th.iadsTurns > 0) ? "suppressed"
@@ -3712,7 +3740,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         ? "Enemy artillery is silenced and reserves are delayed."
         : "Enemy artillery and reserves are operational.";
 
-    const char* fuelStatus = (th.fuelDegradedTurns > 0)
+    const char* fuelStatus = (th.fuelDegradedTurns > 0 || g_board.air.fuelShort)
         ? " Fuel shortages limit enemy armor and aircraft."
         : "";
 
@@ -3743,7 +3771,9 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     std::string alliesClean  = SanitizeOpordFont(hasDynMission && dynMission.blueName[0] ? dynMission.blueName
                                                  : (sel.allies[0] ? sel.allies : "Your task force"));
     std::string supClean     = SanitizeOpordFont(dynHold && sel.opKind != 6 && sel.opKind != 9
-                                                 ? "Assigned fire support and M109A6 artillery" : sel.supportNote);
+                                                 ? "Assigned fire support and M109A6 artillery"
+                                                 : hasDynMission && dynMission.finale && sel.difficulty == OP_DIFF_HARD
+                                                 ? finalBattleSupport(finalBattleAir(sel.airPolicy, storm), storm) : sel.supportNote);
     std::string sumClean;
     if (hasDynMission) {
         char mbuf[256];

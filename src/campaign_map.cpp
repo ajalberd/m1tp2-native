@@ -1240,10 +1240,26 @@ void Map::marginalia(bool hovered) {
 }
 } // namespace
 
-struct TacSheet {
+// Ground drawn for one window of the map, in kilometres.
+struct TacPicture {
     GLuint texture = 0;
     int style = -1;
-    int bfX = -1, bfZ = -1;
+    float x = 0, z = 0, w = 0, h = 0;
+    std::string path;
+    bool shows(int theme, const char* dir, float ax, float az, float aw, float ah) const {
+        return texture && style == theme && path == dir && std::fabs(x - ax) < .01f && std::fabs(z - az) < .01f &&
+               std::fabs(w - aw) < .01f && std::fabs(h - ah) < .01f;
+    }
+    void clear() {
+        if (texture) glDeleteTextures(1, &texture);
+        texture = 0;
+    }
+};
+struct TacSheet {
+    // The whole battle area, and the part on screen once the player zooms in.
+    TacPicture whole, detail;
+    float pending[4]{};   // the window wanted for `detail`, drawn when the view comes to rest
+    double pendingSince = 0;
     std::string path;
     std::vector<uint32_t> height;
     std::vector<uint16_t> terrain;
@@ -1275,26 +1291,24 @@ struct TacSheet {
         float c = float(height[i + 256]), d = float(height[i + 257]);
         return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
     }
-    void bake(const Input& in, int theme, int centerGx, int centerGz, float spanXKm, float spanZKm) {
+    void bake(TacPicture& out, const Input& in, int theme, float km0X, float km0Z, float spanXKm, float spanZKm) {
         loadData(in);
         if (!loadedData) return;
-        static float s_lastSpanX = 0.f;
-        if (texture && style == theme && bfX == centerGx && bfZ == centerGz &&
-            std::fabs(s_lastSpanX - spanXKm) < 0.05f && path == in.worldDir) return;
-        if (texture) { glDeleteTextures(1, &texture); texture = 0; }
-        style = theme; bfX = centerGx; bfZ = centerGz; s_lastSpanX = spanXKm;
+        if (out.shows(theme, in.worldDir, km0X, km0Z, spanXKm, spanZKm)) return;
+        out.clear();
+        out.style = theme; out.path = in.worldDir;
+        out.x = km0X; out.z = km0Z; out.w = spanXKm; out.h = spanZKm;
+        GLuint& texture = out.texture;
         // Reuse the theater sheet's parsed roads/sites for the same world.
         if (sheet.path != in.worldDir) sheet.load(in, theme);
 
-        constexpr int N = 512;
-        const int W = std::clamp(int(std::lround(N * (spanXKm / spanZKm))), 384, 768);
+        constexpr int N = 720;
+        const int W = std::clamp(int(std::lround(N * (spanXKm / spanZKm))), 540, 1080);
         const int H = N;
         std::vector<Color> px(W * H);
         const Ink& p = (theme >= FieldMap && theme < StyleCount) ? inks[theme - FieldMap] : inks[0];
         bool dark = (theme == NightMap || theme == Terminal || theme == 0 || theme == 2);
         bool classic = (theme == Classic1998);
-        float km0X = centerGx * 0.1f - spanXKm * 0.5f;
-        float km0Z = centerGz * 0.1f - spanZKm * 0.5f;
         float hSpan = std::max(1.f, hMax - hMin);
         float contourStep = std::max(12.f, hSpan / 22.f); // crisp topo intervals
         auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
@@ -1377,13 +1391,12 @@ struct TacSheet {
                 // Crisp topographic contour lines (intermediate + bold 5th index contour).
                 float cPos = h / contourStep;
                 float cFrac = cPos - std::floor(cPos);
-                float slopeMag = std::sqrt(hx * hx + hz * hz) / contourStep + 0.04f;
-                float lineW = std::clamp(0.08f * slopeMag, 0.025f, 0.14f);
-                if (cFrac < lineW || cFrac > 1.f - lineW) {
-                    int ci = int(std::round(cPos));
-                    bool indexLine = (ci % 5) == 0;
-                    col = blendC(col, contColor, indexLine ? 0.48f : 0.20f);
-                }
+                // Distance to the nearest contour in pixels, so lines stay thin on flat ground and when zoomed in.
+                const float perPixel = std::sqrt(hx * hx + hz * hz) / 0.16f * spanZKm / H;
+                const float away = std::min(cFrac, 1.f - cFrac) * contourStep / std::max(perPixel, 1e-3f);
+                const bool indexLine = int(std::round(cPos)) % 5 == 0;
+                const float ink = std::clamp((indexLine ? 1.6f : 1.2f) - away, 0.f, 1.f);
+                if (ink > 0) col = blendC(col, contColor, ink * (indexLine ? 0.52f : 0.26f));
                 px[y * W + x] = col;
             }
         }
@@ -1403,7 +1416,8 @@ struct TacSheet {
 void shutdown() {
     if (sheet.texture) glDeleteTextures(1, &sheet.texture);
     sheet = {};
-    if (tacSheet.texture) glDeleteTextures(1, &tacSheet.texture);
+    tacSheet.whole.clear();
+    tacSheet.detail.clear();
     tacSheet = {};
 }
 
@@ -1447,14 +1461,20 @@ static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Proje
         const ImVec2 obj = toPx(L.objGridX * .1f, L.objGridZ * .1f);
         const ImVec2 start = toPx(L.blueGridX * .1f, L.blueGridZ * .1f);
         const float objR = L.line.friendly ? 0 : pxPerKm;
+        const float away = reach + ts.y * 1.6f, diag = reach * .7f;
         const ImVec2 spots[] = {{mid.x - reach - ts.x, mid.y - ts.y * .5f}, {mid.x + reach, mid.y - ts.y * .5f},
-                                {mid.x - ts.x * .5f, mid.y + reach}, {mid.x - ts.x * .5f, mid.y - reach - ts.y}};
+                                {mid.x - ts.x * .5f, mid.y + reach}, {mid.x - ts.x * .5f, mid.y - reach - ts.y},
+                                {mid.x + diag, mid.y + diag}, {mid.x + diag, mid.y - diag - ts.y},
+                                {mid.x - diag - ts.x, mid.y + diag}, {mid.x - diag - ts.x, mid.y - diag - ts.y},
+                                {mid.x - ts.x * .5f, mid.y + away}, {mid.x - ts.x * .5f, mid.y - away - ts.y}};
         float x = 0, y = 0, best = -1e9f;
-        for (auto spot : spots) {
+        // Off screen when zoomed in.
+        if (mid.x < lo.x || mid.x > hi.x || mid.y < lo.y || mid.y > hi.y) return;
+        for (const auto& spot : spots) {
             const float px = std::clamp(spot.x, lo.x + 8.f, hi.x - ts.x - 10.f);
             const float py = std::clamp(spot.y, lo.y + 8.f, hi.y - ts.y - 12.f);
             const float nx = std::clamp(obj.x, px, px + ts.x) - obj.x, ny = std::clamp(obj.y, py, py + ts.y) - obj.y;
-            float score = std::min(0.f, std::hypot(nx, ny) - objR) - std::hypot(px - spot.x, py - spot.y);
+            float score = std::max(-60.f, std::min(0.f, std::hypot(nx, ny) - objR)) - std::hypot(px - spot.x, py - spot.y) - 3.f * float(&spot - spots);
             auto overlaps = [&](const ImVec4& r) { return px < r.z + 8 && r.x < px + ts.x + 8 && py < r.w + 6 && r.y < py + ts.y + 6; };
             for (const auto& r : taken) if (overlaps(r)) score -= 200;
             // The start marker and its label sit just above the start.
@@ -1550,11 +1570,39 @@ static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Proje
     }
 }
 
-void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
+void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View& view,
                   ImVec2 pos, ImVec2 size, float em) {
-    constexpr float kSpanZKm = 11.8f; // 10 km exact battle box + margin top/bottom
+    constexpr float kWholeZKm = 11.8f; // 10 km exact battle box + margin top/bottom
     float aspect = std::max(0.8f, size.x / std::max(1.f, size.y));
-    float spanXKm = std::clamp(kSpanZKm * aspect, kSpanZKm, 18.0f);
+    const float wholeXKm = std::clamp(kWholeZKm * aspect, kWholeZKm, 18.0f);
+    const ImVec2 middle{L.bfGridX * .1f, L.bfGridZ * .1f};
+    static int shown[4]{};
+    const int battle[4] = {L.bfGridX, L.bfGridZ, L.objGridX, L.objGridZ};
+    if (!std::equal(shown, shown + 4, battle)) {
+        std::copy_n(battle, 4, shown);
+        view.fit();
+    }
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton("##tacticalSheet", size);
+    if (ImGui::GetScrollMaxY() <= 1 || ImGui::GetIO().KeyCtrl) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+    if (view.zoom <= 1) view.center = middle;
+    {
+        const auto& io = ImGui::GetIO();
+        const float kmX = wholeXKm / size.x, kmZ = kWholeZKm / size.y; // per pixel, fitted
+        if (ImGui::IsItemHovered() && io.MouseWheel && (ImGui::GetScrollMaxY() <= 1 || io.KeyCtrl))
+            view.magnify(std::pow(1.25f, io.MouseWheel),
+                         {(io.MousePos.x - pos.x - size.x / 2) * kmX / view.zoom, (io.MousePos.y - pos.y - size.y / 2) * kmZ / view.zoom});
+        if (view.zoom > 1 && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            view.center.x -= io.MouseDelta.x * kmX / view.zoom;
+            view.center.y -= io.MouseDelta.y * kmZ / view.zoom;
+        }
+        // Stay inside the fitted map.
+        const float roomX = wholeXKm * .5f * (1 - 1 / view.zoom), roomZ = kWholeZKm * .5f * (1 - 1 / view.zoom);
+        view.center.x = std::clamp(view.center.x, middle.x - roomX, middle.x + roomX);
+        view.center.y = std::clamp(view.center.y, middle.y - roomZ, middle.y + roomZ);
+    }
+    const float spanXKm = wholeXKm / view.zoom, kSpanZKm = kWholeZKm / view.zoom;
     ImVec2 mapPos = pos;
     ImVec2 mapEnd{pos.x + size.x, pos.y + size.y};
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1569,9 +1617,17 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     Color roadC   = classic ? rgb(0x9fb8c9) : dark ? rgb(0xcab486) : rgb(0xbe6641);
     Color roadOut = rgb(0x181b16, 170);
 
-    tacSheet.bake(in, theme, L.bfGridX, L.bfGridZ, spanXKm, kSpanZKm);
-    float km0X = L.bfGridX * 0.1f - spanXKm * 0.5f;
-    float km0Z = L.bfGridZ * 0.1f - kSpanZKm * 0.5f;
+    const float km0X = view.center.x - spanXKm * 0.5f;
+    const float km0Z = view.center.y - kSpanZKm * 0.5f;
+    tacSheet.bake(tacSheet.whole, in, theme, middle.x - wholeXKm * .5f, middle.y - kWholeZKm * .5f, wholeXKm, kWholeZKm);
+    if (view.zoom > 1.05f) {
+        const float want[4] = {km0X, km0Z, spanXKm, kSpanZKm};
+        if (!std::equal(want, want + 4, tacSheet.pending)) {
+            std::copy_n(want, 4, tacSheet.pending);
+            tacSheet.pendingSince = ImGui::GetTime();
+        } else if (ImGui::GetTime() - tacSheet.pendingSince > .12)
+            tacSheet.bake(tacSheet.detail, in, theme, km0X, km0Z, spanXKm, kSpanZKm);
+    } else tacSheet.detail.clear();
     auto toPx = [&](float kmX, float kmZ) -> ImVec2 {
         return {mapPos.x + (kmX - km0X) / spanXKm * size.x,
                 mapPos.y + (kmZ - km0Z) / kSpanZKm * size.y};
@@ -1579,8 +1635,10 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     float pxPerKm = size.y / kSpanZKm;
 
     dl->PushClipRect(mapPos, mapEnd, true);
-    if (tacSheet.texture) {
-        dl->AddImage((ImTextureID)(uintptr_t)tacSheet.texture, mapPos, mapEnd);
+    if (tacSheet.whole.texture) {
+        for (const auto* pic : {&tacSheet.whole, &tacSheet.detail})
+            if (pic->texture && pic->style == theme && pic->path == in.worldDir)
+                dl->AddImage((ImTextureID)(uintptr_t)pic->texture, toPx(pic->x, pic->z), toPx(pic->x + pic->w, pic->z + pic->h));
     } else {
         dl->AddRectFilled(mapPos, mapEnd, dark || classic ? rgb(0x1a2219) : rgb(0xece7d4));
     }
@@ -1719,8 +1777,15 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     ImVec2 rts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, redLbl);
     float rlx = std::clamp(redP.x - rts.x * 0.5f, mapPos.x + 8.f, mapEnd.x - rts.x - 10.f);
     float rly = std::max(mapPos.y + 8.f, redP.y - rz * 0.72f - rts.y * 0.5f);
-    dl->AddRectFilled({rlx - 4, rly - 2}, {rlx + rts.x + 4, rly + rts.y + 2}, rgb(0x141414, 210), 2.f);
-    dl->AddText(ImGui::GetFont(), lblSz, {rlx, rly}, red, redLbl);
+    // Labels stay on the map only while their place is on it.
+    auto onMap = [&](ImVec2 at, float rx, float ry) {
+        return at.x + rx > mapPos.x && at.x - rx < mapEnd.x && at.y + ry > mapPos.y && at.y - ry < mapEnd.y;
+    };
+    const bool redSeen = onMap(redP, rx * .6f, rz * .6f);
+    if (redSeen) {
+        dl->AddRectFilled({rlx - 4, rly - 2}, {rlx + rts.x + 4, rly + rts.y + 2}, rgb(0x141414, 210), 2.f);
+        dl->AddText(ImGui::GetFont(), lblSz, {rlx, rly}, red, redLbl);
+    }
 
     // Avenue of approach (Attack) or Engagement Area arc (Defense).
     if (L.defending) {
@@ -1757,6 +1822,11 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     float oly = (redP.y <= objP.y) ? (objP.y + objR + 5.f) : (objP.y - objR - ots.y - 9.f);
     // Each label sits above or below its circle, on the side with more room.
     std::vector<ImVec4> labels;
+    if (redSeen) labels.push_back({rlx - 4, rly - 2, rlx + rts.x + 4, rly + rts.y + 2});
+    // The place name, the scale and the grid readout keep their corners.
+    labels.push_back({mapPos.x, mapPos.y, mapPos.x + size.x * .46f, mapPos.y + lblSz * 2.6f + 30});
+    labels.push_back({mapPos.x, mapEnd.y - lblSz - 20, mapPos.x + size.x * .3f, mapEnd.y});
+    labels.push_back({mapEnd.x - lblSz * 15, mapEnd.y - lblSz - 14, mapEnd.x, mapEnd.y});
     ImVec2 siteAt[objectives::maxGoals]{};
     char siteText[objectives::maxGoals][48]{};
     for (int i = 0; i < L.goals.count; ++i) {
@@ -1771,10 +1841,13 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
         const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, siteText[i]);
         siteAt[i] = {std::clamp(at.x - ts.x * .5f, mapPos.x + 8.f, mapEnd.x - ts.x - 12.f),
                      std::clamp(at.y < objP.y ? at.y - objR - ts.y - 6.f : at.y + objR + 6.f, mapPos.y + 8.f, mapEnd.y - ts.y - 12.f)};
-        labels.push_back({siteAt[i].x, siteAt[i].y, siteAt[i].x + ts.x, siteAt[i].y + ts.y});
+        if (!onMap(at, objR * .6f, objR * .6f)) siteText[i][0] = 0;
+        else labels.push_back({siteAt[i].x, siteAt[i].y, siteAt[i].x + ts.x, siteAt[i].y + ts.y});
     }
-    oly = std::clamp(oly, mapPos.y + 8.f, mapEnd.y - ots.y - 12.f);
-    labels.push_back({olx, oly, olx + ots.x, oly + ots.y});
+    if (oly > mapEnd.y - ots.y - lblSz - 20.f && objP.y - objR - ots.y - 9.f > mapPos.y) oly = objP.y - objR - ots.y - 9.f;
+    oly = std::clamp(oly, mapPos.y + 8.f, mapEnd.y - ots.y - lblSz - 20.f);
+    const bool objSeen = onMap(objP, objR * .6f, objR * .6f);
+    if (objSeen) labels.push_back({olx, oly, olx + ots.x, oly + ots.y});
     drawStrongpoints(dl, L, toPx, pxPerKm, red, blue, dark || classic, lblSz, mapPos, mapEnd, labels);
 
     // Exact Objective 1 km circle (OBJECTIVE_ONEKRADIUS = 10 grid units) with non-clipping label pill.
@@ -1782,8 +1855,10 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     dl->AddCircle(objP, objR, gold, 40, 2.2f);
     dl->AddLine({objP.x - 10, objP.y}, {objP.x + 10, objP.y}, gold, 1.6f);
     dl->AddLine({objP.x, objP.y - 10}, {objP.x, objP.y + 10}, gold, 1.6f);
-    dl->AddRectFilled({olx - 4, oly - 2}, {olx + ots.x + 4, oly + ots.y + 2}, rgb(0x141814, 210), 2.f);
-    dl->AddText(ImGui::GetFont(), lblSz, {olx, oly}, gold, objLbl);
+    if (objSeen) {
+        dl->AddRectFilled({olx - 4, oly - 2}, {olx + ots.x + 4, oly + ots.y + 2}, rgb(0x141814, 210), 2.f);
+        dl->AddText(ImGui::GetFont(), lblSz, {olx, oly}, gold, objLbl);
+    }
 
     // The other objectives: a ring each, and the way there from the main one.
     for (int i = 0; i < L.goals.count; ++i) {
@@ -1802,7 +1877,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
             dl->AddCircle(at, objR, alpha(gold, 225), 40, 1.7f);
             const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, siteText[i]);
             const ImVec2 to = siteAt[i];
-            dl->AddRectFilled({to.x - 4, to.y - 2}, {to.x + ts.x + 4, to.y + ts.y + 2}, rgb(0x141814, 210), 2.f);
+            if (siteText[i][0]) dl->AddRectFilled({to.x - 4, to.y - 2}, {to.x + ts.x + 4, to.y + ts.y + 2}, rgb(0x141814, 210), 2.f);
             dl->AddText(ImGui::GetFont(), lblSz, to, gold, siteText[i]);
         } else if (g.kind == objectives::Kind::Main) mark = objP;
         char n[4];
@@ -1823,8 +1898,10 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     ImVec2 sts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, startLbl);
     float slx = std::clamp(blueP.x - sts.x * 0.5f, mapPos.x + 8.f, mapEnd.x - sts.x - 12.f);
     float sly = blueP.y - bh - sts.y - 7.f;
-    dl->AddRectFilled({slx - 4, sly - 2}, {slx + sts.x + 4, sly + sts.y + 2}, rgb(0x141814, 210), 2.f);
-    dl->AddText(ImGui::GetFont(), lblSz, {slx, sly}, blue, startLbl);
+    if (onMap(blueP, 0, 0)) {
+        dl->AddRectFilled({slx - 4, sly - 2}, {slx + sts.x + 4, sly + sts.y + 2}, rgb(0x141814, 210), 2.f);
+        dl->AddText(ImGui::GetFont(), lblSz, {slx, sly}, blue, startLbl);
+    }
 
     // High-stakes Major City / Key Landmark badge (top-left) when fighting in/near a landmark.
     float lmDistKm = 0.f;
@@ -1854,12 +1931,13 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme,
     dl->AddText(ImGui::GetFont(), lblSz, {nPos.x - nts.x * 0.5f, nPos.y - 15 - nts.y - 2}, ink, "N");
 
     ImVec2 sb{mapPos.x + 14, mapEnd.y - 20};
-    float bar2 = pxPerKm * 2.0f;
+    const float barKm = pxPerKm * 2 < size.x * .3f ? 2.f : pxPerKm < size.x * .3f ? 1.f : .5f;
+    float bar2 = pxPerKm * barKm;
     dl->AddRectFilled({sb.x - 6, sb.y - 10}, {sb.x + bar2 + 44, sb.y + 10}, rgb(0x141814, 195), 2.f);
     dl->AddRectFilled(sb, {sb.x + bar2 * 0.5f, sb.y + 5}, ink);
     dl->AddRectFilled({sb.x + bar2 * 0.5f, sb.y}, {sb.x + bar2, sb.y + 5}, alpha(ink, 80));
     dl->AddRect(sb, {sb.x + bar2, sb.y + 5}, ink);
-    dl->AddText(ImGui::GetFont(), lblSz, {sb.x + bar2 + 6, sb.y - 5}, ink, "2 km");
+    dl->AddText(ImGui::GetFont(), lblSz, {sb.x + bar2 + 6, sb.y - 5}, ink, barKm == 2 ? "2 km" : barKm == 1 ? "1 km" : "500 m");
 
     // Live cursor 4-digit grid + elevation readout.
     ImVec2 mp = ImGui::GetMousePos();

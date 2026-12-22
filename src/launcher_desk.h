@@ -2,6 +2,7 @@
 #include "launcher_data.h"
 #include "launcher_gl3d.h"
 #include "campaign_history.h"
+#include "war_status.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <imgui.h>
@@ -166,6 +167,7 @@ struct Desk {
 
     GameDb db;
     m1::History history;
+    WarStatus war;
 
     static int countModFiles(const std::string& dir) {
         int total = 0;
@@ -311,6 +313,7 @@ struct Desk {
     void load(const std::string& dir) {
         gameDir = dir;
         db = LoadGameDb(dir);
+        war.load(dir);
         history = m1::History::read((dir + "\\" + m1::reportName).c_str());
         cachedMeshUnitId = -1;
         cachedMesh = {};
@@ -1148,9 +1151,9 @@ struct Desk {
         }
     }
 
-    void modManager(float width, float s, bool& enableMods, bool& enhancedOps) {
+    void modManager(float width, float s, bool& enableMods) {
         ImGui::Spacing();
-        ImGui::TextColored(sand, "MOD MANAGER & DYNAMIC CAMPAIGN ENHANCEMENTS");
+        ImGui::TextColored(sand, "MODS");
         ImGui::SameLine(std::max(380.0f * s, width - 310.0f * s));
         if (ImGui::Button("Rescan Mods", {116.0f * s, 26.0f * s})) {
             refreshMods();
@@ -1167,9 +1170,7 @@ struct Desk {
         ImGui::Spacing();
 
         // Master switches row
-        ImGui::Checkbox("Enable mods/ VFS Loader (Master Switch)", &enableMods);
-        ImGui::SameLine(0, 26.0f * s);
-        ImGui::Checkbox("Enhanced Campaign Ops (Mission Director: SA-3 / SRBM / Airfields / Coalition)", &enhancedOps);
+        ImGui::Checkbox("Use mods", &enableMods);
         if (!modStatus.empty()) {
             ImGui::SameLine(0, 14.0f * s);
             ImGui::TextColored(okCol, "%s", modStatus.c_str());
@@ -1252,16 +1253,15 @@ struct Desk {
         ImGui::Spacing();
         ImGui::BeginChild("##ModGuide", {innerW, std::max(96.0f * s, ImGui::GetContentRegionAvail().y - 4.0f * s)},
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::TextColored(sand, "HOW PLAYERS SEE & CONTROL CAMPAIGN ENHANCEMENTS IN-GAME");
+        ImGui::TextColored(sand, "HOW MODS WORK");
         ImGui::TextWrapped("%s",
-            "- Layer 1 (Populated Campaign Worlds v2): Toggle the checkbox above. Adds towns, desert oases, airfields, SAM sites, "
-            "FOB depots, and T-junction roads to all 8 theaters via VFS without touching stock files.\n"
-            "- Layer 2 (Enhanced Campaign Ops): Toggle above or in-game via F12 -> Campaign & Mods. Active special ops appear on the "
-            "Campaign Intel Sidebar during briefings, flash a 14-second tactical banner when entering 3D battle, and populate the IVIS/Battleplanner map natively.");
+            "Each folder in mods\\ replaces game files while the game runs. Your original files stay as they are. "
+            "When two mods change the same file, the load order decides. Restart the game after a change here.\n"
+            "Keep Populated Campaign Worlds on: it adds the towns, airfields and defenses the campaign is built around.");
         ImGui::EndChild();
     }
 
-    void draw(float width, float s, unsigned artTex, bool& enableMods, bool& enhancedOps) {
+    void draw(float width, float s, unsigned artTex, bool& enableMods, bool dynamicCampaign) {
         // Top navigation bar
         const char* navLabels[] = {"Tactical Reference", "Campaign Report", "Mod Manager"};
         ImGui::PushID("desk_nav");
@@ -1287,8 +1287,9 @@ struct Desk {
 
         ImGui::BeginChild("##desk", {width, std::max(380.0f * s, ImGui::GetContentRegionAvail().y - 4.0f * s)},
                           ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        if (tab == 1)      report(width, s, artTex);
-        else if (tab == 2) modManager(width, s, enableMods, enhancedOps);
+        if (tab == 1 && dynamicCampaign && war.ready) war.report(s, sand);
+        else if (tab == 1) report(width, s, artTex);
+        else if (tab == 2) modManager(width, s, enableMods);
         else               reference(width, s, artTex);
         ImGui::EndChild();
     }

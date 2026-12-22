@@ -10,6 +10,7 @@
 #include "net_lan.h"
 #include "patch.h"
 #include <windows.h>
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +40,7 @@ int players=2, tank=1;
 bool casualty;
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
+int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
 bool started, ending;
 unsigned startTick;
 volatile LONG progress;    // GetTickCount of the last answer or battle frame
@@ -320,6 +322,10 @@ void install() {
         if (!done) ExitProcess(2);
     }
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
+    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_BAIL",text,sizeof text)) {
+        bailAt=std::max(1,std::atoi(text));
+        bailDead=std::strchr(text,'d')!=nullptr;
+    }
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;
     g_cfg.windowWidth=1280; g_cfg.windowHeight=720; g_cfg.msaaSamples=0;
@@ -374,6 +380,29 @@ void frame() {
                 LogPrintf("[AUTOPILOT] Tank 2 client gunner casualty injected\n");
             }
         });
+    }
+    if (bailAt && now-startTick>=unsigned(bailAt)*100 && now>=bailNext) {
+        static int press;
+        const unsigned player=mem<unsigned>(addr::g_PlayerVehicleId);
+        blueSlots([&](uint32_t p,uint32_t td,int slot) {
+            if (mem<unsigned>(p)!=player) return;
+            if (bailDead && press%3==0) for (int j=0;j<4;++j) mem<int>(td+0x20+4*j)=-1;
+            LogPrintf("[AUTOPILOT] Bail step %d in tank %d alive=%d view=%d\n",press+1,slot+1,mem<uint8_t>(td+0x30),
+                      mem<int>(addr::g_CurrentView));
+        });
+        // Press twice, then take over the next tank through the stock routine.
+        const int step=press++%3;
+        if (step==2) reinterpret_cast<void(__cdecl*)(int)>(0x40ff70)(press/3%4);
+        else {
+            SDL_Event key{};
+            key.type=SDL_EVENT_KEY_DOWN;
+            key.key.scancode=SDL_SCANCODE_B;
+            key.key.key=SDLK_B;
+            key.key.mod=SDL_KMOD_LCTRL;
+            key.key.down=true;
+            SDL_PushEvent(&key);
+        }
+        bailNext=now+(step==0 ? 100 : 300);
     }
     if (now-startTick<unsigned(seconds)*100) return;
     ending=true;

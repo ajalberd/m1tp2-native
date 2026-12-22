@@ -36,10 +36,7 @@ def load(game):
                            (0x45cc50, "a1001751008d0c808d0c8903c88d0cc8c1e1082bc88d8488c39e2600")]:
         if not data.startswith(bytes.fromhex(signature), pos-BASE):
             raise ValueError(f"Unexpected game code at {pos:#x}")
-    ini = (game / "m1tp2_recomp.ini")
-    config = ini.read_text(errors="replace") if ini.exists() else ""
-    setting = re.findall(r"(?im)^\s*RealisticCombatAI\s*=\s*(\d+)", config)
-    enhanced = not setting or bool(int(setting[-1]))
+    enhanced = True  # always on since v2.0
     if enhanced:
         source = (ROOT / "src/combat_ai.cpp").read_text(encoding="utf8")
         patches = re.findall(r"PatchWeaponKe\((\d+), \w+, want, (\d+), (\d+), (\d+)\);", source)

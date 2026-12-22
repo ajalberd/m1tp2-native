@@ -477,7 +477,8 @@ inline bool hasNativePlatoon(const Formation& f);
 // and merging shattered same-side units.
 inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
                                            int fuelDegradedTurns = 0,
-                                           int artyDisruptedTurns = 0) {
+                                           int artyDisruptedTurns = 0,
+                                           bool blueFuelShort = false) {
     FormationTickSummary sum{};
     for (int i = 0; i < kMaxFormations; ++i) {
         Formation& f = oob[i];
@@ -485,7 +486,8 @@ inline FormationTickSummary tickFormations(Formation oob[kMaxFormations],
         Posture post = static_cast<Posture>(f.posture);
         if (post == Posture::Depleted || f.totalAlive() == 0) continue;
 
-        int sGain = (f.side == static_cast<uint8_t>(Side::Red) && fuelDegradedTurns > 0) ? 5 : 10;
+        const bool dry = f.side == uint8_t(Side::Red) ? fuelDegradedTurns > 0 : blueFuelShort;
+        int sGain = dry ? 5 : 10;
         if (f.side == static_cast<uint8_t>(Side::Red) && artyDisruptedTurns > 0) sGain = std::max(3, sGain - 2);
         int rGain = (post == Posture::Withdrawn || post == Posture::Reserve) ? 8
                   : (post == Posture::Defend) ? 4 : 2;

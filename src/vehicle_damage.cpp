@@ -528,13 +528,22 @@ void testKill(unsigned p) {
     ending=0;
 }
 void requestBailOut() {
-    if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
+    if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) {
+        LogPrintf("[DAMAGE] Ctrl+B ignored: damage=%d planner=%d paused=%d\n", enabled() ? 1 : 0,
+                  mem<int>(0x4810f8), mem<int>(addr::g_GamePaused));
+        return;
+    }
     unsigned p = object(self), td = data(p);
-    if (!td || !mem<uint8_t>(td + 0x30)) return;
+    LogPrintf("[DAMAGE] Ctrl+B tick=%u id=%u alive=%d crew=%d confirm=%d\n", now(), self,
+              td ? mem<uint8_t>(td + 0x30) : -1, td ? aliveCrewCount(td) : -1,
+              bailConfirmUntil && now() <= bailConfirmUntil ? 1 : 0);
+    if (!td || !mem<uint8_t>(td + 0x30)) {
+        OverlayShowToast("This tank is already lost. Shift+F1 to F4 takes another", 3600);
+        return;
+    }
     if (range::protectedVehicle(self)) { OverlayShowToast("Vehicle protected in proving grounds", 2200); return; }
-    int survivors = aliveCrewCount(td);
-    if (survivors <= 0) return;
+    const int survivors = aliveCrewCount(td); // none left still abandons the wreck, so the player gets the next tank
     uint32_t t = now();
     if (bailConfirmUntil == 0 || t > bailConfirmUntil) {
         bailConfirmUntil = t + 400; // 4 second confirm window
@@ -556,7 +565,8 @@ void requestBailOut() {
     RadioOnDelayedLoss(self, priorDamage, s ? s->projectile : 0);
     event(p, "manual bailout");
     LogPrintf("[DAMAGE] id=%u manual bailout survivors before=%d after=%d\n", self, survivors, aliveCrewCount(td));
-    OverlayShowToast("Crew bailed out - vehicle abandoned", 3600);
+    OverlayShowToast(survivors ? "Crew bailed out. Shift+F1 to F4 takes another tank"
+                               : "Tank abandoned. Shift+F1 to F4 takes another", 4500);
 }
 
 void requestTrackRepair() {
@@ -798,7 +808,9 @@ void draw() {
             for (int j=1;j<=6;j++)
                 dl->AddCircleFilled(centre,(.08f+.13f*f)*h*(j/6.f),IM_COL32(48,40,35,opacity));
         }
+        const unsigned own=data(object(mem<unsigned>(addr::g_PlayerVehicleId)));
         const char* alert=bailConfirmUntil>0 ? "PRESS Ctrl+B AGAIN TO BAIL OUT"
+                         : own && !aliveCrewCount(own) ? "CREW LOST   [Ctrl+B Abandon Tank]"
                          : cabin>.82f ? "FIRE SPREADING   [Ctrl+B Bail Out]"
                                       : "CREW FIGHTING FIRE   [Ctrl+B Bail Out]";
         auto size=ImGui::CalcTextSize(alert);

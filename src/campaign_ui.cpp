@@ -42,8 +42,10 @@ struct Typeface {
 };
 Typeface faces[StyleCount];
 map::View mapView;
-enum Page { Operations, Briefing, TaskForce }; // the map styles go from Operations straight to TaskForce
+map::View tacticalView;
+enum Page { Operations, Briefing, TaskForce, Intel }; // the map styles go from Operations straight to TaskForce
 Page page = Operations;
+enum Measure { Fuel, Vehicles, Supply, Sectors } measure = Fuel;
 bool scrollToMap = false;
 bool showTacticalRef = false;
 launcher::Desk tacDesk{};
@@ -294,6 +296,7 @@ struct Screen {
     void crew(Box b);
     void details(Box b);
     void planning(Box b);
+    void intel(Box b);
     void body(Box b);
     void footer(Box b);
 };
@@ -1004,7 +1007,7 @@ void Screen::details(Box b) {
                 if (adds) cover += fmt(threat.pid ? ", %s join you" : "Attack %s join you", adds == 1 ? "helicopters" : "jets");
                 if (offer("Air cover", spending::kAirCoverCp, board.support & spending::AirCover,
                           cover.empty() ? board.air.weather == FlightWeather::Storm ? "Storm. Nothing can fly"
-                                        : o.difficulty >= OP_DIFF_HARD ? "No enemy air here. SAMs decide who else can fly"
+                                        : o.difficulty >= OP_DIFF_HARD ? "No enemy air here. SAMs decide if NATO air can fly"
                                                                        : "No enemy air here, and NATO air is already coming"
                                         : nullptr, cover))
                     act.support = spending::AirCover;
@@ -1288,11 +1291,15 @@ void Screen::details(Box b) {
         auto add = [&](Group g, Color col, std::string msg, std::string note = "") { events.push_back({g, col, std::move(msg), std::move(note)}); };
         auto battles = [&](int n) { return fmt("%d %s", n, plural(n, "battle", "battles")); };
         const bool holdFallback = (s && selected >= 0 && s->missions[selected].opKind == 2 && o.opKind != 6 && o.opKind != 9);
+        const bool finalBattle = s && selected >= 0 && isFinale(s->missions[selected]) && o.difficulty == OP_DIFF_HARD;
+        const bool storm = board.air.weather == FlightWeather::Storm;
         const char* supTxt = holdFallback ? "M109A6 artillery"
+                           : finalBattle ? finalBattleSupport(finalBattleAir(o.airPolicy, storm), storm)
                            : (t.iadsStatus == 2 && t.iadsTurns > 0) ? "Air and artillery"
                            : (o.difficulty == OP_DIFF_HARD) ? "No air, SAMs active"
                            : (o.supportNote[0] ? o.supportNote : "Assigned fire support");
-        Color supCol = (t.iadsStatus == 2 && t.iadsTurns > 0) ? greenCol
+        Color supCol = finalBattle ? greenCol
+                     : (t.iadsStatus == 2 && t.iadsTurns > 0) ? greenCol
                      : (t.iadsStatus == 1 && t.iadsTurns > 0) ? p.gold
                      : (o.difficulty == OP_DIFF_HARD && !(t.iadsStatus == 2 && t.iadsTurns > 0)) ? p.red
                                                                                                 : p.ink;
@@ -1360,6 +1367,8 @@ void Screen::details(Box b) {
         if (!reserves.empty()) add(Enemy, reservesReady ? p.red : p.muted, "Reserves: " + reserves);
         if (t.artyDisruptedTurns) add(Enemy, greenCol, "Artillery down", battles(t.artyDisruptedTurns));
         if (t.fuelDegradedTurns) add(Enemy, greenCol, "Short of fuel", battles(t.fuelDegradedTurns));
+        else if (s && s->fuelShort(Side::Red)) add(Enemy, greenCol, "Short of fuel", "stock is low");
+        if (s && s->fuelShort(Side::Blue)) add(Support, p.gold, "NATO is short of fuel", "1 point less");
         if (t.airbaseControlTurns) add(Support, p.blue, "Airbase support", battles(t.airbaseControlTurns));
         if (t.reconIntelTurns) add(Support, p.blue, "Recon UAV available", battles(t.reconIntelTurns));
         if (s && s->economy.lastEventText[0]) add(Situation, p.muted, s->economy.lastEventText);
@@ -1401,6 +1410,206 @@ void Screen::details(Box b) {
     ImGui::PopStyleVar();
 }
 
+// NATO against the enemy over the whole war, one measure at a time. The enemy's figures are
+// estimates, except for the sectors, which anyone can count on the map.
+void Screen::intel(Box b) {
+    const float e = em;
+    fill(b, p.panel);
+    outline(b, p.line);
+    const float pad = .8f * e;
+    b = {b.x + pad, b.y + .6f * e, b.w - 2 * pad, b.h - 1.1f * e};
+    static const char* const names[] = {"Fuel", "Vehicles", "Supply", "Sectors"};
+    const float tw = std::min(6.4f * e, b.w / 4);
+    for (int i = 0; i < 4; ++i)
+        if (button({b.x + i * tw, b.y, tw - .21f * e, 1.95f * e}, names[i], names[i], int(measure) == i)) measure = Measure(i);
+    if (b.w - 4 * tw > 9 * e)
+        label({b.x + 4 * tw, b.y, b.w - 4 * tw, 1.95f * e}, fmt("Intel %d%%", s->economy.intelAccuracy), p.muted, .95f, false, 1);
+    tooltip("Click a measure to graph it. Better intel narrows the shaded estimate of the enemy.");
+
+    const auto& ledger = s->ledger;
+    const uint32_t key = s->campaignKey ^ (0x51ed27u * uint32_t(measure + 1));
+    // The record up to the last update, and the situation as it is now.
+    std::vector<WarSample> rows(ledger.samples, ledger.samples + ledger.count);
+    const auto now = s->sample();
+    if (!rows.empty() && rows.back().tick >= now.tick) rows.pop_back();
+    rows.push_back(now);
+    auto value = [&](const WarSample& r, int side) {
+        return float(measure == Fuel ? r.fuel[side] : measure == Vehicles ? r.vehicles[side]
+                     : measure == Supply ? r.supply[side] : r.sectors[side]);
+    };
+    float most = 0;
+    for (const auto& r : rows) most = std::max({most, value(r, 0), value(r, 1)});
+    const float top = measure == Vehicles ? std::max(40.f, std::ceil(most * 1.12f / 40) * 40) : measure == Sectors ? 20.f : 100.f;
+    auto enemy = [&](const WarSample& r) {
+        const float v = value(r, 1);
+        return measure == Sectors ? Estimate{v, v, v} : estimate(v, measure == Vehicles ? most : top, r.intel, key, r.tick);
+    };
+    const char* unit = measure == Fuel || measure == Supply ? "%" : "";
+    auto range = [&](const Estimate& v) {
+        const int lo = int(std::lround(v.lo)), hi = int(std::lround(v.hi));
+        return lo == hi ? fmt("%d%s", lo, unit) : fmt("%d to %d%s", lo, hi, unit);
+    };
+
+    // What it means, first.
+    float y = b.y + 2.25f * e;
+    auto line = [&](Color c, const std::string& text, float scale = 1) {
+        label({b.x, y, b.w, 1.4f * e}, text, c, scale);
+        y += 1.4f * e;
+    };
+    const Color warn = p.gold;
+    if (measure == Fuel) {
+        const int daily = fuel::flow(s->sectors, s->formations, s->theaterId, Side::Red).net() * 4 / 10;
+        const int turns = s->theater.fuelDegradedTurns;
+        if (turns) line(p.ink, fmt("Your raid leaves the enemy short of fuel for %d more %s.", turns, turns == 1 ? "battle" : "battles"));
+        else if (s->fuelShort(Side::Red)) line(p.ink, "The enemy is short of fuel.");
+        else if (daily <= -3) line(p.ink, fmt("The enemy burns about %d%% a day more than it gets.", (1 - daily) / 3 * 3));
+        else line(p.ink, "The enemy gets the fuel it needs. Take its fuel sites or raid them.");
+        if (s->fuelShort(Side::Blue)) line(warn, "NATO is short too: slow refits, and 1 point less for allies.");
+        else line(p.muted, "Short means slow refits, and for the enemy older tanks and fewer aircraft.", .94f);
+    } else if (measure == Vehicles) line(p.muted, "All tanks and carriers left, reserves included.");
+    else if (measure == Supply) line(p.muted, "Units under 55% get no replacement vehicles.");
+    else line(p.muted, "NATO needs 15 to fight for the capital. At 15 the enemy wins.");
+    y += .8f * e;
+
+    // Rows under the graph.
+    struct Row { std::string name, note; };
+    std::vector<Row> cols[3];
+    const char* heads[3] = {"NATO", "Contested", "Enemy"};
+    const Color tint[3] = {p.blue, p.gold, p.red};
+    auto columnOf = [](const Sector& sec) { return sec.owner == uint8_t(SectorOwner::Blue) ? 0 : sec.owner == uint8_t(SectorOwner::Red) ? 2 : 1; };
+    if (measure == Fuel) {
+        for (int i = 0; i < kMaxSectors; ++i) {
+            const auto from = fuel::source(s->sectors[i], s->theaterId, i);
+            if (from == fuel::Source::None) continue;
+            cols[columnOf(s->sectors[i])].push_back({s->sectors[i].name, from == fuel::Source::Refinery ? "double" : ""});
+        }
+        for (auto& c : cols) if (c.empty()) c.push_back({"No fuel sites", ""});
+    } else if (measure == Sectors) {
+        static const SectorKind kinds[] = {SectorKind::City, SectorKind::Airfield, SectorKind::Depot, SectorKind::Crossing, SectorKind::Ridge, SectorKind::Town};
+        static const char* const plural[] = {"Cities", "Airfields", "Depots", "Junctions", "Ridges", "Towns"};
+        for (int k = 0; k < 6; ++k) {
+            int n[3]{};
+            for (const auto& sec : s->sectors) if (sec.valid && sec.kind == uint8_t(kinds[k])) ++n[columnOf(sec)];
+            for (int c = 0; c < 3; ++c) if (n[0] + n[1] + n[2]) cols[c].push_back({plural[k], fmt("%d", n[c])});
+        }
+    } else {
+        for (int i = 0; i < kMaxFormations; ++i) {
+            const auto& f = s->formations[i];
+            if (!f.valid || f.side > 1) continue;
+            const bool red = f.side == uint8_t(Side::Red);
+            const int full = measure == Vehicles ? f.totalMax() : 100;
+            int n = measure == Vehicles ? f.totalAlive() : f.supply;
+            std::string note = !f.totalAlive() ? "destroyed" : measure == Vehicles ? fmt("%d of %d", n, full) : fmt("%d%%", n);
+            if (red && f.totalAlive()) {
+                n = std::max(1, int(std::lround(estimate(float(n), float(full), s->economy.intelAccuracy, key + 97u * uint32_t(i + 1), now.tick).mid)));
+                note = s->economy.intelAccuracy >= 98 ? note : measure == Vehicles ? fmt("about %d of %d", n, full) : fmt("about %d%%", n);
+            }
+            cols[red ? 2 : 0].push_back({f.name, note});
+        }
+    }
+    const bool three = !cols[1].empty();
+    size_t deep = 0;
+    for (const auto& c : cols) deep = std::max(deep, c.size());
+    const float rowH = 1.22f * e, bottom = b.y + b.h;
+    const float under = std::min((float(deep) + 1.25f) * rowH, (bottom - y) * .52f);
+
+    // The graph. One axis, days along the bottom.
+    const float axis = 2.5f * e, side = std::min(9.2f * e, b.w * .27f);
+    const Box g{b.x + axis, y + .3f * e, b.w - axis - side, bottom - y - under - 2.3f * e};
+    if (g.h < 3 * e || g.w < 6 * e) return;
+    const int first = rows.front().tick, last = std::max(int(now.tick), first + 4);
+    auto X = [&](float tick) { return g.x + g.w * (tick - first) / float(last - first); };
+    auto Y = [&](float v) { return g.y + g.h * (1 - std::clamp(v / top, 0.f, 1.f)); };
+    const int steps = measure == Sectors ? 4 : g.h > 8 * e ? 4 : 2;
+    for (int i = 0; i <= steps; ++i) {
+        const float v = top * i / steps;
+        dl->AddLine({g.x, Y(v)}, {g.x + g.w, Y(v)}, i ? fade(p.line, 120) : p.muted, 1);
+        label({b.x, Y(v) - .6f * e, axis - .45f * e, 1.2f * e}, fmt("%.0f%s", v, unit), p.muted, .8f, false, 1);
+    }
+    const int days = (last - first) / 4, every = std::max(1, int(std::ceil(days * 4.2f * e / g.w)));
+    for (int t = (first + 3) / 4 * 4; t <= last; t += 4 * every)
+        label({X(float(t)) - 2 * e, g.y + g.h + .15f * e, 4 * e, 1.2f * e}, fmt("Day %d", t / 4 + 1), p.muted, .8f, false, .5f);
+    auto mark = [&](float v, const char* text) {
+        for (float x = g.x; x < g.x + g.w; x += .9f * e) dl->AddLine({x, Y(v)}, {std::min(x + .5f * e, g.x + g.w), Y(v)}, p.gold, std::max(1.f, .07f * e));
+        label({g.x + .3f * e, Y(v) + .05f * e, g.w * .5f, 1.1f * e}, text, p.muted, .8f);
+    };
+    if (measure == Fuel) mark(fuel::kShort / 10.f, "Short of fuel");
+    if (measure == Sectors) mark(15, "15 sectors");
+    const float thick = std::max(2.f, .13f * e);
+    for (size_t i = 1; i < rows.size(); ++i) {
+        const auto a = enemy(rows[i - 1]), z = enemy(rows[i]);
+        const float x0 = X(rows[i - 1].tick), x1 = X(rows[i].tick);
+        if (z.hi > z.lo || a.hi > a.lo) dl->AddQuadFilled({x0, Y(a.hi)}, {x1, Y(z.hi)}, {x1, Y(z.lo)}, {x0, Y(a.lo)}, fade(p.red, 50));
+    }
+    for (size_t i = 1; i < rows.size(); ++i) {
+        const float x0 = X(rows[i - 1].tick), x1 = X(rows[i].tick);
+        dl->AddLine({x0, Y(enemy(rows[i - 1]).mid)}, {x1, Y(enemy(rows[i]).mid)}, p.red, thick);
+        dl->AddLine({x0, Y(value(rows[i - 1], 0))}, {x1, Y(value(rows[i], 0))}, p.blue, thick);
+    }
+    const auto guess = enemy(now);
+    const float xe = X(now.tick);
+    if (guess.hi > guess.lo) dl->AddLine({xe, Y(guess.lo)}, {xe, Y(guess.hi)}, p.red, std::max(1.f, .07f * e));
+    for (auto [v, c] : {std::pair{guess.mid, p.red}, std::pair{value(now, 0), p.blue}}) {
+        dl->AddCircleFilled({xe, Y(v)}, .36f * e, p.panel, 16);
+        dl->AddCircleFilled({xe, Y(v)}, .27f * e, c, 16);
+    }
+    // Names at the ends of the lines, kept apart when the lines meet.
+    float yb = Y(value(now, 0)), yr = Y(guess.mid);
+    const float need = 2.5f * e;
+    if (std::abs(yb - yr) < need) {
+        const float mid = std::clamp((yb + yr) * .5f, g.y + need * .5f, g.y + g.h - need * .5f), up = yb <= yr ? -.5f : .5f;
+        yb = mid + up * need;
+        yr = mid - up * need;
+    }
+    const float xl = g.x + g.w + .8f * e;
+    auto name = [&](float at, Color c, const char* who, const std::string& what) {
+        fill({xl, at - 1.05f * e, .22f * e, 2.1f * e}, c);
+        label({xl + .5f * e, at - 1.2f * e, side - 1.4f * e, 1.2f * e}, who, p.muted, .85f);
+        label({xl + .5f * e, at - .1f * e, side - 1.4f * e, 1.3f * e}, what, p.ink, 1, true);
+    };
+    name(yb, p.blue, "NATO", fmt("%.0f%s", value(now, 0), unit));
+    name(yr, p.red, guess.hi > guess.lo ? "Enemy, estimated" : "Enemy", range(guess));
+    if (rows.size() < 3) label({g.x, g.y + .3f * e, g.w, 1.3f * e}, "The graph fills in as the war goes on.", p.muted, .9f, false, .5f);
+
+    // Read off any day.
+    ImGui::SetCursorScreenPos(g.pos());
+    ImGui::InvisibleButton("graph", {g.w, g.h});
+    if (ImGui::IsItemHovered()) {
+        const float mx = ImGui::GetMousePos().x;
+        size_t at = 0;
+        for (size_t i = 1; i < rows.size(); ++i) if (std::abs(X(rows[i].tick) - mx) < std::abs(X(rows[at].tick) - mx)) at = i;
+        const auto& r = rows[at];
+        const float x = X(r.tick);
+        dl->AddLine({x, g.y}, {x, g.y + g.h}, fade(p.ink, 130), 1);
+        for (auto [v, c] : {std::pair{enemy(r).mid, p.red}, std::pair{value(r, 0), p.blue}}) {
+            dl->AddCircleFilled({x, Y(v)}, .36f * e, p.panel, 16);
+            dl->AddCircleFilled({x, Y(v)}, .27f * e, c, 16);
+        }
+        tooltip(fmt("Day %d, %02d:00\nNATO   %.0f%s\nEnemy   %s%s", r.tick / 4 + 1, r.tick % 4 * 6, value(r, 0), unit, range(enemy(r)).c_str(),
+                    measure == Sectors ? "" : fmt("   (%d%% intel)", r.intel).c_str()));
+    }
+
+    // Where it comes from.
+    y = bottom - under;
+    const int n = three ? 3 : 2;
+    const float cw = b.w / n;
+    for (int c = 0, slot = 0; c < 3; ++c) {
+        if (c == 1 && !three) continue;
+        const float x = b.x + cw * slot++, w = cw - (slot < n ? 1.1f * e : 0);
+        fill({x, y + .3f * rowH, .5f * e, .5f * e}, tint[c]);
+        label({x + .85f * e, y, w - .85f * e, rowH}, measure == Fuel ? fmt("%s fuel sites", heads[c]) : heads[c], p.ink, .95f, true);
+        fill({x, y + rowH * 1.08f, w, 1}, p.line);
+        const int room = int((bottom - y - rowH * 1.2f) / rowH + .01f), count = int(cols[c].size());
+        for (int i = 0; i < std::min(room, count); ++i) {
+            const auto& r = cols[c][i];
+            const float ry = y + rowH * (1.2f + i);
+            const bool cut = count > room && i == room - 1;
+            label({x, ry, w * (r.note.empty() || cut ? 1.f : .62f), rowH}, cut ? fmt("and %d more", count - room + 1) : r.name, cut ? p.muted : p.ink, .9f);
+            if (!cut) label({x + w * .62f, ry, w * .38f, rowH}, r.note, p.muted, .9f, false, 1);
+        }
+    }
+}
+
 void Screen::planning(Box b) {
     float e = em;
     bool narrow = b.w < 54 * e;
@@ -1414,14 +1623,26 @@ void Screen::planning(Box b) {
         mapHeight = std::min(mapHeight, left * 1.27f);
     float tab = std::min(5.6f * e, left * .158f);
     float x = b.x, y = b.y;
-    for (int i = 0; i < (selected < 0 ? 1 : 2); ++i) {
-        const char* titles[] = {"1. Map", "2. Task force"};
-        const Page target = i ? TaskForce : Operations;
-        float tw = tab * (i ? 1.45f : 1.f);
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1 && selected < 0) continue;
+        const char* titles[] = {"1. Map", "2. Task force", "Intel"};
+        const Page target = i == 2 ? Intel : i ? TaskForce : Operations;
+        float tw = tab * (i == 2 ? .74f : i ? 1.45f : 1.f);
         if (button({x, y, tw - .21f * e, 2.15f * e}, titles[i], titles[i], page == target)) page = target;
         x += tw;
     }
     auto& v = mapView;
+    auto zoomButtons = [&](map::View& v, float zx, float bw, const char* whole) {
+        if (button({zx, y, bw, 2.15f * e}, "out", "-")) v.magnify(.8f);
+        if (button({zx + 1.1f * bw, y, 2.25f * bw, 2.15f * e}, "fit", v.zoom == 1 ? "Fit" : fmt("%.1fx", v.zoom))) v.fit();
+        tooltip(whole);
+        if (button({zx + 3.45f * bw, y, bw, 2.15f * e}, "in", "+")) v.magnify(1.25f);
+    };
+    if (page == TaskForce && in.preview && in.preview->valid) {
+        const float bw = std::min(1.9f * e, (b.x + left - x) / 4.45f);
+        zoomButtons(tacticalView, b.x + left - 4.45f * bw, bw,
+                    "Fit the battle area. Drag to pan, scroll to zoom (Ctrl + scroll on small windows).");
+    }
     if (page == TaskForce) {
         // The operation is settled by now, so its forces take the place of the list.
         // In a narrow window they come first and the map follows.
@@ -1444,12 +1665,7 @@ void Screen::planning(Box b) {
             if (button({x + w, y, w - .23f * e, 2.15f * e}, "roads", "Roads", v.roads)) v.roads = !v.roads;
             tooltip("Roads and settlements");
         }
-        if (button({zx, y, bw, 2.15f * e}, "out", "-")) v.magnify(.8f);
-        if (button({zx + 1.1f * bw, y, 2.25f * bw, 2.15f * e}, "fit", v.zoom == 1 ? "Fit" : fmt("%.1fx", v.zoom)))
-            v.fit();
-        tooltip(
-            "Fit all sectors. Drag to pan, scroll to zoom (Ctrl + scroll on small windows), right-click to measure.");
-        if (button({zx + 3.45f * bw, y, bw, 2.15f * e}, "in", "+")) v.magnify(1.25f);
+        zoomButtons(v, zx, bw, "Fit all sectors. Drag to pan, scroll to zoom (Ctrl + scroll on small windows), right-click to measure.");
         act.mission = map::draw(in, theme, v, {b.x, y + 2.58f * e}, {left, mapHeight}, e);
         y += mapHeight + 2.7f * e;
         int blue, red, cont;
@@ -1457,9 +1673,11 @@ void Screen::planning(Box b) {
         label({b.x, y, left * .24f, 2.02f * e}, fmt(left >= 34 * e ? "NATO  %d sectors" : "NATO  %d", blue), p.blue, 1, true);
         label({b.x + left * .24f, y, left * .52f, 2.02f * e}, fmt("Contested  %d", cont), p.gold, 1, true, .5f);
         label({b.x + left * .76f, y, left * .24f, 2.02f * e}, fmt(left >= 34 * e ? "OPFOR  %d sectors" : "OPFOR  %d", red), p.red, 1, true, 1);
+    } else if (page == Intel) {
+        intel({b.x, b.y + 2.58f * e, left, mapHeight + 2.04f * e});
     } else if (in.preview && in.preview->valid) {
         // 1:1 locked 1:50,000 NATO tactical battle-box preview (matches exact F3 map box!).
-        map::drawTactical(in, *in.preview, theme, {b.x, b.y + 2.58f * e}, {left, mapHeight}, e);
+        map::drawTactical(in, *in.preview, theme, tacticalView, {b.x, b.y + 2.58f * e}, {left, mapHeight}, e);
         y = b.y + mapHeight + 2.7f * e;
         const auto& L = *in.preview;
         label({b.x, y, left * .34f, 2.02f * e}, fmt("START  %04d %04d", L.blueGridX, L.blueGridZ), p.blue, .96f, true);
@@ -1530,7 +1748,7 @@ void Screen::body(Box b) {
     float height = std::max(23.8f * e, b.h - (s ? 7.05f * e : .35f * e));
     if (stack) height = 23.8f * e;
     float y = b.y;
-    float w = std::min(7.45f * e, (left - .6f * e) / (s ? 3 : 2));
+    float w = std::min(7.45f * e, (left - .85f * e) / (s ? 4 : 2));
     float x = b.x;
     if (s) {
         if (button({x, y, w, 2.17f * e}, "map", "Map", page == Operations)) page = Operations;
@@ -1540,6 +1758,10 @@ void Screen::body(Box b) {
     x += w + .25f * e;
     if (selected >= 0 && button({x, y, w, 2.17f * e}, "force", "Task force", page == TaskForce)) page = TaskForce;
     x += w + .25f * e;
+    if (s) {
+        if (button({x, y, w, 2.17f * e}, "intel", "Intel", page == Intel)) page = Intel;
+        x += w + .25f * e;
+    }
     if (selected >= 0 && b.x + left - x >= 11.5f * e)
         label({x, y, b.x + left - x, 2.17f * e},
               board.useStockAllies ? "Random allies"
@@ -1557,7 +1779,9 @@ void Screen::body(Box b) {
         label({b.x, yy, left * .28f, 2.28f * e}, fmt(left >= 34 * e ? "NATO  %d sectors" : "NATO  %d", blue), p.blue, .98f, true);
         label({b.x + left * .28f, yy, left * .44f, 2.28f * e}, fmt("Contested  %d", cont), p.gold, .98f, true, .5f);
         label({b.x + left * .72f, yy, left * .28f, 2.28f * e}, fmt(left >= 34 * e ? "OPFOR  %d sectors" : "OPFOR  %d", red), p.red, .98f, true, 1);
-    } else
+    } else if (page == Intel && s)
+        intel(main);
+    else
         details(main);
     float mx = stack ? b.x : b.x + left + .92f * e;
     float my = stack ? y + height + .42f * e : y;
@@ -1596,7 +1820,7 @@ void Screen::footer(Box b) {
                          : (page == Operations) ? "Back   Esc"
                          :                        "<-  Map";
     const char* nextText = !stepFlow ? (primary < 11 * e ? "View orders" : "View orders    Enter")
-                         : (page == Operations) ? "Task force  ->"
+                         : (page != TaskForce)  ? "Task force  ->"
                          :                        "Launch op    Enter";
     if (button({b.x + pad, y, w, h}, "back", backText)) {
         if (!stepFlow || page == Operations) act.cancel = true;
@@ -1676,6 +1900,7 @@ void reset() {
     page = Operations;
     showTacticalRef = false;
     mapView.fit();
+    tacticalView.fit();
 }
 
 int selectedMission(const DynamicCampaignSlot& slot) {
@@ -1702,9 +1927,9 @@ Action draw(const Input& in, int& style, int& zoom) {
     ui.selected = in.board.selectedIdx;
     if (auto s = in.strategic) {
         ui.selected = selectedMission(*s);
-        if (ui.selected < 0) page = Operations;
+        if (ui.selected < 0) { if (page != Intel) page = Operations; }
         else if (page == Briefing && theme >= FieldMap) page = TaskForce;
-    } else if (page == Operations)
+    } else if (page == Operations || page == Intel)
         page = Briefing;
     auto font = ui.face.body;
     float saved = font->Scale;
@@ -2095,6 +2320,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
             else point(good, fmt("Objective %d, %s: %s, and %d CP.", i + 1, name,
                                  gain.c_str(), objectives::rewardCp));
         }
+        if (rep->fuelBurned > 0) point(good, fmt("You burned %d%% of the enemy's fuel.", rep->fuelBurned));
         if (victory && (rep->rewardCp || rep->salvage))
             point(good, fmt("You earned %d CP for allied platoons and %d salvage for repairs%s.", rep->rewardCp, rep->salvage,
                             rep->spentCp || rep->spentSalvage ? fmt(", after spending %d and %d", rep->spentCp, rep->spentSalvage).c_str() : ""));

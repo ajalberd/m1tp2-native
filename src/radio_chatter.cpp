@@ -999,8 +999,16 @@ constexpr uint32_t kIntercomClick = 378;
 uint32_t g_lastLoadedAmmo = 0xFFFFFFFFu;
 int      g_sameAmmoCount  = 0;
 
+constexpr int32_t kStuckRepeat = 6000;  // 60 s
 void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint32_t a1, uint32_t a2,
                             uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    // The game says "We're not going anywhere!" on every drive order to a tank with a broken track or engine.
+    if (phrase == 4) {
+        static int32_t last = -kStuckRepeat;
+        const int32_t now = Now();
+        if (now >= last && now - last < kStuckRepeat) return;
+        last = now;
+    }
     // After the same round is loaded twice in a row, shorten loader callout "<ammo> Up!" (phrase 5) -> "Up!" (kPhUpOnly).
     if (phrase == 5 && static_cast<int32_t>(sender) == PlayerId()) {
         if (a0 == g_lastLoadedAmmo) {

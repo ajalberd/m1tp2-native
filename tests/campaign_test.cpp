@@ -8,6 +8,7 @@
 #include "../src/crew.h"
 #include "../src/vehicle_shape.h"
 #include "../src/loadout.h"
+#include "../src/settings.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -170,6 +171,22 @@ static void checkBattlefieldLayout() {
         assert(nato(bought)==nato(text)+(g_board.coverAdds(sel.difficulty)!=0));
         assert(count(bought,"SUPPORT: 91 ")+count(bought,"SUPPORT: 20 ")>=1);
         g_board.support=0;
+        // The final battle always has guns, and helicopters even while the SAMs are up.
+        auto guns155=[&](const std::string& s) { return count(s,"SUPPORT: 85 ")+count(s,"SUPPORT: 86 ")+count(s,"SUPPORT: 87 "); };
+        chosen.finale=true;
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        const auto last=ReadTextFile(g_cachedRedirect);
+        assert(guns155(last)==1);
+        if (hard && g_board.offers[g_board.selectedIdx].airPolicy==AIR_POLICY_DENIED) {
+            assert(!nato(text) && nato(last)==1 && !count(last,"SUPPORT: 89 "));
+            assert(std::strstr(g_activeOp.supportNote,"helicopters"));
+        }
+        // Howitzers the mission already has are not doubled.
+        const bool had=g_parsed.hasBlueArty;
+        g_parsed.hasBlueArty=true;
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        assert(!guns155(ReadTextFile(g_cachedRedirect)));
+        g_parsed.hasBlueArty=had;
     }
     assert(bearings>=10);
 
@@ -547,6 +564,69 @@ static void checkDynamicCampaign(const std::filesystem::path& work) {
     assert(m2B && m2B->oobInitialized==1 && m2B->worldInitialized==0 && m2B->formations[0].valid);
     mig2.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
     assert(tick.changed && m2B->worldInitialized==1 && m2B->sectors[0].valid && m2B->missions[0].valid);
+
+    // A v3 save keeps everything and starts with full records of nothing: fuel begins at the opening stock.
+    std::string v3;
+    uint32_t v3Hdr[3]={DynamicCampaignStore::kMagic,3u,loaded.nextSeq};
+    v3.append(reinterpret_cast<const char*>(v3Hdr),12);
+    for (const auto& s : loaded.slots)
+        v3.append(reinterpret_cast<const char*>(&s),DynamicCampaignSlot::legacyV3Size());
+    assert(v3.size()==15884 && WriteTextFile(path+".v3",v3));
+    DynamicCampaignStore mig3{};
+    assert(mig3.load((path+".v3").c_str()) && mig3.version==DynamicCampaignStore::kVersion);
+    auto* m3B=mig3.find(0x22222222u);
+    assert(m3B && m3B->worldInitialized==1 && !m3B->ledger.ready && !m3B->fuelShort(Side::Red));
+    assert(!std::memcmp(m3B->sectors,loaded.find(0x22222222u)->sectors,sizeof m3B->sectors));
+    mig3.sync(makeSnap(0x22222222u,2,1,15,1),nullptr,&tick);
+    assert(tick.changed && m3B->ledger.ready && m3B->ledger.count==1 && m3B->ledger.percent(Side::Red)==75);
+    assert(mig3.save((path+".v4").c_str()) && mig3.load((path+".v4").c_str()) && mig3.find(0x22222222u)->ledger.ready);
+
+    // Fuel: the opening sites cover what a full army uses, losing them drains it, and a raid burns it at once.
+    for (int theater : {1, 4}) {
+        DynamicCampaignSlot f{};
+        CampaignSnapshot fs=makeSnap(0x33u,0,0,0);
+        fs.theaterId=theater;
+        f.resetForCampaign(fs,1);
+        for (Side side : {Side::Blue, Side::Red}) {
+            const auto flow=fuel::flow(f.sectors,f.formations,theater,side);
+            assert(flow.net()>=0 && flow.net()<10 && f.ledger.percent(side)==75 && !f.fuelShort(side));
+        }
+        for (auto& s : f.sectors) if (s.owner==uint8_t(SectorOwner::Red)) s.owner=uint8_t(SectorOwner::Contested);
+        int ticks=0;
+        for (; !f.fuelShort(Side::Red); ++ticks) f.tickFuel(ticks+1);
+        assert(ticks>=5 && ticks<=12 && f.ledger.fuel[0]>=750 && !f.fuelShort(Side::Blue));
+        for (int i=0;i<40;++i) f.tickFuel(ticks+i+1);
+        assert(f.ledger.fuel[1]==0 && f.ledger.burn(Side::Red,100)==0 && f.validSlot());
+        // The record covers the whole war in a fixed number of points.
+        for (int i=100;i<2000;++i) f.tickFuel(i);
+        assert(f.ledger.count<=WarLedger::kSamples && f.ledger.count>=WarLedger::kSamples/2-1 && f.ledger.samples[0].tick==0);
+        assert(f.ledger.samples[f.ledger.count-1].tick>=1900 && f.validSlot());
+        f.ledger.fuel[0]=1001;
+        assert(!f.validSlot());
+    }
+    {
+        DynamicCampaignSlot f{};
+        CampaignSnapshot fs=makeSnap(0x34u,0,0,0);
+        fs.theaterId=4;
+        f.resetForCampaign(fs,1);
+        BattleResult b{};
+        b.won=true; b.fuelBurned=fuel::kRaid;
+        b.goals.count=2; b.goals.goals[1].kind=m1::objectives::Kind::Site; b.goals.goals[1].type=m1::objectives::Fuel;
+        b.progress.done[1]=true;
+        const auto r=resolveOperation(f,missionAt(f,0),b).report;
+        assert(r.fuelBurned==40 && f.ledger.fuel[1]==750-400-fuel::kBattle && f.ledger.fuel[0]==750-fuel::kBattle);
+        // Both armies refit at half speed when dry.
+        for (auto& u : f.formations) u.supply=40;
+        tickFormations(f.formations,0,0,true);
+        for (const auto& u : f.formations) if (u.valid && u.posture!=uint8_t(Posture::Withdrawn) && u.posture!=uint8_t(Posture::Reserve))
+            assert(u.supply==(u.side==uint8_t(Side::Blue) ? 45 : 50));
+    }
+    // An estimate always contains the truth, narrows with intel and is exact at 100%.
+    for (int truth=0;truth<=100;truth+=5) for (int t=0;t<200;t+=7) {
+        const auto poor=estimate(float(truth),100,55,77u,t), good=estimate(float(truth),100,95,77u,t), exact=estimate(float(truth),100,100,77u,t);
+        assert(poor.lo<=truth && poor.hi>=truth && good.lo<=truth && good.hi>=truth && good.hi-good.lo<5);
+        assert(poor.hi-poor.lo<=41 && exact.lo==truth && exact.hi==truth);
+    }
 
     auto raw=ReadTextFile(path);
     assert(raw.size()==sizeof(DynamicCampaignStore));
@@ -1116,6 +1196,44 @@ void checkVehicleShapes() {
     std::puts("Vehicle shapes passed.");
 }
 
+// An INI from before v2.0 keeps the player's own choices. Fixed settings are ignored and not written back.
+static void checkSettings(const std::filesystem::path& work) {
+    auto feed=[](m1::Config& c,const char* text) {
+        char key[128],val[128];
+        std::string all=text;
+        for (size_t a=0,b;a<all.size();a=b+1) {
+            b=std::min(all.find('\n',a),all.size());
+            if (m1::settings::split(all.substr(a,b-a).c_str(),key,val)) m1::settings::read(c,key,val);
+        }
+    };
+    const m1::Config fresh{};
+    m1::Config c{};
+    feed(c,"# note\nDrawDistance = 0\nFoliage3D = 0\nEnhancedDamage = 0\nLanMultiplayer = 0\nGamma = 9\nMSAA = 2\n"
+           "GunnerMouseMode = 2\nCampaignMode = 2\nAmmoLoad = 20 12 4 4\nNetPlayerName = Red One\nNetJoinAddress = \nAudioSfxVol =\n");
+    assert(c.foliageMode==fresh.foliageMode);
+    assert(c.enhancedDamage==fresh.enhancedDamage && c.lanMultiplayer==fresh.lanMultiplayer);
+    assert(c.gamma==1.6f && c.msaaSamples==2 && c.gunnerMouseMode==0 && c.campaignMode==2 && c.ammoLoad[0]==20);
+    assert(!std::strcmp(c.netPlayerName,"Red One") && !c.netJoinAddress[0] && c.audioSfxVol==fresh.audioSfxVol);
+
+    const auto ini=(work/"settings.ini").string(), cfg=(work/"game.cfg").string();
+    FILE* f=std::fopen(ini.c_str(),"w"); assert(f);
+    m1::settings::write(f,c); std::fclose(f);
+    std::ifstream in(ini); std::string text((std::istreambuf_iterator<char>(in)),{});
+    assert(text.find("DrawDistance")==std::string::npos && text.find("LanMultiplayer")==std::string::npos);
+    m1::Config again{};
+    feed(again,text.c_str());
+    assert(again.msaaSamples==2 && again.campaignMode==2 && again.gamma==1.6f && !std::strcmp(again.netPlayerName,"Red One"));
+
+    // game.cfg: music is the player's, the renderer is not, and the names behind them stay.
+    int v[4]={0,0,0,0}; char names[18]="HOSTNAME";
+    f=std::fopen(cfg.c_str(),"wb"); assert(f); std::fwrite(v,4,4,f); std::fwrite(names,1,18,f); std::fclose(f);
+    m1::settings::fixGameCfg(cfg.c_str());
+    f=std::fopen(cfg.c_str(),"rb"); assert(f); assert(std::fread(v,4,4,f)==4);
+    char after[18]{}; assert(std::fread(after,1,18,f)==18 && std::fgetc(f)==EOF); std::fclose(f);
+    assert(v[0]==0 && v[1]==1 && v[2]==1 && v[3]==1 && !std::memcmp(names,after,18));
+    std::puts("Player settings kept, fixed settings ignored, game.cfg repaired");
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -1243,7 +1361,7 @@ int main(int argc,char** argv) {
         auto weatherSource = source;
         weatherSource.insert(weatherSource.find("START:"),
             "SUPPORT: 89 550 550 0 0 560 560 2 2\r\nSUPPORT: 17 550 550 0 0 560 560 2 3\r\n"
-            "SUPPORT: 64 580 580 180 0 560 560 3 0\r\n");
+            "SUPPORT: 64 580 580 180 0 560 560 3 0\r\nSUPPORT: 106 0 0 0 0 0 0 2 0\r\n");
         for (int wx : {1, 4, 11}) {
             auto input = weatherSource;
             input.replace(input.find("0 12 1 1"), 8, "0 12 " + std::to_string(wx) + " 1");
@@ -1266,6 +1384,9 @@ int main(int argc,char** argv) {
                 assert((battle.find("SUPPORT: 17 ") != std::string::npos) == (wx != 11));
                 assert((battle.find("SUPPORT: 61 ") != std::string::npos) == (wx != 11));
                 assert(battle.find("SUPPORT: 64 ") != std::string::npos);
+                // A mortar section doesn't replace the howitzers or rockets of the raid.
+                assert(battle.find("SUPPORT: 106 ") != std::string::npos);
+                assert(battle.find(kind==1 ? "SUPPORT: 85 " : kind==2 ? "SUPPORT: 87 " : "SUPPORT: 86 ") != std::string::npos);
                 auto orders = std::string(CampaignDirectorBuildOpsOrdersText(""));
                 assert(orders.find(wx == 11 ? "Enemy air - none" : "Enemy air - 3 Mi-24F") != std::string::npos);
             }
@@ -1382,6 +1503,7 @@ int main(int argc,char** argv) {
     }
     lan=false;
     std::puts("LAN Director battle, per-tank files, retries and input validation OK");
+    checkSettings(work);
     checkDeployment();
     checkDynamicCampaign(work);
     checkFormations();

@@ -269,6 +269,7 @@ namespace addr {
     constexpr uint32_t g_ScreenHeight       = 0x518A04;
     constexpr uint32_t g_MouseLatchedBtn    = 0x51A7A4;
     constexpr uint32_t g_GlidePalRGBA       = 0x51E9B8;
+    constexpr uint32_t g_GameCfgMusic       = 0x872B80; // menu and briefing music on/off
     constexpr uint32_t g_GameCfgRenderMode  = 0x872B88; // 0=SW, 1=Glide, 2=D3D
     constexpr uint32_t g_MouseY             = 0x87A3B0;
     constexpr uint32_t g_MouseX             = 0x87A3B4;
@@ -362,10 +363,12 @@ enum BallisticLeadOpt : int {
 
 enum CampaignModeOpt : int {
     CAMPAIGN_ORIGINAL = 0, // Stock 1998 campaign battles
-    CAMPAIGN_ENHANCED = 1, // Campaign Director v2 (default)
+    CAMPAIGN_ENHANCED = 1, // Campaign Director v2
     CAMPAIGN_DYNAMIC  = 2, // Dynamic Campaign: formations, sectors, mission board, rest/refit & AI
 };
 
+// Players change the fields listed in settings.h. The rest keep these values in every game;
+// set M1TP2_DEV=1 to read them from the INI for tests.
 struct Config {
     int  windowWidth      = 0;     // 0 = native monitor resolution
     int  windowHeight     = 0;
@@ -380,6 +383,7 @@ struct Config {
     float starSize        = 1.0f;  // night-sky star size; 1.0 = original proportion (1 px per 480 lines)
     int  texFilter3D      = TEXFILT_TRILINEAR;
     bool linearFilter2D   = true;
+    bool lightGraphics    = false; // For slow PCs: no sun shadows or contact shading
     bool linearFilterLfb  = false; // Crisp cockpit/HUD text by default
     int  foliageMode = 2;
     int  foliageDensity = 1;
@@ -414,7 +418,7 @@ struct Config {
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
     bool enhancedCampaignMissions = true; // Dynamic Campaign Mission Director (SAM sites, SRBM raids, airfields, towns, coalition armor)
     bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
-    int  campaignMode          = CAMPAIGN_ENHANCED; // 0=Original, 1=Enhanced, 2=Dynamic
+    int  campaignMode          = CAMPAIGN_DYNAMIC; // 0=Original, 1=Enhanced, 2=Dynamic
     int  campaignStyle = 0; // See campaign_ui::Style
     int  campaignZoom = 100;
     int  ammoLoad[4] = {20, 12, 4, 4}; // sabot, HEAT, MPAT, STAFF per tank, see loadout.h
@@ -488,5 +492,6 @@ void LogShutdown();
 void LogPrintf(const char* fmt, ...);
 void LoadConfig();
 void SaveConfig();
+void ApplyLightGraphics();
 
 } // namespace m1

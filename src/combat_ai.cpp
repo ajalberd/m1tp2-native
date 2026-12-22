@@ -611,17 +611,15 @@ void CombatAIApplyTables() {
               want ? 620 : g_origW39.keClose, want ? 380 : g_origW39.keFar, want ? 2200 : g_origW39.maxRange / 256);
 }
 
+// The mission's sky is set after the window opens, so it is reported from the first battle frames.
+static float g_loggedLowVis = -1.f;
+
 void CombatAIOnMissionStart() {
     g_heloShotsSinceRetreat.clear();
     for (auto& e : g_velCache) e = {};
     g_velLastTick = 0;
     CombatAIApplyTables();
-    int32_t skyPreset = mem<int32_t>(addr::g_SkyPreset);
-    bool isNight      = (mem<int32_t>(addr::g_WorldNight) != 0);
-    float fogStart    = mem<float>(addr::g_SkyFogStart);
-    float lv          = combat_ai::OpforLowVisFactor(skyPreset, isNight, fogStart);
-    LogPrintf("[COMBAT-AI] Mission visibility: skyPreset=%d night=%d fogStart=%.0fm -> OPFOR low-vis=%.2f\n",
-              skyPreset, isNight ? 1 : 0, fogStart, lv);
+    g_loggedLowVis = -1.f;
 }
 
 void CombatAIOnFrame() {
@@ -634,6 +632,11 @@ void CombatAIOnFrame() {
     }
     if (nowTick - g_velLastTick < 25u) return; // sample every 0.25 s
     g_velLastTick = nowTick;
+    if (const float lv = CurrentOpforLowVis(); lv != g_loggedLowVis) {
+        g_loggedLowVis = lv;
+        LogPrintf("[COMBAT-AI] Mission visibility: skyPreset=%d night=%d fogStart=%.0fm -> OPFOR low-vis=%.2f\n",
+                  mem<int32_t>(addr::g_SkyPreset), mem<int32_t>(addr::g_WorldNight), mem<float>(addr::g_SkyFogStart), lv);
+    }
 
     int objCount = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
     for (int i = 0; i < objCount; ++i) {

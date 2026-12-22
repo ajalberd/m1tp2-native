@@ -39,18 +39,16 @@ Discovery probes the limited broadcast address, every adapter's subnet broadcast
 on one PC), and any addresses in `NetJoinAddress`. For VPNs such as Tailscale/ZeroTier, or for routed
 subnets where broadcasts don't arrive, put the host's address there.
 
-## Settings (`m1tp2_recomp.ini`, or Insert → View → LAN Multiplayer)
+## Settings (`m1tp2_recomp.ini`, the launcher's LAN co-op tab, or Insert → LAN co-op)
 
 ```ini
-LanMultiplayer = 1      ; 0 = leave stock DirectPlay in place
 NetPort = 47710         ; TCP session + UDP discovery port
 NetJoinAddress =        ; extra hosts to probe when joining, e.g. 10.0.0.5, 192.168.2.20:47710
-NetSyncInterval = 2     ; periodic vehicle resync in seconds (0 = stock 8-16 s)
 ```
 
-`NetSyncInterval`: the 1998 netcode sends a vehicle's state right away when its driver or gunner input
+The native transport is always on and vehicles resync about every 2 seconds. The 1998 netcode sends a vehicle's state right away when its driver or gunner input
 changes or it fires (about 20 force-resync sites set `obj+0x14C = 0`). Between those events it
-dead-reckons and only re-broadcasts every 8–16 s, which suited 28.8k modems. On LAN the default
+dead-reckons and only re-broadcasts every 8–16 s, which suited 28.8k modems. On LAN the game
 re-broadcasts every 1.5–2.5 s (patched at `0x421D17`, `0x42C650`, `0x42D3AA`, `0x451061`).
 
 ## How it works

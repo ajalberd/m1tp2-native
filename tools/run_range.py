@@ -125,6 +125,7 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
         if fire_test:
             env["M1TP2_RANGE_FIRES"] = "1"
         if damage:
+            env["M1TP2_DEV"] = "1"  # reads settings that are fixed for players
             with (scratch / "m1tp2_recomp.ini").open("a") as f:
                 f.write(f"\nEnhancedDamage = {int(damage=='enhanced')}\n")
         if seed is not None:
