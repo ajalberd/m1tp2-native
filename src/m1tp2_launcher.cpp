@@ -45,7 +45,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.0-rc.4";
+constexpr const char* kLauncherVersion = "2.0.0-rc.5";
 constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
 
 // Same fields and defaults as Config in common.h; settings.h reads and writes both.
