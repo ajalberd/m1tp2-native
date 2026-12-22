@@ -7,6 +7,7 @@
 #include "world_dynamic.h"
 #include "net_lan.h"
 #include "campaign_hud.h"
+#include "campaign_coop.h"
 #include "theater_state.h"
 #include "vfs_mod.h"
 #include "patch.h"
@@ -150,6 +151,7 @@ bool g_hooksInstalled = false;
 bool g_theaterLoaded = false;
 int  g_seqCounter = 0;
 std::string g_cachedRedirect;
+std::string g_lanOrders; // also marks a validated, frozen multiplayer battle
 std::string g_gameRootCached;
 
 TheaterStateStore g_theaterStore{};
@@ -641,7 +643,7 @@ static void __cdecl Hook_AddTown(int x256, int z256, int type) {
         return;
     }
     if (type >= 6 && type <= 10) {
-        BuildCustomTown(x256, z256, type, type == 10 && CampaignIsActive() ? BermFacing(x256, z256) : 0.0f);
+        BuildCustomTown(x256, z256, type, type == 10 && (CampaignIsActive() || !g_lanOrders.empty()) ? BermFacing(x256, z256) : 0.0f);
         return;
     }
     if (g_cfg.expandedTowns && type >= 1 && type <= 3) {
@@ -660,7 +662,7 @@ static void __cdecl Hook_PostObjectsLoad() {
     g_pendingSite = DynamicSiteReq{};
     LeaveCriticalSection(&g_dirLock);
 
-    if (req.valid && g_cfg.enhancedCampaignMissions && CampaignIsActive()) {
+    if (req.valid && ((g_cfg.enhancedCampaignMissions && CampaignIsActive()) || !g_lanOrders.empty())) {
         // Safety belt: if a live custom objective site (SAM/FOB/Depot/Berm) touches a dense-forest triangle
         // in the active 64x64 grid, clear that triangle to open meadow before PostObjectsLoad builds decals & trees!
         const int tileSz = *reinterpret_cast<const int*>(addr::g_WorldTileSize);
@@ -2879,8 +2881,8 @@ static char g_customOpsOrdersBuf[4096] = {};
 
 static void* __cdecl Hook_RenderOpsOrdersSurface(const char* stockText) {
     const char* textToUse = stockText;
-    if (g_cfg.enhancedCampaignMissions && CampaignIsActive()) {
-        const char* custom = CampaignDirectorBuildOpsOrdersText(stockText);
+    if (!g_lanOrders.empty() || (g_cfg.enhancedCampaignMissions && CampaignIsActive() && !NetLanSessionActive())) {
+        const char* custom = g_lanOrders.empty() ? CampaignDirectorBuildOpsOrdersText(stockText) : g_lanOrders.c_str();
         if (custom && custom[0]) {
             size_t len = std::strlen(custom) + 1;
             char* heapCopy = reinterpret_cast<char*>(reinterpret_cast<TrackedAllocFn>(addr::TrackedAlloc)(len));
@@ -2918,6 +2920,8 @@ void CampaignDirectorInstallHooks() {
 }
 
 void CampaignDirectorOnBattleWrite() {
+    // Stock writes a split battle for each machine, including on a retry.
+    if (NetLanSessionActive() && !g_lanOrders.empty()) return;
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     g_groundManifest = {};
@@ -2947,6 +2951,7 @@ void CampaignDirectorOnBriefingEnter() {
 }
 
 std::string CampaignDirectorMaybeRedirectRead(const std::string& origPath, const std::string& gameRoot) {
+    if (NetLanSessionActive()) return g_lanOrders.empty() ? std::string{} : g_cachedRedirect;
     if (!g_cfg.enhancedCampaignMissions || !CampaignIsActive()) return {};
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
@@ -3835,6 +3840,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         supClean.c_str(),
         sumClean.c_str(), goalLines.c_str(),
         flight.pid ? "Expect enemy aircraft. Keep air defense close."
+            : isDefenseOrder && NetLanSessionActive() ? "Hold the objective and keep the platoon together."
             : isDefenseOrder ? (th.artyDisruptedTurns > 0 || sel.difficulty == OP_DIFF_EASY
                 ? "Keep the enemy out of the objective. A second wave will follow."
                 : "Expect shelling and smoke, fast BTRs on a flank and then a second wave. Fire, then move before the shells land.")
@@ -3845,7 +3851,50 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     return g_customOpsOrdersBuf;
 }
 
+bool coop::freeze(Mission& out) {
+    if (!g_hasActiveOffer || g_battleDirty || !g_bermAxis.valid) return false;
+    ParsedBattle pb{};
+    if (!ParseStockBattle(g_cachedRedirect, pb) || !pb.hasBlue ||
+        pb.raw.find("MACHINE: 1") == std::string::npos || pb.raw.find("SIDE: 0") == std::string::npos)
+        return false;
+    // Only the host loads the full Director battle. Stock's last-seat RED
+    // assignment would otherwise spawn a second set of enemy platoons.
+    if (pb.raw.find("RUNAI: RED") == std::string::npos) {
+        pb.raw.insert(pb.raw.find("SIDE: 0"), "RUNAI: RED\r\n");
+        if (!WriteTextFile(g_cachedRedirect,pb.raw)) return false;
+    }
+    std::snprintf(out.world,sizeof out.world,"%s",ToLowerStr(pb.world).c_str());
+    out.x=pb.bx; out.z=pb.bz; out.hour=pb.tm; out.weather=pb.wx; out.visibility=pb.vis;
+    out.site=g_pendingSite.valid ? g_pendingSite.type : 0;
+    out.siteX=g_pendingSite.x256; out.siteZ=g_pendingSite.z256; out.facing=g_pendingSite.facingRad;
+    out.defending=g_bermAxis.defending; out.blueX=g_bermAxis.blueX; out.blueZ=g_bermAxis.blueZ;
+    out.dx=g_bermAxis.dirX; out.dz=g_bermAxis.dirZ;
+    const char* orders=CampaignDirectorBuildOpsOrdersText(nullptr);
+    if (!orders || !*orders) return false;
+    std::snprintf(out.orders,sizeof out.orders,"%s",orders);
+    for (char& c:out.orders) if (static_cast<unsigned char>(c)>126) c=' ';
+    if (!out.valid()) return false;
+    g_lanOrders=out.orders;
+    return true;
+}
+
+bool coop::accept(const Mission& in) {
+    const auto text=in.wingmanBattle();
+    if (text.empty()) return false;
+    const auto path=GetGameRoot()+"\\Game\\m1tp2_wingman_battle.txt";
+    if (!WriteTextFile(path,text)) return false;
+    CampaignDirectorReset();
+    g_cachedRedirect=path;
+    g_lanOrders=in.orders;
+    g_battleDirty=false;
+    g_pendingSite={in.site!=0,in.site,in.siteX,in.siteZ,in.facing};
+    g_bermAxis={true,in.defending!=0,in.blueX,in.blueZ,in.dx,in.dz};
+    std::snprintf(g_activeOp.world,sizeof g_activeOp.world,"%s",in.world);
+    return true;
+}
+
 void CampaignDirectorReset() {
+    g_lanOrders.clear();
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     g_battleDirty = true;

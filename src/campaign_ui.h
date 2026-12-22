@@ -44,6 +44,15 @@ inline int matchDirectorOffer(const DirectorBoardState& board, const dynamic::Dy
     return idx >= 0 ? idx : (board.selectedIdx >= 0 && board.selectedIdx < board.offerCount ? board.selectedIdx : 0);
 }
 
+struct CoopSeatView {
+    uint8_t occupied = 0;    // 0=open, 1=host, 2=guest
+    uint8_t status = 0;      // 0=OK, 1=DAMAGED, 2=REPAIR, 3=DOWN, 4=RESERVE
+    uint8_t crewAlive = 4;
+    uint8_t repairHours = 0;
+    int     pingMs = -1;
+    char    occupant[16]{};
+};
+
 struct Input {
     const DirectorBoardState& board;
     const dynamic::DynamicCampaignSlot* strategic; // null on the Enhanced board
@@ -59,6 +68,9 @@ struct Input {
     loadout::Load load;         // main gun rounds of each own tank
     bool showMoves = false; // arrows for units that changed place in that report
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
+    bool coopLan = false;   // native LAN co-op host planning restrictions
+    bool coopAllowDamaged = false;
+    CoopSeatView coopSeats[4]{};
 };
 
 enum class WarChoice { None, FreePlay, NewCampaign };
@@ -66,6 +78,7 @@ struct Action {
     int mission = -1, preset = -1, pid = -1, delta = 0, rest = 0;
     unsigned crews = 0;
     bool accept = false, cancel = false, toggleRepairs = false, recon = false;
+    bool toggleAllowDamaged = false;
     WarChoice war = WarChoice::None; // after the war is over
     int support = 0; // dynamic::spending::Support to buy or drop
     bool reload = false;        // `load` was changed

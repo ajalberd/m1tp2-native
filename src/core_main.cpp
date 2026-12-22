@@ -25,6 +25,7 @@
 #include "hit_feedback.h"
 #include "realistic_sight.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "build_info.h"
 #include <windows.h>
 #include <algorithm>
@@ -291,6 +292,11 @@ void LoadConfig() {
             if (_stricmp(key, "LanMultiplayer") == 0)        g_cfg.lanMultiplayer        = (std::atoi(val) != 0);
             if (_stricmp(key, "NetPort") == 0)               g_cfg.netPort               = std::atoi(val);
             if (_stricmp(key, "NetSyncInterval") == 0)       g_cfg.netSyncInterval       = std::atoi(val);
+            if (_stricmp(key, "LanPlayerTags") == 0)         g_cfg.lanPlayerTags         = (std::atoi(val) != 0);
+            if (_stricmp(key, "NetPlayerName") == 0) {
+                std::strncpy(g_cfg.netPlayerName, val, sizeof(g_cfg.netPlayerName) - 1);
+                g_cfg.netPlayerName[sizeof(g_cfg.netPlayerName) - 1] = '\0';
+            }
             if (_stricmp(key, "NetJoinAddress") == 0) {
                 std::strncpy(g_cfg.netJoinAddress, val, sizeof(g_cfg.netJoinAddress) - 1);
                 g_cfg.netJoinAddress[sizeof(g_cfg.netJoinAddress) - 1] = '\0';
@@ -421,6 +427,10 @@ void SaveConfig() {
     std::fprintf(f, "NetJoinAddress = %s\n", g_cfg.netJoinAddress);
     std::fprintf(f, "# NetSyncInterval: MP periodic vehicle position resync in seconds (0 = stock 1998 8-16 s, 2 = LAN default)\n");
     std::fprintf(f, "NetSyncInterval = %d\n", g_cfg.netSyncInterval);
+    std::fprintf(f, "# NetPlayerName: LAN co-op username (host & guest; empty = use game.cfg name)\n");
+    std::fprintf(f, "NetPlayerName = %s\n", g_cfg.netPlayerName);
+    std::fprintf(f, "# LanPlayerTags: 1 = show floating overhead username tag above player-occupied tanks\n");
+    std::fprintf(f, "LanPlayerTags = %d\n", g_cfg.lanPlayerTags ? 1 : 0);
     std::fclose(f);
 }
 
@@ -455,6 +465,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::HitFeedbackInstallHooks();
     m1::RealisticSightInstallHooks();
     m1::NetLanInstallHooks();
+    m1::coop::install();
     m1::LogPrintf("[CORE] All native replacement hooks installed successfully.\n");
 }
 

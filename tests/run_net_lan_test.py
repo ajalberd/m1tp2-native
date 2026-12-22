@@ -31,7 +31,10 @@ def build(zig):
            "-I" + os.path.join(ROOT, "src"), "-Wl,--image-base=0x30000000",
            os.path.join(ROOT, "tests", "net_lan_harness.cpp"), os.path.join(ROOT, "src", "net_lan.cpp"),
            "-lws2_32", "-liphlpapi", "-o", out]
-    subprocess.check_call(cmd)
+    env = os.environ.copy()
+    env.setdefault("ZIG_GLOBAL_CACHE_DIR", os.path.join(ROOT, "build", "zig-global-cache"))
+    env.setdefault("ZIG_LOCAL_CACHE_DIR", os.path.join(ROOT, "build", "zig-local-cache"))
+    subprocess.check_call(cmd, env=env)
     return out
 
 

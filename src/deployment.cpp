@@ -6,6 +6,7 @@
 #include "common.h"
 #include "campaign_hud.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "proving_grounds.h"
 #include "strongpoint.h"
 #include "objectives.h"
@@ -170,6 +171,7 @@ void fill(SlotResult* out) {
         r.status=(mem<int>(td+0xb4)&0x7f) ? 2 : 1;
         if (!mem<uint8_t>(td+0x30)) r.status=3;
         for (int role=0;role<4;role++) r.dead[role]=mem<int>(td+crew::seat(role))==-1;
+        if (int(mem<uint32_t>(p)>>24)==k+1) coop::recordTank(k+1,r.status,r.dead);
     }
 }
 extern "C" void __cdecl Impl_DeploySlotResults() {

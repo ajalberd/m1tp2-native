@@ -7,6 +7,11 @@
 #include <windows.h>
 
 #include "net_lan.h"
+#include "net_lan_proto.h"
+#include "campaign_worker.h"
+#ifndef NETLAN_TEST
+#include "campaign_coop.h"
+#endif
 #include "common.h"
 #include "patch.h"
 
@@ -63,9 +68,10 @@ struct HookSite { uint32_t addr; uint8_t expect[5]; void* fn; const char* name; 
 // Protocol
 // ---------------------------------------------------------------------------------------------
 constexpr char     kMagic[8]      = { 'M','1','T','P','L','A','N','1' };
-constexpr uint32_t kProtoVersion  = 1;
-constexpr int      kMaxPlayers    = 5;      // host + 3 wingmen (tanks 2-4) + optional OPFOR, same as stock dwMaxPlayers
-constexpr int      kNameLen       = 32;
+constexpr uint32_t kProtoVersion  = netproto::kProtoVersion;
+constexpr uint32_t kMaxMission    = 64u << 10;
+constexpr int      kMaxPlayers    = netproto::kMaxPlayers;      // host + 3 wingmen (tanks 2-4) + optional OPFOR, same as stock dwMaxPlayers
+constexpr int      kNameLen       = netproto::kNameLen;
 constexpr uint32_t kDpidBase      = 0x4D540000u;
 constexpr uint32_t kMaxFrame      = 1u << 20;
 constexpr size_t   kMaxOutBuffer  = 16u << 20;
@@ -73,12 +79,12 @@ constexpr DWORD    kPingIntervalMs   = 2000;
 constexpr DWORD    kTimeoutMs        = 60000;
 constexpr DWORD    kDiscoverWindowMs = 1200;
 
-enum UdpKind : uint8_t { UDP_DISCOVER = 1, UDP_OFFER = 2 };
+using netproto::UDP_DISCOVER;
+using netproto::UDP_OFFER;
+using netproto::UdpHeader;
+using netproto::UdpOffer;
 
 #pragma pack(push, 1)
-struct UdpHeader   { char magic[8]; uint32_t proto; uint8_t kind; uint8_t pad[3]; uint32_t nonce; };
-struct UdpOffer    { UdpHeader h; uint32_t sessionId; uint16_t tcpPort; uint8_t players; uint8_t maxPlayers;
-                     uint8_t locked; uint8_t pad[3]; char name[kNameLen]; };
 struct FrameHeader { uint32_t len; uint32_t kind; };
 #pragma pack(pop)
 
@@ -92,6 +98,13 @@ enum TcpKind : uint32_t {
     T_PING = 7,        // both  u32 tick
     T_PONG = 8,        // both  u32 tick (echo)
     T_BYE = 9,
+    T_MISSION = 10,        // H->C  u32 transaction, opaque per-player payload
+    T_MISSION_REPLY = 11,  // C->H  u32 transaction, u32 accepted
+    T_FINAL_TANK = 13,     // C->H  u32 transaction, u32 status | (crew mask << 2)
+    T_MISSION_CANCEL = 12, // H->C  u32 transaction
+    T_SEAT_REQ = 14,       // C->H  u32 requestedTank (0=unseat, 2..4=tank)
+    T_SEAT_STATE = 15,     // H->C  netproto::CampaignAdvert
+    T_SEAT_DENY = 16,      // H->C  u32 requestedTank, u32 SeatDenyReason
 };
 enum RejectReason : uint32_t { REJ_FULL = 1, REJ_LOCKED = 2, REJ_VERSION = 3 };
 
@@ -107,6 +120,9 @@ struct Conn {
     sockaddr_in addr{};
     uint32_t dpid = 0;
     char     name[kNameLen] = {};
+    uint32_t mission = 0;
+    bool     accepted = false;
+    uint32_t finalTank = 0;
     bool     helloDone = false;
     bool     closing = false;   // flush then drop (after REJECT)
     bool     dead = false;
@@ -118,8 +134,8 @@ struct Conn {
 struct RosterEntry { uint32_t dpid; char name[kNameLen]; };
 
 struct Event {
-    enum Type { App, SysJoin, SysLeave, SysHostLost } type;
-    uint32_t from = 0, to = 0, dpid = 0;
+    enum Type { App, SysJoin, SysLeave, SysHostLost, Mission, MissionCancel, SeatReq, SeatDeny } type;
+    uint32_t from = 0, to = 0, dpid = 0, transaction = 0;
     char name[kNameLen] = {};
     std::vector<uint8_t> data;
 };
@@ -130,11 +146,26 @@ struct SessionOffer {
     int players = 0, maxPlayers = 0;
     bool locked = false;
     char name[kNameLen] = {};
+    netproto::CampaignAdvert advert{};
 };
 
 bool        g_wsaUp = false;
 Role        g_role = Role::None;
 bool        g_locked = false;
+bool      (*g_receiveMission)(const void*, uint32_t) = nullptr;
+void      (*g_resetCampaign)() = nullptr;
+void      (*g_clientLeft)(uint32_t, const char*) = nullptr;
+uint32_t  (*g_seatReq)(uint32_t, uint32_t) = nullptr;
+void      (*g_seatDeny)(uint32_t, uint32_t) = nullptr;
+netproto::CampaignAdvert g_advert{};
+bool        g_autoJoinSet = false;
+char        g_autoJoinAddr[128]{};
+uint16_t    g_autoJoinPort = 0;
+int         g_autoJoinTank = 0;
+uint32_t    g_nextMission = 0;
+uint32_t    g_activeMission = 0;
+bool        g_missionFailed = false;
+bool        g_battleActive = false;
 uint32_t    g_sessionId = 0;
 char        g_sessionName[kNameLen] = {};
 uint32_t    g_localDpid = 0;
@@ -351,6 +382,8 @@ void CloseConn(Conn& c, bool sayBye) {
 }
 
 void EndSession(const char* why) {
+    // A disconnected client already reset at host loss, before the lobby calls Leave.
+    bool reset = g_role == Role::Host || (g_role == Role::Client && g_hostConn.s != INVALID_SOCKET);
     if (g_role != Role::None) {
         LogPrintf("[NET] Session closed (%s), sent %llu B / %u msgs, received %llu B / %u msgs\n", why,
                   static_cast<unsigned long long>(g_bytesSent), g_msgsSent,
@@ -368,6 +401,11 @@ void EndSession(const char* why) {
     g_events.clear();
     g_localDpid = g_hostDpid = 0;
     ClearSnapshot();
+    g_activeMission = g_nextMission = 0;
+    g_missionFailed = false;
+    g_battleActive = false;
+    g_advert = {};
+    if (reset && g_resetCampaign) g_resetCampaign();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -399,6 +437,7 @@ void HostRoute(uint32_t from, uint32_t to, const uint8_t* data, size_t len) {
 
 void HostDropClient(Conn& c, const char* why) {
     if (c.helloDone) {
+        if (g_activeMission && !g_battleActive) g_missionFailed = true;
         LogPrintf("[NET] Player \"%s\" (dpid %08X, %s) left: %s\n", c.name, c.dpid, AddrStr(c.addr), why);
         uint32_t dpid = c.dpid;
         char name[kNameLen];
@@ -416,6 +455,22 @@ void HostDropClient(Conn& c, const char* why) {
 
 void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
     switch (kind) {
+        case T_FINAL_TANK: {
+            uint32_t report[2];
+            if (!c.accepted || !c.mission || c.finalTank || len!=sizeof report) return;
+            std::memcpy(report,p,sizeof report);
+            if (report[0]==c.mission && report[1]<64 && (report[1]&3)) c.finalTank=report[1];
+            return;
+        }
+        case T_MISSION_REPLY: {
+            uint32_t reply[2];
+            if (!c.mission || c.accepted || len != sizeof(reply)) return;
+            std::memcpy(reply, p, sizeof(reply));
+            if (reply[0] != c.mission) return; // Late reply from a cancelled round.
+            if (reply[1] == 1) c.accepted = true;
+            else g_missionFailed = true;
+            return;
+        }
         case T_HELLO: {
             if (c.helloDone || len < 4 + kNameLen) return;
             uint32_t proto = 0;
@@ -450,6 +505,7 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
                 w.insert(w.end(), reinterpret_cast<const uint8_t*>(r.name), reinterpret_cast<const uint8_t*>(r.name) + kNameLen);
             }
             QueueFrame(c, T_WELCOME, w.data(), w.size());
+            QueueFrame(c, T_SEAT_STATE, &g_advert, sizeof(g_advert));
 
             uint8_t add[4 + kNameLen];
             std::memcpy(add, &re.dpid, 4);
@@ -480,6 +536,17 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
                 c.pingMs = static_cast<int>(GetTickCount() - t);
             }
             return;
+        case T_SEAT_REQ: {
+            if (!c.helloDone || len != 4) return;
+            uint32_t tank = 0;
+            std::memcpy(&tank, p, 4);
+            Event e;
+            e.type = Event::SeatReq;
+            e.dpid = c.dpid;
+            e.transaction = tank;
+            g_events.push_back(std::move(e));
+            return;
+        }
         case T_BYE:
             c.dead = true;
             return;
@@ -490,6 +557,17 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
 
 void ClientHandleFrame(uint32_t kind, const uint8_t* p, uint32_t len) {
     switch (kind) {
+        case T_MISSION:
+        case T_MISSION_CANCEL: {
+            if (kind == T_MISSION ? (len <= 4 || len > 4 + kMaxMission) : len != 4) return;
+            Event e;
+            e.type = kind == T_MISSION ? Event::Mission : Event::MissionCancel;
+            std::memcpy(&e.transaction, p, 4);
+            if (!e.transaction) return;
+            e.data.assign(p + 4, p + len);
+            g_events.push_back(std::move(e));
+            return;
+        }
         case T_PLAYER_ADD: {
             if (len < 4 + kNameLen) return;
             RosterEntry re{};
@@ -531,6 +609,18 @@ void ClientHandleFrame(uint32_t kind, const uint8_t* p, uint32_t len) {
                 g_hostConn.pingMs = static_cast<int>(GetTickCount() - t);
             }
             return;
+        case T_SEAT_STATE:
+            if (len == sizeof(g_advert)) std::memcpy(&g_advert, p, sizeof(g_advert));
+            return;
+        case T_SEAT_DENY: {
+            if (len != 8) return;
+            Event e;
+            e.type = Event::SeatDeny;
+            std::memcpy(&e.dpid, p, 4);        // requested tank
+            std::memcpy(&e.transaction, p + 4, 4); // deny reason
+            g_events.push_back(std::move(e));
+            return;
+        }
         case T_BYE:
             g_hostConn.dead = true;
             return;
@@ -604,6 +694,7 @@ void HostAnswerDiscovery() {
         o.maxPlayers = kMaxPlayers;
         o.locked = g_locked ? 1 : 0;
         CopyName(o.name, g_sessionName);
+        o.advert = g_advert;
         sendto(g_udp, reinterpret_cast<const char*>(&o), sizeof(o), 0,
                reinterpret_cast<const sockaddr*>(&from), sizeof(from));
     }
@@ -618,11 +709,20 @@ void AddTarget(std::vector<sockaddr_in>& v, uint32_t ipNetOrder, uint16_t port) 
     v.push_back(a);
 }
 
+bool loopbackOnly() {
+#ifdef NETLAN_TEST
+    return true;
+#else
+    return campaign_worker::active();
+#endif
+}
+
 std::vector<sockaddr_in> DiscoveryTargets() {
     std::vector<sockaddr_in> t;
     uint16_t port = NetPort();
-    AddTarget(t, htonl(INADDR_BROADCAST), port);
     AddTarget(t, htonl(INADDR_LOOPBACK), port);
+    if (loopbackOnly()) return t;
+    AddTarget(t, htonl(INADDR_BROADCAST), port);
 
     // Directed subnet broadcasts for every IPv4 adapter (limited broadcast only leaves via one NIC).
     ULONG size = 0;
@@ -641,6 +741,19 @@ std::vector<sockaddr_in> DiscoveryTargets() {
         }
     }
 
+    // Optional auto-join target set by launcher (always probed first, even over VPNs/subnets)
+    if (g_autoJoinSet && g_autoJoinAddr[0]) {
+        uint16_t p = g_autoJoinPort ? g_autoJoinPort : port;
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        addrinfo* res = nullptr;
+        if (getaddrinfo(g_autoJoinAddr, nullptr, &hints, &res) == 0 && res) {
+            auto* sin = reinterpret_cast<sockaddr_in*>(res->ai_addr);
+            AddTarget(t, sin->sin_addr.s_addr, p);
+            freeaddrinfo(res);
+        }
+    }
     // Optional direct addresses (VPN / routed subnets): NetJoinAddress = host1, host2:port, ...
     std::string list = g_cfg.netJoinAddress;
     size_t pos = 0;
@@ -687,7 +800,7 @@ int Discover() {
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
     sockaddr_in local{};
     local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_addr.s_addr = htonl(loopbackOnly() ? INADDR_LOOPBACK : INADDR_ANY);
     local.sin_port = 0;
     bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local));
     SetNonBlocking(s);
@@ -737,6 +850,11 @@ int Discover() {
             so.locked = o.locked != 0;
             CopyName(so.name, o.name);
             SanitizeName(so.name);
+            so.advert = o.advert;
+            so.advert.world[sizeof(so.advert.world) - 1] = '\0';
+            so.advert.platoon[sizeof(so.advert.platoon) - 1] = '\0';
+            for (int si = 0; si < 4; ++si)
+                so.advert.seats[si].occupant[sizeof(so.advert.seats[si].occupant) - 1] = '\0';
             if (o.h.proto != kProtoVersion) {
                 LogPrintf("[NET] Ignoring session \"%s\" at %s (protocol %u, ours %u)\n",
                           so.name, AddrStr(so.addr), o.h.proto, kProtoVersion);
@@ -838,6 +956,7 @@ void ClientIo() {
         // Stock behaviour: DirectPlay migrated the host and sent DPSYS_HOST, which the lobby
         // treats as "HOST DISCONNECTED, SESSION ABORTED".
         PushSys(Event::SysHostLost, g_hostDpid, "");
+        if (g_resetCampaign) g_resetCampaign();
     }
 }
 
@@ -868,6 +987,23 @@ void DispatchEvents() {
         g_events.pop_front();
 
         switch (e.type) {
+            case Event::Mission: {
+                if (g_hostConn.s == INVALID_SOCKET || g_hostConn.mission) break;
+                g_hostConn.mission = e.transaction;
+                bool ok = g_receiveMission && g_receiveMission(e.data.data(), static_cast<uint32_t>(e.data.size()));
+                // The callback can leave the session.
+                if (g_hostConn.mission == e.transaction) {
+                    uint32_t reply[] = { e.transaction, ok ? 1u : 0u };
+                    QueueFrame(g_hostConn, T_MISSION_REPLY, reply, sizeof(reply));
+                }
+                break;
+            }
+            case Event::MissionCancel:
+                if (g_hostConn.mission == e.transaction) {
+                    g_hostConn.mission = 0;
+                    if (g_resetCampaign) g_resetCampaign();
+                }
+                break;
             case Event::App:
                 if (e.data.size() >= 4) {
                     app(e.data.data(), static_cast<uint32_t>(e.data.size()), e.from, e.to);
@@ -894,6 +1030,7 @@ void DispatchEvents() {
                 break;
             }
             case Event::SysLeave: {
+                if (g_role == Role::Host && g_clientLeft) g_clientLeft(e.dpid, e.name);
                 RemoveRoster(g_gameRoster, e.dpid);
                 uint32_t msg[16] = {};
                 msg[0] = 5;
@@ -907,6 +1044,21 @@ void DispatchEvents() {
                 sys(msg, sizeof(msg), 0, g_localDpid);
                 break;
             }
+            case Event::SeatReq: {
+                if (g_role != Role::Host) break;
+                uint32_t reason = g_seatReq ? g_seatReq(e.dpid, e.transaction) : netproto::DENY_UNAVAIL;
+                if (reason != 0) {
+                    if (Conn* c = FindClient(e.dpid)) {
+                        uint32_t deny[2] = { e.transaction, reason };
+                        QueueFrame(*c, T_SEAT_DENY, deny, sizeof(deny));
+                        FlushOut(*c);
+                    }
+                }
+                break;
+            }
+            case Event::SeatDeny:
+                if (g_role == Role::Client && g_seatDeny) g_seatDeny(e.dpid, e.transaction);
+                break;
         }
     }
 }
@@ -997,10 +1149,7 @@ int __cdecl Net_HostSession(const char* sessionName, const char* playerName) {
     }
     sockaddr_in a{};
     a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
-#ifdef NETLAN_TEST
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // harness: loopback only, no firewall prompt
-#endif
+    a.sin_addr.s_addr = htonl(loopbackOnly() ? INADDR_LOOPBACK : INADDR_ANY);
     a.sin_port = htons(port);
     int excl = 1;
     setsockopt(g_listen, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
@@ -1029,7 +1178,9 @@ int __cdecl Net_HostSession(const char* sessionName, const char* playerName) {
     g_hostDpid = g_localDpid = g_nextDpid++;
     RosterEntry self{};
     self.dpid = g_localDpid;
-    CopyName(self.name, playerName ? playerName : "HOST");
+    const char* effName = (g_cfg.netPlayerName[0] && !loopbackOnly()) ? g_cfg.netPlayerName
+                        : (playerName && playerName[0] ? playerName : "HOST");
+    CopyName(self.name, effName);
     SanitizeName(self.name);
     g_netRoster.push_back(self);
     g_gameRoster.push_back(self);
@@ -1041,11 +1192,8 @@ int __cdecl Net_HostSession(const char* sessionName, const char* playerName) {
     return 0;
 }
 
-int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
-    if (!EnsureWsa()) return static_cast<int>(0x80004005);
-    if (idx >= g_offers.size()) return static_cast<int>(0x80070057);
+static int JoinOfferImpl(const SessionOffer& offer, const char* playerName) {
     EndSession("re-join");
-    const SessionOffer offer = g_offers[idx];
 
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return static_cast<int>(0x80004005);
@@ -1070,7 +1218,9 @@ int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
     uint8_t hello[4 + kNameLen] = {};
     uint32_t proto = kProtoVersion;
     std::memcpy(hello, &proto, 4);
-    CopyName(reinterpret_cast<char*>(hello + 4), playerName ? playerName : "PLAYER");
+    const char* effName = (g_cfg.netPlayerName[0] && !loopbackOnly()) ? g_cfg.netPlayerName
+                        : (playerName && playerName[0] ? playerName : "PLAYER");
+    CopyName(reinterpret_cast<char*>(hello + 4), effName);
     QueueFrame(g_hostConn, T_HELLO, hello, sizeof(hello));
 
     DWORD start = GetTickCount();
@@ -1094,6 +1244,10 @@ int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
             CloseConn(g_hostConn, false);
             return static_cast<int>(0x80004005);
         }
+        if (kind == T_SEAT_STATE && payload.size() == sizeof(g_advert)) {
+            std::memcpy(&g_advert, payload.data(), sizeof(g_advert));
+            continue;
+        }
         if (kind != T_WELCOME || payload.size() < 12) continue;
 
         uint32_t head[3];
@@ -1103,6 +1257,7 @@ int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
         g_hostDpid = head[1];
         CopyName(g_sessionName, offer.name);
         g_sessionId = offer.sessionId;
+        g_advert = offer.advert;
         g_bytesSent = g_bytesRecv = 0;
         g_msgsSent = g_msgsRecv = 0;
         size_t off = 12;
@@ -1124,6 +1279,30 @@ int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
     LogPrintf("[NET] Join: no answer from %s\n", AddrStr(offer.addr));
     CloseConn(g_hostConn, false);
     return static_cast<int>(0x80004005);
+}
+
+int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
+    if (!EnsureWsa()) return static_cast<int>(0x80004005);
+    if (idx >= g_offers.size()) return static_cast<int>(0x80070057);
+    return JoinOfferImpl(g_offers[idx], playerName);
+}
+
+int NetLanJoinDirect(const char* hostAddr, uint16_t port, const char* playerName) {
+    if (!EnsureWsa() || !hostAddr || !hostAddr[0]) return static_cast<int>(0x80004005);
+    if (port < 1024) port = NetPort();
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(hostAddr, nullptr, &hints, &res) != 0 || !res) {
+        LogPrintf("[NET] Direct join: could not resolve \"%s\"\n", hostAddr);
+        return static_cast<int>(0x80004005);
+    }
+    SessionOffer offer{};
+    offer.addr = *reinterpret_cast<sockaddr_in*>(res->ai_addr);
+    offer.addr.sin_port = htons(port);
+    freeaddrinfo(res);
+    CopyName(offer.name, hostAddr);
+    return JoinOfferImpl(offer, playerName);
 }
 
 int __cdecl Net_LockSession() {
@@ -1205,6 +1384,9 @@ using DrainFn = void(__cdecl*)();
 void __cdecl Hook_DrainNetRx() {
     g_lastDrainTick = GetTickCount();
     NetLanPump();
+#ifndef NETLAN_TEST
+    coop::tick();
+#endif
     reinterpret_cast<DrainFn>(naddr::DrainNetRx)();
 }
 
@@ -1225,6 +1407,174 @@ void NetLanPump() {
 
 bool NetLanSessionActive() {
     return g_role != Role::None;
+}
+
+void NetLanSetCampaignCallbacks(bool (*receive)(const void*, uint32_t), void (*reset)()) {
+    g_receiveMission = receive;
+    g_resetCampaign = reset;
+}
+
+void NetLanSetClientLeftCallback(void (*onLeft)(uint32_t, const char*)) {
+    g_clientLeft = onLeft;
+}
+
+void NetLanSetSeatRequestCallback(uint32_t (*onReq)(uint32_t, uint32_t)) {
+    g_seatReq = onReq;
+}
+
+void NetLanSetSeatDeniedCallback(void (*onDeny)(uint32_t, uint32_t)) {
+    g_seatDeny = onDeny;
+}
+
+void NetLanSetAdvert(const netproto::CampaignAdvert& adv) {
+    bool changed = (std::memcmp(&g_advert, &adv, sizeof(adv)) != 0);
+    g_advert = adv;
+    if (changed && g_role == Role::Host) NetLanBroadcastAdvert();
+}
+
+netproto::CampaignAdvert NetLanGetAdvert() {
+    return g_advert;
+}
+
+void NetLanBroadcastAdvert() {
+    if (g_role != Role::Host) return;
+    for (auto& c : g_clients) {
+        if (c.helloDone && !c.dead && !c.closing) {
+            QueueFrame(c, T_SEAT_STATE, &g_advert, sizeof(g_advert));
+        }
+    }
+}
+
+bool NetLanRequestSeat(int tank) {
+    if (g_role != Role::Client || g_hostConn.s == INVALID_SOCKET || g_hostConn.dead) return false;
+    if (tank != 0 && (tank < 2 || tank > 4)) return false;
+    uint32_t req = static_cast<uint32_t>(tank);
+    QueueFrame(g_hostConn, T_SEAT_REQ, &req, sizeof(req));
+    FlushOut(g_hostConn);
+    return true;
+}
+
+uint32_t NetLanLocalDpid() {
+    return g_localDpid;
+}
+
+void NetLanSetAutoJoin(const char* hostAddr, uint16_t port, int tank) {
+    g_autoJoinSet = (hostAddr && hostAddr[0]);
+    if (g_autoJoinSet) {
+        std::strncpy(g_autoJoinAddr, hostAddr, sizeof(g_autoJoinAddr) - 1);
+        g_autoJoinAddr[sizeof(g_autoJoinAddr) - 1] = '\0';
+        g_autoJoinPort = port ? port : NetPort();
+        g_autoJoinTank = (tank >= 2 && tank <= 4) ? tank : 0;
+    } else {
+        g_autoJoinAddr[0] = '\0';
+        g_autoJoinPort = 0;
+        g_autoJoinTank = 0;
+    }
+}
+
+bool NetLanHasAutoJoin(char* addrOut, size_t addrCap, uint16_t* portOut, int* tankOut) {
+    if (!g_autoJoinSet) return false;
+    if (addrOut && addrCap) {
+        std::strncpy(addrOut, g_autoJoinAddr, addrCap - 1);
+        addrOut[addrCap - 1] = '\0';
+    }
+    if (portOut) *portOut = g_autoJoinPort;
+    if (tankOut) *tankOut = g_autoJoinTank;
+    return true;
+}
+
+void NetLanClearAutoJoin() {
+    g_autoJoinSet = false;
+    g_autoJoinAddr[0] = '\0';
+    g_autoJoinPort = 0;
+    g_autoJoinTank = 0;
+}
+
+int NetLanAutoJoinOfferIndex() {
+    if (!g_autoJoinSet || !g_autoJoinAddr[0]) return -1;
+    uint32_t wantIp = inet_addr(g_autoJoinAddr);
+    if (wantIp == INADDR_NONE) {
+        addrinfo hints{}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(g_autoJoinAddr, nullptr, &hints, &res) == 0 && res) {
+            wantIp = reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr.s_addr;
+            freeaddrinfo(res);
+        }
+    }
+    uint16_t wantPort = g_autoJoinPort ? g_autoJoinPort : NetPort();
+    for (size_t i = 0; i < g_offers.size(); ++i) {
+        const auto& o = g_offers[i];
+        if (!o.locked && o.addr.sin_addr.s_addr == wantIp && ntohs(o.addr.sin_port) == wantPort)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void NetLanSetBattleActive(bool active) {
+    g_battleActive = active;
+}
+
+bool NetLanIsHost() {
+    return g_role == Role::Host;
+}
+
+void NetLanUnlock() {
+    Net_UnlockSession();
+}
+
+bool NetLanSendMission(uint32_t dpid, const void* bytes, uint32_t size) {
+    if (!NetLanIsHost() || !bytes || !size || size > kMaxMission || g_missionFailed) return false;
+    Conn* c = FindClient(dpid);
+    if (!c || c->mission) return false;
+    if (!g_activeMission) {
+        if (++g_nextMission == 0) ++g_nextMission;
+        g_activeMission = g_nextMission;
+    }
+    c->mission = g_activeMission;
+    QueueFrame(*c, T_MISSION, &c->mission, sizeof(c->mission), bytes, size);
+    if (c->dead) g_missionFailed = true;
+    return !c->dead;
+}
+
+int NetLanMissionReady() {
+    if (!g_activeMission) return 0;
+    if (g_missionFailed) return -1;
+    if (g_battleActive) return 1;
+    bool any = false, pending = false;
+    for (const auto& c : g_clients) {
+        if (!c.helloDone) continue;
+        if (c.dead) return -1;
+        any = true;
+        if (!c.accepted) pending = true;
+    }
+    return any && !pending ? 1 : 0;
+}
+
+void NetLanSubmitTank(uint32_t result) {
+    if (g_role!=Role::Client || !g_hostConn.mission || !result) return;
+    uint32_t report[]={g_hostConn.mission,result};
+    QueueFrame(g_hostConn,T_FINAL_TANK,report,sizeof report);
+    FlushOut(g_hostConn);
+}
+
+uint32_t NetLanFinalTank(uint32_t dpid) {
+    auto* c=FindClient(dpid);
+    return c && c->accepted && c->mission==g_activeMission ? c->finalTank : 0;
+}
+
+void NetLanCancelMission() {
+    if (!NetLanIsHost()) return;
+    for (auto& c : g_clients) {
+        if (!c.mission) continue;
+        QueueFrame(c, T_MISSION_CANCEL, &c.mission, sizeof(c.mission));
+        c.mission = 0;
+        c.accepted = false;
+        c.finalTank = 0;
+    }
+    g_activeMission = 0;
+    g_missionFailed = false;
+    g_battleActive = false;
 }
 
 void NetLanGetStatus(NetLanStatus& out) {

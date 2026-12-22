@@ -54,6 +54,34 @@ uint32_t g_hostDpid = 0;
 
 #define CHECK(cond, ...) do { if (!(cond)) { g_fail++; LogPrintf("FAIL: " __VA_ARGS__); LogPrintf("\n"); } } while (0)
 
+int g_missions = 0, g_resets = 0, g_clientLeftCb = 0;
+uint32_t g_lastLeftDpid = 0;
+DWORD g_mainThread = 0;
+
+void OnClientLeft(uint32_t dpid, const char*) {
+    CHECK(GetCurrentThreadId() == g_mainThread, "client-left callback off main thread");
+    g_clientLeftCb++;
+    g_lastLeftDpid = dpid;
+}
+
+bool ReceiveMission(const void* data, uint32_t size) {
+    CHECK(GetCurrentThreadId() == g_mainThread && !NetLanIsHost(), "wrong campaign dispatch context");
+    CHECK(g_resets == g_missions, "mission delivered without reset");
+    ++g_missions;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    bool intact = size == 65536;
+    for (uint32_t i = 0; intact && i < size; ++i)
+        intact = bytes[i] == static_cast<uint8_t>(i + g_localDpid + g_missions);
+    CHECK(intact, "corrupt mission %d", g_missions);
+    // Only the first assigned wingman rejects round 2. All reject the cancelled round.
+    return intact && !(g_missions == 2 && g_localDpid == g_hostDpid + 1) && g_missions != 3;
+}
+
+void ResetCampaign() {
+    CHECK(GetCurrentThreadId() == g_mainThread, "wrong reset thread");
+    ++g_resets;
+}
+
 struct GamePage { uint32_t addr, size; DWORD prot; };
 const GamePage kPages[] = {
     { 0x419000, 0x2000, PAGE_EXECUTE_READWRITE },  // DP dispatchers 0x419B80 / 0x419C90
@@ -143,6 +171,9 @@ void __cdecl StubApp(const uint32_t* msg, uint32_t len, uint32_t from, uint32_t 
             LogPrintf("battle data from %08X (%u bytes) %s\n", from, len, ok ? "intact" : "CORRUPT");
             uint32_t ack[2] = { 10, g_localDpid };   // like 0x40B2A0: broadcast ack
             api.Send(-1, 0, ack, sizeof(ack));
+            // Final tank report: first valid report wins; subsequent duplicate is ignored.
+            NetLanSubmitTank(1u | (1u << 3));
+            NetLanSubmitTank(3u | (0xFu << 2));
             break;
         }
         case 9:
@@ -214,6 +245,31 @@ int RunHost(int expectClients) {
     bool joined = PumpUntil(30000, [&] { return g_joins >= expectClients; });
     CHECK(joined, "only %d/%d clients joined", g_joins, expectClients);
 
+    CHECK(NetLanIsHost() && NetLanMissionReady() == 0, "initial host state");
+    NetLanStatus status;
+    NetLanGetStatus(status);
+    static uint8_t mission[65536];
+    CHECK(!NetLanSendMission(g_localDpid, mission, sizeof(mission)), "sent to host");
+    for (int round = 1; round <= 5; ++round) {
+        NetLanCancelMission();
+        CHECK(g_resets == 0 && NetLanMissionReady() == 0, "host cancel state");
+        for (int i = 0; i < status.numPlayers; ++i) {
+            if (status.players[i].isLocal) continue;
+            uint32_t id = status.players[i].dpid;
+            for (uint32_t j = 0; j < sizeof(mission); ++j)
+                mission[j] = static_cast<uint8_t>(j + id + round);
+            CHECK(!NetLanSendMission(id, mission, sizeof(mission) + 1), "oversize accepted");
+            CHECK(NetLanSendMission(id, mission, sizeof(mission)), "send mission %d", round);
+            CHECK(!NetLanSendMission(id, mission, sizeof(mission)), "duplicate accepted");
+            CHECK(NetLanMissionReady() == 0, "ready before pump");
+        }
+        // Cancel round 3 before reading its negative replies. They must not fail round 4.
+        if (round == 3) continue;
+        bool answered = PumpUntil(5000, [] { return NetLanMissionReady() != 0; });
+        CHECK(answered && NetLanMissionReady() == (round == 2 ? -1 : 1),
+              "mission %d readiness %d", round, NetLanMissionReady());
+    }
+
     // Self-addressed send (stock DirectPlay delivers it locally).
     int selfIdx = api.GetPlayerIndex(g_localDpid);
     uint32_t selfMsg[2] = { 9, 0 };
@@ -232,6 +288,14 @@ int RunHost(int expectClients) {
     bool acked = PumpUntil(15000, [&] { return g_acks >= expectClients; });
     CHECK(acked, "acks %d/%d", g_acks, expectClients);
     CHECK(g_self == 1, "self-addressed delivered %d times", g_self);
+    bool reported = PumpUntil(5000, [&] {
+        for (int i = 0; i < status.numPlayers; ++i) {
+            if (status.players[i].isLocal) continue;
+            if (NetLanFinalTank(status.players[i].dpid) != (1u | (1u << 3))) return false;
+        }
+        return true;
+    });
+    CHECK(reported, "final tank reports missing or overwritten");
 
     // 3D sim traffic: 2000 broadcast sim packets of mixed size, drained through the sim hook.
     for (int i = 0; i < 2000; ++i) {
@@ -247,12 +311,18 @@ int RunHost(int expectClients) {
 
     // Wait for the first client to leave (session stays locked meanwhile, so a late joiner can't see
     // it), then unlock and close the session (remaining clients should see host lost).
+    NetLanSetBattleActive(true);
     bool left = PumpUntil(30000, [&] { return g_leaves >= 1; });
     CHECK(left, "no client left");
-    api.Unlock();
+    CHECK(g_clientLeftCb == 1 && g_lastLeftDpid != 0, "client-left callback %d/%08X", g_clientLeftCb, g_lastLeftDpid);
+    CHECK(NetLanMissionReady() == 1, "in-battle drop failed mission (%d)", NetLanMissionReady());
+    NetLanSetBattleActive(false);
+    NetLanUnlock();
     PumpFor(1500);
+    CHECK(NetLanMissionReady() == 1, "unlock cleared mission (%d)", NetLanMissionReady());
     api.Leave();
     api.Shutdown();
+    CHECK(g_resets == 1 && NetLanMissionReady() == 0 && !NetLanIsHost(), "host teardown");
     LogPrintf("RESULT joins=%d leaves=%d acks=%d sim=%d chat=%d self=%d -> %s\n",
               g_joins, g_leaves, g_acks, g_sim, g_chat, g_self, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
@@ -270,10 +340,16 @@ int RunClient(const char* name, int expectPeers, bool leaveFirst) {
     CHECK(rc == 0, "JoinSession rc=%08X", rc);
     if (rc != 0) return 1;
     g_localDpid = *reinterpret_cast<uint32_t*>(0x51A794);
+    NetLanStatus status;
+    NetLanGetStatus(status);
+    for (int i = 0; i < status.numPlayers; ++i)
+        if (status.players[i].isHost) g_hostDpid = status.players[i].dpid;
     DumpPlayers("joined");
 
     bool got = PumpUntil(30000, [&] { return g_battleOk + g_battleBad >= 1; });
     CHECK(got && g_battleOk == 1, "battle data ok=%d bad=%d", g_battleOk, g_battleBad);
+
+    CHECK(g_missions == 5 && g_resets == 4, "campaign counts %d/%d", g_missions, g_resets);
 
     // Chat broadcast (relayed by host to the other clients).
     uint32_t chat[28] = { 1, 1, 1 };
@@ -300,10 +376,12 @@ int RunClient(const char* name, int expectPeers, bool leaveFirst) {
         CHECK(sawLeave || expectPeers == 0, "did not see the other client leave");
         bool lost = PumpUntil(30000, [&] { return g_hostLost >= 1; });
         CHECK(lost, "host-lost not signalled");
+        CHECK(g_resets == 5, "host loss did not reset campaign");
         CHECK(*reinterpret_cast<uint32_t*>(0x47950C) == 1, "0x47950C not set");
         api.Leave();
     }
     api.Shutdown();
+    CHECK(g_resets == 5, "client teardown resets %d", g_resets);
     LogPrintf("RESULT battle=%d acks=%d sim=%d chat=%d joins=%d leaves=%d hostLost=%d -> %s\n",
               g_battleOk, g_acks, g_sim, g_chat, g_joins, g_leaves, g_hostLost, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
@@ -342,6 +420,9 @@ int main(int argc, char** argv) {
     g_cfg.lanMultiplayer = true;
     g_cfg.netPort = 47790;
     api = NetLanGetTestApi();
+    g_mainThread = GetCurrentThreadId();
+    NetLanSetCampaignCallbacks(ReceiveMission, ResetCampaign);
+    NetLanSetClientLeftCallback(OnClientLeft);
 
     std::string mode = argv[1];
     if (mode == "host") {

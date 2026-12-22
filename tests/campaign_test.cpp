@@ -34,7 +34,8 @@ void WorldDynamicPopulateLandmarks(bool,TerrainQuery) {}
 void WorldInfraOnWorldLoaded(bool,TerrainQuery) {}
 namespace installations { void beginWorld() {} void endWorld() {} const Site* place(Kind,float,float,int) { return nullptr; } }
 void FoliageWorldLoaded(bool,TerrainQuery) {}
-bool NetLanSessionActive() { return false; }
+static bool lan = false;
+bool NetLanSessionActive() { return lan; }
 Config g_cfg{};
 FrameStats g_stats{};
 CampaignSnapshot fixture{};
@@ -1349,6 +1350,38 @@ int main(int argc,char** argv) {
         }
     }
     std::printf("Campaign director checks passed including %d presets\n",tested);
+    // A second stock write during distribution must not erase the Director plan.
+    lan=true;
+    g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
+    CampaignDirectorReset();
+    assert(CampaignDirectorMaybeRedirectRead("Game/battle.txt",".").empty());
+    for (int machine: {2,3,4}) {
+        assert(PrepareBoardLocked("Game/battle.txt","."));
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        coop::Mission m{};
+        m.machine=machine;
+        assert(coop::freeze(m));
+        CampaignDirectorOnBattleWrite();
+        auto host=ReadTextFile(CampaignDirectorMaybeRedirectRead("Game/battle.txt","."));
+        assert(host.find("RUNAI: RED")!=std::string::npos && host.find("PLATOON: 0 ")!=std::string::npos);
+        assert(coop::accept(m));
+        CampaignDirectorOnBattleWrite();
+        auto wing=ReadTextFile(CampaignDirectorMaybeRedirectRead("Game/battle.txt","."));
+        assert(wing==m.wingmanBattle() && !wing.empty());
+        assert(host.find(wing.substr(0,wing.find('\r')))!=std::string::npos);
+        assert(wing.find("MACHINE: "+std::to_string(machine))!=std::string::npos);
+        assert(wing.find("PLATOON:")==std::string::npos && wing.find("RUNAI:")==std::string::npos);
+        assert(g_lanOrders==m.orders && g_pendingSite.type==m.site);
+        auto bad=m; bad.machine=1; assert(!coop::accept(bad));
+        bad=m; std::strcpy(bad.world,"../poland"); assert(!coop::accept(bad));
+        bad=m; bad.version++; assert(!coop::accept(bad));
+        bad=m; bad.x=-1; assert(!coop::accept(bad));
+        bad=m; std::memset(bad.orders,'X',sizeof bad.orders); assert(!coop::accept(bad));
+        CampaignDirectorReset();
+        assert(CampaignDirectorMaybeRedirectRead("Game/battle.txt",".").empty());
+    }
+    lan=false;
+    std::puts("LAN Director battle, per-tank files, retries and input validation OK");
     checkDeployment();
     checkDynamicCampaign(work);
     checkFormations();

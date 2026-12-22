@@ -1,0 +1,190 @@
+"""Run two to four hidden v1.2 game copies through two Dynamic LAN operations.
+
+Uses real UDP discovery and TCP on loopback only. No installed roster
+or strategic save is used. Logs remain under build/lan-campaign-runs.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+MENU = "4571a0:1,414eb4:2,"
+HOST = ("414eb4:5,44a1b1:8,44a1b1:1,4531ca:2,453569:2,44a1b1:4,"
+        "414576:2,413c9f:1,413c9f:7,413c9f:9,")
+CLIENT = "414eb4:6,"
+BATTLES = "427918:1,40363c:1,427918:1,40363c:1"
+
+
+def prepare(game, binaries, dest):
+    dest.mkdir()
+    for name in ("Art", "BATTLES", "Campaign", "Cockpits", "Game", "World",
+                 "mods", "SOUND", "Napalm", "foliage"):
+        if (game / name).is_dir():
+            shutil.copytree(game / name, dest / name)
+    for name in ("game.cfg", "MAGSND.DLL", "MPSSNDR.DLL", "SMACKW32.DLL",
+                 "9xheap.dll", "Glide.dll", "Glide2x.dll", "Glide3x.dll", "m1tp2_recomp.ini"):
+        if (game / name).is_file():
+            shutil.copyfile(game / name, dest / name)
+    exe = game / "M1TP2_bin.exe"
+    shutil.copyfile(exe if exe.is_file() else game / "M1TP2.exe", dest / exe.name)
+    for name in ("ddraw.dll", "SDL3.dll", "m1tp2_recomp.dll"):
+        shutil.copyfile(binaries / name, dest / name)
+    (dest / "pltrcd.dat").write_bytes(bytes(8 * 0x508))
+    (dest / ".campaign-worker").touch()
+
+
+def launch(folder, role, port, args, tank):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("M1TP2_")}
+    env.update(M1TP2_CAMPAIGN_SCRIPT=MENU + (HOST if role == "host" else CLIENT) + BATTLES,
+               M1TP2_CAMPAIGN_LAN="host" if tank == 1 else "client", M1TP2_CAMPAIGN_PORT=str(port),
+               M1TP2_CAMPAIGN_DYNAMIC="1", M1TP2_CAMPAIGN_SECONDS=str(args.seconds),
+               M1TP2_LAN_TANK=str(tank), M1TP2_LAN_PLAYERS=str(args.players),
+               SDL_AUDIO_DRIVER="dummy")
+    if args.casualty:
+        env["M1TP2_LAN_CASUALTY"] = "1"
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return subprocess.Popen([str(folder / "M1TP2_bin.exe")], cwd=folder,
+                            env=env, startupinfo=info)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, default=Path(r"D:\GOG Games\M1 Tank Platoon II"))
+    parser.add_argument("--binaries", type=Path, default=ROOT / "build")
+    parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
+    parser.add_argument("--casualty", action="store_true", help="check a remote Tank 2 crew loss at debrief")
+    parser.add_argument("--drop-tank", type=int, choices=(2, 3, 4), default=0,
+                        help="kill this client mid-battle in op 1 to verify disconnect -> AI handoff")
+    parser.add_argument("--seconds", type=int, default=15)
+    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--keep", action="store_true", help="retain scratch copies")
+    args = parser.parse_args()
+    if args.drop_tank and args.drop_tank > args.players:
+        parser.error("--drop-tank must be <= --players")
+    if not 5 <= args.seconds <= 300 or args.timeout <= 0:
+        parser.error("Use 5..300 seconds per battle and a positive timeout")
+    output = ROOT / "build" / "lan-campaign-runs"
+    output.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix="lan-", dir=output))
+    print(run, flush=True)
+    roles = ["host"] + [f"client{i}" for i in range(2, args.players + 1)]
+    procs = {}
+    passed = False
+    try:
+        for role in roles:
+            prepare(args.game, args.binaries, run / role)
+        for _ in range(20):
+            with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+                tcp.bind(("127.0.0.1", 0))
+                port = tcp.getsockname()[1]
+                try:
+                    udp.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                break
+        else:
+            raise RuntimeError("No available TCP/UDP loopback port")
+        deadline = time.monotonic() + args.timeout
+        procs["host"] = launch(run / "host", "host", port, args, 1)
+        host_log = run / "host" / "m1tp2_recomp.log"
+        # The game registers its join callbacks only after campaign setup.
+        marker = f"[AUTOPILOT] Waiting Room RC{port}".encode()
+        drop_role = f"client{args.drop_tank}" if args.drop_tank else None
+        dropped = False
+        while time.monotonic() < deadline:
+            if len(procs) == 1 and procs["host"].poll() is None:
+                if host_log.exists() and marker in host_log.read_bytes():
+                    for tank, role in enumerate(roles[1:], 2):
+                        procs[role] = launch(run / role, role, port, args, tank)
+            if drop_role and not dropped and len(procs) == args.players:
+                all_live = all(
+                    (run / r / "m1tp2_recomp.log").exists() and
+                    f"Operation 1 controlling Tank {t} ".encode() in (run / r / "m1tp2_recomp.log").read_bytes()
+                    for t, r in enumerate(roles, 1)
+                )
+                if all_live:
+                    time.sleep(2.0)
+                    procs[drop_role].kill()
+                    procs[drop_role].wait()
+                    dropped = True
+                    print(f"Dropped {drop_role} (Tank {args.drop_tank}) mid-battle", flush=True)
+            if drop_role:
+                if dropped:
+                    hlog = host_log.read_text(encoding="cp1252", errors="replace") if host_log.exists() else ""
+                    h_done = (f"AI took over Tank {args.drop_tank} (" in hlog and
+                              "[DYNAMIC] PostBattle " in hlog and
+                              "[COOP] Host finished operation, return to lobby=1" in hlog)
+                    s_done = all(
+                        (run / r / "m1tp2_recomp.log").exists() and
+                        "[AUTOPILOT] dialog 0x40363C -> 1" in (run / r / "m1tp2_recomp.log").read_text(encoding="cp1252", errors="replace")
+                        for r in roles[1:] if r != drop_role
+                    )
+                    if h_done and s_done:
+                        passed = True
+                        break
+                survivors = [p.poll() for r, p in procs.items() if r != drop_role]
+                if len(procs) == args.players and any(c not in (None, 0) for c in survivors):
+                    passed = False
+                    break
+            else:
+                codes = [p.poll() for p in procs.values()]
+                if any(codes) or None not in codes:
+                    passed = codes == [0] * args.players
+                    break
+            time.sleep(0.25)
+        else:
+            print("LAN test timed out")
+    finally:
+        for p in procs.values():
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        for tank, role in enumerate(roles, 1):
+            folder = run / role
+            log = folder / "m1tp2_recomp.log"
+            if log.exists() and role in procs:
+                dest = run / f"{role}.log"
+                shutil.copyfile(log, dest)
+                lines = dest.read_text(encoding="cp1252", errors="replace")
+                print(f"{role} exit {procs[role].returncode}  {dest}")
+                for line in lines.splitlines():
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]")):
+                        print(line)
+                if args.drop_tank and tank == args.drop_tank:
+                    passed &= f"Operation 1 controlling Tank {tank} " in lines
+                elif args.drop_tank and tank == 1:
+                    passed &= f"AI took over Tank {args.drop_tank} (" in lines
+                    passed &= "[AUTOPILOT] Ending battle 1" in lines
+                    passed &= "[DYNAMIC] PostBattle " in lines
+                    passed &= "[COOP] Host finished operation, return to lobby=1" in lines
+                elif args.drop_tank:
+                    passed &= f"Operation 1 controlling Tank {tank} " in lines
+                    passed &= "[AUTOPILOT] dialog 0x40363C -> 1" in lines
+                else:
+                    passed &= "[AUTOPILOT] LAN complete (2 debriefs)" in lines and all(
+                        f"Operation {n} controlling Tank {tank} " in lines for n in (1, 2))
+                    if tank == 1:
+                        passed &= lines.count("[DYNAMIC] PostBattle ") == 2 and "Reloaded host campaign" in lines
+                        if args.casualty:
+                            passed &= "Host confirmed remote gunner casualty" in lines
+                if tank != 1:
+                    passed &= not any((folder / name).exists() for name in (
+                        "m1tp2_dynamic_campaign.bin", "m1tp2_theater_state.bin", "m1tp2_repairs.bin"))
+                    passed &= (folder / "pltrcd.dat").read_bytes() == bytes(8 * 0x508)
+            else:
+                passed = False
+            if not args.keep and folder.exists():
+                shutil.rmtree(folder)
+    print("LAN campaign smoke test", "PASS" if passed else "FAIL")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

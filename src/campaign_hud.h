@@ -42,6 +42,8 @@ struct CampaignSnapshot {
 };
 
 void CampaignInstallHooks();
+void CampaignBeginLanHost(void* campaign);
+void CampaignEndLanHost();
 void CampaignGetSnapshot(CampaignSnapshot& out);
 bool CampaignIsActive();
 // Relocates the player's native front assignment (camp+0x460) if front 0..3 is active.

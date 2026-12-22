@@ -5,6 +5,7 @@
 #include "deployment.h"
 #include "common.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "overlay_ui.h"
 #include "vehicle_damage.h"
 #include "imgui.h"
@@ -15,6 +16,9 @@
 
 namespace m1::dynamic {
 namespace {
+
+// Only an explicitly bound lobby host may read or advance strategic state.
+bool blockedByLan() { return NetLanSessionActive() && !coop::hosting(); }
 
 CRITICAL_SECTION g_lock;
 bool g_lockInit = false;
@@ -246,8 +250,22 @@ void install() {
               StrategicClock::kTickHours, kMaxFormations, kMaxSectors);
 }
 
+bool hasBattleResult() {
+    return g_havePendingLosses && g_committedMission.valid;
+}
+
+void recordRemoteTankLoss() {
+    // Wingmen occupy a roster M1A2 (unit 0). Count each only once, after
+    // receiving the owning machine's final report.
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    g_pendingBlueLoss.add(0);
+    g_pendingBlueRoster.add(0);
+    LeaveCriticalSection(&g_lock);
+}
+
 void captureBattleLosses() {
-    if (!CampaignIsActive() || NetLanSessionActive()) return;
+    if (!CampaignIsActive() || blockedByLan()) return;
     auto battle = CampaignDirectorBattleManifest(deploy::count(deploy::deployed()));
     int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
     for (int i = 0; i < n; ++i) {
@@ -260,6 +278,7 @@ void captureBattleLosses() {
         int unitType = mem<int>(obj + 0x74);
         // CreatePlatoon (v1.2 0x41D8E7) copies field 9 to each vehicle.
         int slot = mem<int>(obj + 0x17c);
+        if (side == 0x8000u && coop::remoteTank(mem<int>(td+0xe8))) continue;
         if (side == 0x8000u) battle.recordDeath(Side::Blue, slot, unitType);
         else if (side == 0x4000u) battle.recordDeath(Side::Red, slot, unitType);
     }
@@ -281,7 +300,7 @@ void captureBattleLosses() {
 }
 
 void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts) {
-    if (NetLanSessionActive() || !snap.valid || !snap.repairKey) return;
+    if (blockedByLan() || !snap.valid || !snap.repairKey) return;
     ensureLock();
     EnterCriticalSection(&g_lock);
     ensureLoadedLocked();
@@ -304,7 +323,7 @@ void onCampaignEnter(const CampaignSnapshot& snap, const StrategicTheaterSummary
 
 int onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* ts, bool won, bool kia,
                  bool bonusAdvance) {
-    if (NetLanSessionActive() || !snap.valid || !snap.repairKey) return 0;
+    if (blockedByLan() || !snap.valid || !snap.repairKey) return 0;
     ensureLock();
     EnterCriticalSection(&g_lock);
     ensureLoadedLocked();
@@ -415,7 +434,7 @@ void markReportShown() {
 }
 
 int restAndRefit(int hours) {
-    if (hours <= 0 || NetLanSessionActive() || !CampaignIsActive()) return 0;
+    if (hours <= 0 || blockedByLan() || !CampaignIsActive()) return 0;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return 0;
@@ -482,7 +501,7 @@ bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool
 }
 
 bool buyRecon(int idx) {
-    if (idx < 0 || idx >= kMaxMissions || g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive() ||
+    if (idx < 0 || idx >= kMaxMissions || g_cfg.campaignMode != CAMPAIGN_DYNAMIC || blockedByLan() ||
         !CampaignIsActive()) return false;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
@@ -531,7 +550,7 @@ Purchase buyResupply() {
 static void changeWar(const char* what, void (*change)(DynamicCampaignSlot&, const CampaignSnapshot&)) {
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
-    if (NetLanSessionActive() || !snap.valid || !snap.repairKey) return;
+    if (blockedByLan() || !snap.valid || !snap.repairKey) return;
     ensureLock();
     EnterCriticalSection(&g_lock);
     ensureLoadedLocked();
@@ -575,7 +594,7 @@ void settleMissionSpending(DynamicCampaignSlot& slot, const ActiveMission& commi
 }
 
 void selectMission(int idx) {
-    if (idx < 0 || idx >= kMaxMissions || NetLanSessionActive() || !CampaignIsActive()) return;
+    if (idx < 0 || idx >= kMaxMissions || blockedByLan() || !CampaignIsActive()) return;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return;
@@ -594,7 +613,7 @@ void selectMission(int idx) {
 
 bool commitSelectedMission(ActiveMission* out) {
     if (out) *out = ActiveMission{};
-    if (NetLanSessionActive() || !CampaignIsActive()) return false;
+    if (blockedByLan() || !CampaignIsActive()) return false;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return false;
@@ -632,7 +651,7 @@ bool commitSelectedMission(ActiveMission* out) {
 
 bool activeMission(ActiveMission& out) {
     out = ActiveMission{};
-    if (NetLanSessionActive() || !CampaignIsActive()) return false;
+    if (blockedByLan() || !CampaignIsActive()) return false;
     ensureLock();
     EnterCriticalSection(&g_lock);
     if (g_committedMission.valid) {
@@ -660,7 +679,7 @@ bool activeMission(ActiveMission& out) {
 }
 
 bool corridorProgress(int outPct[4]) {
-    if (!outPct || NetLanSessionActive() || !CampaignIsActive()) return false;
+    if (!outPct || blockedByLan() || !CampaignIsActive()) return false;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return false;
@@ -680,7 +699,7 @@ bool corridorProgress(int outPct[4]) {
 
 int planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
                       char* outFormationName, size_t nameCap, int explicitRedIdx) {
-    if (NetLanSessionActive() || !CampaignIsActive() || maxPlatoons <= 0 || !outPids || !outCounts) return 0;
+    if (blockedByLan() || !CampaignIsActive() || maxPlatoons <= 0 || !outPids || !outCounts) return 0;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return 0;
@@ -703,7 +722,7 @@ int planEnemyPlatoons(int front, int maxPlatoons, int* outPids, int* outCounts,
 
 bool current(DynamicCampaignSlot& out) {
     out = DynamicCampaignSlot{};
-    if (NetLanSessionActive() || !CampaignIsActive()) return false;
+    if (blockedByLan() || !CampaignIsActive()) return false;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return false;
@@ -721,7 +740,7 @@ bool current(DynamicCampaignSlot& out) {
 }
 
 void drawSidebarSummary() {
-    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive() || NetLanSessionActive()) return;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || !CampaignIsActive() || blockedByLan()) return;
     DynamicCampaignSlot s{};
     if (!current(s) || !s.worldInitialized) return;
     int b = 0, r = 0, c = 0;
@@ -739,7 +758,7 @@ void drawSidebarSummary() {
 }
 
 void draw() {
-    if (!CampaignIsActive() || NetLanSessionActive()) return;
+    if (!CampaignIsActive() || blockedByLan()) return;
     DynamicCampaignSlot s{};
     if (!current(s)) {
         CampaignSnapshot snap{};

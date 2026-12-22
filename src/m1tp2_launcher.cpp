@@ -6,6 +6,8 @@
 //   - Live 2-way m1tp2_recomp.ini Quick Launch Settings (Graphics, Widescreen, Gunnery Mouse, FCS Lead, Campaign)
 //   - CLI flags: --launcher | --no-launcher / --play | --war-college / -w
 
+#define NET_LAN_ENABLE_PROBE
+#include "net_lan_proto.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -128,7 +130,12 @@ struct LauncherCfg {
     float audioEngineVol        = 1.0f;
     float audioVoiceVol         = 1.0f;
     bool  showStatsHud          = false;
-    std::string lanSettings; // The game owns these entries. Keep them when saving launcher preferences.
+    bool  lanMultiplayer        = true;
+    int   netPort               = 47710;
+    char  netJoinAddress[128]   = "";
+    int   netSyncInterval       = 2;
+    char  netPlayerName[16]     = "";
+    bool  lanPlayerTags         = true;
 };
 
 struct StockGameCfg {
@@ -186,20 +193,36 @@ static bool FileExists(const std::string& p) {
 static void LoadIni(const std::string& path, LauncherCfg& c) {
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
-    c.lanSettings.clear();
     char line[256];
     while (std::fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == ';') continue;
         char k[128], v[128];
         int fields = std::sscanf(line, " %127[^= \t] = %127[^\r\n]", k, v);
-        if (fields >= 1 && (!_stricmp(k, "LanMultiplayer") || !_stricmp(k, "NetPort") ||
-                            !_stricmp(k, "NetJoinAddress") || !_stricmp(k, "NetSyncInterval"))) {
-            c.lanSettings += line;
+        if (fields >= 1 && _stricmp(k, "NetPlayerName") == 0) {
+            if (fields == 2) {
+                std::strncpy(c.netPlayerName, v, sizeof(c.netPlayerName) - 1);
+                c.netPlayerName[sizeof(c.netPlayerName) - 1] = '\0';
+            } else {
+                c.netPlayerName[0] = '\0';
+            }
+            continue;
+        }
+        if (fields >= 1 && _stricmp(k, "NetJoinAddress") == 0) {
+            if (fields == 2) {
+                std::strncpy(c.netJoinAddress, v, sizeof(c.netJoinAddress) - 1);
+                c.netJoinAddress[sizeof(c.netJoinAddress) - 1] = '\0';
+            } else {
+                c.netJoinAddress[0] = '\0';
+            }
             continue;
         }
         if (fields == 2) {
             size_t vlen = std::strlen(v);
             while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) v[--vlen] = '\0';
+            if (_stricmp(k, "LanMultiplayer") == 0)        c.lanMultiplayer        = (std::atoi(v) != 0);
+            if (_stricmp(k, "NetPort") == 0)               c.netPort               = std::clamp(std::atoi(v), 1024, 65535);
+            if (_stricmp(k, "NetSyncInterval") == 0)       c.netSyncInterval       = std::clamp(std::atoi(v), 0, 8);
+            if (_stricmp(k, "LanPlayerTags") == 0)         c.lanPlayerTags         = (std::atoi(v) != 0);
             if (_stricmp(k, "WindowWidth") == 0)           c.windowWidth           = std::atoi(v);
             if (_stricmp(k, "WindowHeight") == 0)          c.windowHeight          = std::atoi(v);
             if (_stricmp(k, "Fullscreen") == 0)            c.fullscreen            = (std::atoi(v) != 0);
@@ -394,7 +417,12 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
     std::fprintf(f, "AudioEngineVol = %.2f\n", c.audioEngineVol);
     std::fprintf(f, "AudioVoiceVol = %.2f\n", c.audioVoiceVol);
     std::fprintf(f, "ShowStatsHud = %d\n", c.showStatsHud ? 1 : 0);
-    std::fputs(c.lanSettings.c_str(), f);
+    std::fprintf(f, "LanMultiplayer = %d\n", c.lanMultiplayer ? 1 : 0);
+    std::fprintf(f, "NetPort = %d\n", std::clamp(c.netPort, 1024, 65535));
+    std::fprintf(f, "NetJoinAddress = %s\n", c.netJoinAddress);
+    std::fprintf(f, "NetSyncInterval = %d\n", std::clamp(c.netSyncInterval, 0, 8));
+    std::fprintf(f, "NetPlayerName = %s\n", c.netPlayerName);
+    std::fprintf(f, "LanPlayerTags = %d\n", c.lanPlayerTags ? 1 : 0);
     std::fclose(f);
 }
 
@@ -1020,8 +1048,54 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     m1::range::Setup rangeSetup;
     rangeSetup.maneuver = true;
     bool rangeModal = false;
-    int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit
+    int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin
     std::string statusNote;
+
+    // Async LAN browser / direct-IP probe state
+    struct LanBrowserState {
+        std::mutex mtx;
+        std::atomic<bool> scanning{false};
+        std::vector<m1::netproto::ProbeResult> results;
+        std::string status = "Click Scan LAN or Probe IP to see live campaigns without launching the game.";
+    };
+    auto lanState = std::make_shared<LanBrowserState>();
+    int selLanIdx = -1;
+    int selLanTank = 0; // 2..4 (0 = auto/unassigned)
+    std::string joinTargetAddr;
+    bool lanWaitingForLobby = false;
+    std::string lanWaitTarget;
+    uint16_t lanWaitPort = 47710;
+    int lanWaitTank = 0;
+    DWORD lanWaitNextProbe = 0;
+    auto StartLanProbe = [&](const std::string& directText, int defPort, bool broadcast) {
+        if (lanState->scanning.exchange(true)) return;
+        {
+            std::lock_guard<std::mutex> lk(lanState->mtx);
+            lanState->status = broadcast ? "Scanning LAN and configured hosts..." : "Probing host...";
+        }
+        std::vector<std::string> hosts;
+        size_t pos = 0;
+        while (pos < directText.size()) {
+            size_t end = directText.find_first_of(",; ", pos);
+            if (end == std::string::npos) end = directText.size();
+            std::string item = directText.substr(pos, end - pos);
+            pos = end + 1;
+            if (!item.empty()) hosts.push_back(item);
+        }
+        std::thread([lanState, hosts, defPort, broadcast]() {
+            auto found = m1::netproto::ProbeLan(hosts, static_cast<uint16_t>(std::clamp(defPort, 1024, 65535)),
+                                                broadcast, broadcast ? 600 : 450);
+            {
+                std::lock_guard<std::mutex> lk(lanState->mtx);
+                lanState->results = std::move(found);
+                if (lanState->results.empty())
+                    lanState->status = "No LAN sessions answered. Check host firewall / port / IP.";
+                else
+                    lanState->status = "Found " + std::to_string(lanState->results.size()) + " session(s). Double-click to join.";
+            }
+            lanState->scanning.store(false);
+        }).detach();
+    };
 
     bool runningInstaller=false;
     auto updater = std::make_shared<UpdaterState>();
@@ -1101,11 +1175,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         launchChoice = 2;
                         running = false;
                     }
-                } else if (!desk.open && !showKeysModal && ev.key.scancode == SDL_SCANCODE_LEFT) {
+                } else if (!desk.open && !showKeysModal && !ImGui::GetIO().WantTextInput && ev.key.scancode == SDL_SCANCODE_LEFT) {
                     selCard = 0;
-                } else if (!desk.open && !showKeysModal && ev.key.scancode == SDL_SCANCODE_RIGHT) {
+                } else if (!desk.open && !showKeysModal && !ImGui::GetIO().WantTextInput && ev.key.scancode == SDL_SCANCODE_RIGHT) {
                     selCard = 1;
-                } else if (!desk.open && !showKeysModal &&
+                } else if (!desk.open && !showKeysModal && !ImGui::GetIO().WantTextInput &&
                            (ev.key.scancode == SDL_SCANCODE_RETURN || ev.key.scancode == SDL_SCANCODE_KP_ENTER)) {
                     if ((selCard == 0 && hasGame) || (selCard == 1 && hasWarCollege)) {
                         launchChoice = selCard;
@@ -1983,6 +2057,210 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
 
                         ImGui::EndTabItem();
                     }
+
+                    if (ImGui::BeginTabItem("  LAN Co-op  ")) {
+                        // Auto-retry probe when guest clicked Join on an IN BATTLE host.
+                        if (lanWaitingForLobby && !lanState->scanning.load()) {
+                            bool launched = false;
+                            {
+                                std::lock_guard<std::mutex> lk(lanState->mtx);
+                                for (const auto& pr : lanState->results) {
+                                    if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && !pr.locked) {
+                                        joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
+                                        selLanTank = lanWaitTank;
+                                        cfg.lanMultiplayer = true;
+                                        lanWaitingForLobby = false;
+                                        launchChoice = 5;
+                                        running = false;
+                                        launched = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!launched && static_cast<int32_t>(GetTickCount() - lanWaitNextProbe) >= 0) {
+                                lanWaitNextProbe = GetTickCount() + 2000;
+                                StartLanProbe(lanWaitTarget + ":" + std::to_string(lanWaitPort), cfg.netPort, false);
+                            }
+                        }
+
+                        ImGui::Spacing();
+                        const float baseY = ImGui::GetCursorPosY();
+                        const float hostColW = contentW * 0.30f;
+
+                        // Left column: Host settings
+                        ImGui::SetCursorPos(ImVec2(S(14.0f), baseY));
+                        ImGui::BeginGroup();
+                        ImGui::TextColored(launcher::sand, "Player & Host Settings");
+                        ImGui::SetNextItemWidth(hostColW * 0.85f);
+                        if (ImGui::InputTextWithHint("Username", "Callsign (host & guest)",
+                                                     cfg.netPlayerName, sizeof(cfg.netPlayerName))) {
+                            if (stockCfg.loaded) {
+                                std::strncpy(stockCfg.playerName, cfg.netPlayerName, 8);
+                                stockCfg.playerName[8] = '\0';
+                                stockCfg.dirty = true;
+                            }
+                        }
+                        ImGui::Checkbox("LAN Mode (replace DirectPlay)", &cfg.lanMultiplayer);
+                        ImGui::Checkbox("Overhead player tags in 3D", &cfg.lanPlayerTags);
+                        ImGui::SetNextItemWidth(hostColW * 0.55f);
+                        if (ImGui::InputInt("Port (TCP/UDP)", &cfg.netPort))
+                            cfg.netPort = std::clamp(cfg.netPort, 1024, 65535);
+                        ImGui::SetNextItemWidth(hostColW * 0.72f);
+                        ImGui::SliderInt("Sync interval", &cfg.netSyncInterval, 0, 8,
+                                         cfg.netSyncInterval == 0 ? "stock 8-16s" : "%d s");
+                        ImGui::Spacing();
+                        ImGui::BeginDisabled(!hasGame || !cfg.lanMultiplayer);
+                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.52f, 0.30f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.64f, 0.38f, 1.0f));
+                        if (ImGui::Button("HOST CO-OP CAMPAIGN", ImVec2(hostColW * 0.90f, S(34.0f)))) {
+                            launchChoice = 4;
+                            running = false;
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::EndDisabled();
+                        ImGui::Spacing();
+                        ImGui::PushTextWrapPos(S(14.0f) + hostColW * 0.92f);
+                        ImGui::TextDisabled("Opens straight into Platoon Records -> Campaign lobby. "
+                                            "Allow UDP/TCP %d in Windows Firewall.", cfg.netPort);
+                        ImGui::PopTextWrapPos();
+                        ImGui::EndGroup();
+
+                        // Right column: Guest browser / Connect to IP
+                        ImGui::SetCursorPos(ImVec2(S(24.0f) + hostColW, baseY));
+                        ImGui::BeginGroup();
+                        ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.98f, 1.0f), "Join Session (No Launch Required)");
+                        const float rightW = contentW - hostColW - S(42.0f);
+                        ImGui::SetNextItemWidth(rightW - S(202.0f));
+                        ImGui::InputTextWithHint("##connectip", "Host IP or host:port (e.g. 192.168.1.50)",
+                                                 cfg.netJoinAddress, sizeof(cfg.netJoinAddress));
+                        ImGui::SameLine(0.0f, S(6.0f));
+                        const bool busy = lanState->scanning.load();
+                        ImGui::BeginDisabled(busy);
+                        if (ImGui::Button("Probe IP", ImVec2(S(92.0f), 0.0f)))
+                            StartLanProbe(cfg.netJoinAddress, cfg.netPort, false);
+                        ImGui::SameLine(0.0f, S(6.0f));
+                        if (ImGui::Button("Scan LAN", ImVec2(S(92.0f), 0.0f)))
+                            StartLanProbe(cfg.netJoinAddress, cfg.netPort, true);
+                        ImGui::EndDisabled();
+
+                        if (lanWaitingForLobby) {
+                            ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.30f, 1.0f),
+                                "Host %s:%u is in battle - waiting for debrief to auto-join Tank %d...",
+                                lanWaitTarget.c_str(), unsigned(lanWaitPort), selLanTank > 0 ? selLanTank : 2);
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Cancel")) lanWaitingForLobby = false;
+                        } else {
+                            std::lock_guard<std::mutex> lk(lanState->mtx);
+                            ImGui::TextDisabled("%s", lanState->status.c_str());
+                        }
+
+                        std::vector<m1::netproto::ProbeResult> snap;
+                        {
+                            std::lock_guard<std::mutex> lk(lanState->mtx);
+                            snap = lanState->results;
+                        }
+                        if (selLanIdx >= static_cast<int>(snap.size())) selLanIdx = snap.empty() ? -1 : 0;
+
+                        ImGui::BeginChild("##LanSessions", ImVec2(rightW, S(140.0f)), ImGuiChildFlags_Borders);
+                        if (snap.empty()) {
+                            ImGui::TextDisabled("No sessions listed yet.");
+                        } else {
+                            for (int i = 0; i < static_cast<int>(snap.size()); ++i) {
+                                const auto& pr = snap[i];
+                                char row[160];
+                                std::snprintf(row, sizeof(row), "%s  (%u/%u)  |  %s:%u  |  %dms  |  %s  %s##lan%d",
+                                              pr.name, unsigned(pr.players), unsigned(pr.maxPlayers),
+                                              pr.hostIp, unsigned(pr.port), pr.pingMs,
+                                              m1::netproto::CampaignModeLabel(pr.advert.campaignMode),
+                                              pr.locked ? "[IN BATTLE]" : "[LOBBY]", i);
+                                bool sel = (selLanIdx == i);
+                                if (ImGui::Selectable(row, sel, ImGuiSelectableFlags_AllowDoubleClick)) {
+                                    selLanIdx = i;
+                                    // Pick first selectable healthy tank automatically if none selected.
+                                    if (selLanTank < 2 || selLanTank > 4 ||
+                                        !m1::netproto::SeatSelectable(pr.advert.seats[selLanTank - 1], pr.advert.allowDamaged != 0)) {
+                                        selLanTank = 0;
+                                        for (int t = 1; t < 4; ++t) {
+                                            if (m1::netproto::SeatSelectable(pr.advert.seats[t], pr.advert.allowDamaged != 0)) {
+                                                selLanTank = t + 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hasGame) {
+                                        if (!pr.locked) {
+                                            joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
+                                            cfg.lanMultiplayer = true;
+                                            launchChoice = 5;
+                                            running = false;
+                                        } else {
+                                            lanWaitingForLobby = true;
+                                            lanWaitTarget = pr.hostIp;
+                                            lanWaitPort = pr.port;
+                                            lanWaitTank = selLanTank;
+                                            lanWaitNextProbe = GetTickCount() + 1500;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ImGui::EndChild();
+
+                        if (selLanIdx >= 0 && selLanIdx < static_cast<int>(snap.size())) {
+                            const auto& pr = snap[selLanIdx];
+                            const auto& adv = pr.advert;
+                            if (adv.hasCampaign) {
+                                ImGui::TextColored(launcher::sand, "%s  ·  %s  ·  Day %u %02u:00  ·  W/L %u/%u",
+                                                   m1::netproto::CampaignModeLabel(adv.campaignMode),
+                                                   adv.world[0] ? adv.world : "Theater",
+                                                   unsigned(adv.day), unsigned(adv.hour),
+                                                   unsigned(adv.wins), unsigned(adv.losses));
+                            }
+                            for (int t = 0; t < 4; ++t) {
+                                if (t > 0) ImGui::SameLine(0.0f, S(6.0f));
+                                const auto& sa = adv.seats[t];
+                                const bool isHostSeat = (t == 0);
+                                const bool okSeat = !isHostSeat &&
+                                    m1::netproto::SeatSelectable(sa, adv.allowDamaged != 0);
+                                char lbl[64];
+                                if (sa.occupied != m1::netproto::OCC_OPEN && sa.occupant[0])
+                                    std::snprintf(lbl, sizeof(lbl), "T%d: %s", t + 1, sa.occupant);
+                                else if (sa.status == m1::netproto::SEAT_REPAIR)
+                                    std::snprintf(lbl, sizeof(lbl), "T%d: REP %uh", t + 1, unsigned(sa.repairHours));
+                                else
+                                    std::snprintf(lbl, sizeof(lbl), "T%d: %s %u/4", t + 1,
+                                                  m1::netproto::SeatStatusLabel(sa.status), unsigned(sa.crewAlive));
+                                bool chosen = (selLanTank == t + 1);
+                                if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.34f, 1.0f));
+                                ImGui::BeginDisabled(!okSeat);
+                                if (ImGui::Button(lbl, ImVec2((rightW - S(18.0f)) * 0.25f, S(28.0f))))
+                                    selLanTank = t + 1;
+                                ImGui::EndDisabled();
+                                if (chosen) ImGui::PopStyleColor();
+                            }
+                            ImGui::Spacing();
+                            ImGui::BeginDisabled(!hasGame);
+                            const char* jLbl = pr.locked ? "QUEUE FOR NEXT OP (HOST IN BATTLE)" : "JOIN SELECTED SESSION";
+                            if (ImGui::Button(jLbl, ImVec2(rightW * 0.55f, S(30.0f)))) {
+                                if (!pr.locked) {
+                                    joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
+                                    cfg.lanMultiplayer = true;
+                                    launchChoice = 5;
+                                    running = false;
+                                } else {
+                                    lanWaitingForLobby = true;
+                                    lanWaitTarget = pr.hostIp;
+                                    lanWaitPort = pr.port;
+                                    lanWaitTank = selLanTank;
+                                    lanWaitNextProbe = GetTickCount() + 1500;
+                                }
+                            }
+                            ImGui::EndDisabled();
+                        }
+                        ImGui::EndGroup();
+
+                        ImGui::EndTabItem();
+                    }
                     ImGui::EndTabBar();
                 }
 
@@ -2092,6 +2370,19 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     if (launchChoice == 3) {
         // Process-local configuration. A regular launch never inherits range settings from disk.
         if (!SetEnvironmentVariableA("M1TP2_RANGE", rangeSetup.encode().c_str())) return 1;
+        return LaunchMainGame(dir) ? 0 : 1;
+    }
+    if (launchChoice == 4) {
+        SetEnvironmentVariableA("M1TP2_LAN_HOST", "1");
+        return LaunchMainGame(dir) ? 0 : 1;
+    }
+    if (launchChoice == 5 && !joinTargetAddr.empty()) {
+        SetEnvironmentVariableA("M1TP2_LAN_JOIN", joinTargetAddr.c_str());
+        if (selLanTank >= 2 && selLanTank <= 4) {
+            char tb[8];
+            std::snprintf(tb, sizeof(tb), "%d", selLanTank);
+            SetEnvironmentVariableA("M1TP2_LAN_TANK", tb);
+        }
         return LaunchMainGame(dir) ? 0 : 1;
     }
     if (launchChoice == 0) return LaunchMainGame(dir) ? 0 : 1;

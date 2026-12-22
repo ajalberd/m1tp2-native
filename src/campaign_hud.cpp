@@ -3,6 +3,7 @@
 #include "deployment.h"
 #include "dynamic_campaign.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "campaign_worker.h"
 #include "vehicle_damage.h"
 #include "campaign_director.h"
@@ -60,6 +61,10 @@ using CampMainLoopFn    = int(__cdecl*)(void* camp);
 
 static bool IsReadablePtr(const void* p, size_t bytes);
 
+bool dynamicFronts() {
+    return g_cfg.campaignMode == CAMPAIGN_DYNAMIC && (!NetLanSessionActive() || coop::hosting());
+}
+
 static int ReadFrontMaxNodes(int frontIdx) {
     if (frontIdx < 0 || frontIdx > 3) return 0;
     const uint32_t* frontPtrs = reinterpret_cast<const uint32_t*>(addr::g_FrontDataPtrs);
@@ -114,7 +119,7 @@ static void SyncNativeFrontsLocked(uint8_t* camp) {
 // Fixes the 1998 /10 permille bug AND softens stock's Day 1-2 (+50) blitz & (+20/+10) retreat
 // snowball so undefeated players don't watch all three allied fronts collapse simultaneously on Day 1-2.
 void __cdecl Hook_SimulateOtherFronts(void* camp) {
-    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && camp && IsReadablePtr(camp, 0x520)) {
+    if (dynamicFronts() && camp && IsReadablePtr(camp, 0x520)) {
         // In Dynamic mode, the 6-hour strategic AI & sector map are the single source of truth.
         SyncNativeFrontsLocked(static_cast<uint8_t*>(camp));
         return;
@@ -226,7 +231,7 @@ void __cdecl Hook_ApplyFrontBranch(void* camp, const int32_t* branchRec) {
                       kFrontNames[oldFront], oldNode, kFrontNames[newFront], newNode);
         }
     }
-    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+    if (dynamicFronts()) {
         LogPrintf("[CAMPAIGN] Dynamic mode: skipped legacy front-branch override\n");
         return;
     }
@@ -252,10 +257,14 @@ static void SyncDynamicEnter() {
 
 static void SyncDynamicEnter();
 void __cdecl Hook_ShowCampaignMap(void* camp) {
+    if (NetLanSessionActive() && !coop::hosting()) {
+        reinterpret_cast<ShowCampMapFn>(addr::ShowCampaignMap)(camp);
+        return;
+    }
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     SyncDynamicEnter();
     // Dynamic mode has its own update screen. The stock one describes a front that no longer exists.
-    if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && CampaignIsActive()) {
+    if (dynamicFronts() && CampaignIsActive()) {
         if (dynamic::hasUnshownReport()) OverlayRunCampaignUpdateModal();
         return;
     }
@@ -291,6 +300,8 @@ int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
 }
 
 int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
+    if (NetLanSessionActive() && !coop::hosting())
+        return reinterpret_cast<CampPostBattleFn>(addr::CampaignPostBattle)(camp,btlData,result);
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
     g_flankEvent = FlankEventState{};
     bool won = false;
@@ -353,7 +364,7 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
         } else {
             dynamic::onPostBattle(after, nullptr, won, kia, bonusAdvance > 0);
         }
-        if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+        if (dynamicFronts()) {
             SyncNativeFrontsLocked(static_cast<uint8_t*>(camp));
         }
     }
@@ -396,6 +407,23 @@ static bool IsReadablePtr(const void* p, size_t bytes) {
 }
 
 } // namespace
+
+void CampaignBeginLanHost(void* campaign) {
+    g_history = {};
+    g_flankEvent = {};
+    g_activeCampaign = static_cast<uint8_t*>(campaign);
+    SyncDynamicEnter();
+    CampaignDirectorOnBriefingEnter();
+}
+
+void CampaignEndLanHost() {
+    g_activeCampaign = nullptr;
+    g_flankEvent = {};
+    crew::reset();
+    deploy::reset();
+    dynamic::onCampaignLeave();
+    CampaignDirectorReset();
+}
 
 void CampaignInstallHooks() {
     crew::install();

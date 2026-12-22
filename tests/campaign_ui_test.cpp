@@ -690,6 +690,88 @@ int main(int argc, char** argv) {
     assert(style == 0);
     assert(key(ImGuiKey_3).mission == 2);
     assert(key(ImGuiKey_4).mission == -1);
+    // Native LAN co-op host planning: standard mission choice, included requisition budget,
+    // all 4 tanks locked, host rest & recon enabled; paid extra req, support, rush repairs,
+    // custom ammo loadout and short-handed deployment disabled/hidden.
+    {
+        const auto savedBoard = board;
+        const auto savedState = state;
+        const auto* savedStrategic = input.strategic;
+        const bool savedDamaged = input.damaged;
+        const bool savedCoopLan = input.coopLan;
+        const unsigned savedCrews = input.crews;
+        state.economy.commandPoints = 10;
+        state.economy.salvage = 10;
+        for (auto& m : state.missions) if (m.valid) m.intelConfidence = 60;
+        board.reqBudget = 5;
+        board.reqSpent = 5;
+        board.reqCount = 2;
+        board.reqPids[0] = 1;
+        board.reqPids[1] = 2;
+        board.support = 0;
+        input.strategic = &state;
+        input.crews = 15;
+        input.damaged = true;
+        input.coopLan = true;
+        style = campaign_ui::NightOps;
+        zoom = 100;
+        campaign_ui::reset();
+        render(1280, 720, "coop_night");
+        // Mission choice and host rest work; short-handed crew toggles are blocked.
+        assert(key(ImGuiKey_2).mission == 1);
+        assert(click(70, 580).crews == 0);
+        assert(click(190, 580).crews == 0);
+        assert(click(310, 580).crews == 0);
+        assert(click(430, 580).crews == 0);
+        assert(click(600, 580).rest == 12);
+        // Switch to Task force tab.
+        click(360, 97);
+        render(1280, 720, "coop_force");
+        bool sawRecon = false, sawPreset = false;
+        // At full included budget (5/5), no paid extra requisition, support, rush repairs or ammo reload can fire.
+        for (int y = 135; y < 530; y += 16) {
+            for (int x = 40; x < 740; x += 65) {
+                const auto a = click(x, y);
+                assert(a.delta == 0);
+                assert(a.support == 0);
+                assert(!a.toggleRepairs);
+                assert(!a.reload);
+                sawRecon |= a.recon;
+                sawPreset |= (a.preset >= 0);
+            }
+        }
+        assert(sawRecon);
+        assert(sawPreset);
+        // Within included budget (3/5), adding a 2-pt platoon works and right-click removes.
+        board.reqSpent = 3;
+        board.reqCount = 1;
+        board.reqPids[0] = 1;
+        bool sawAdd = false, sawRemove = false;
+        for (int y = 210; y < 440; y += 16) {
+            for (int x = 60; x < 720; x += 70) {
+                const auto a = click(x, y);
+                if (a.delta == 1 && a.pid == 2) sawAdd = true;
+                const auto r = click(x, y, ImGuiMouseButton_Right);
+                if (r.delta == -1 && r.pid == 1) sawRemove = true;
+            }
+        }
+        assert(sawAdd && sawRemove);
+        // Step-flow (Classic1998) also renders cleanly and allows launch/cancel.
+        style = campaign_ui::Classic1998;
+        campaign_ui::reset();
+        render(1280, 720, "coop_classic98");
+        assert(!click(1100, 685).accept); // Map -> Task force
+        render(1280, 720, "coop_classic98_force");
+        assert(click(1100, 685).accept);
+        assert(!click(80, 685).cancel);
+        assert(click(80, 685).cancel);
+        board = savedBoard;
+        state = savedState;
+        input.strategic = savedStrategic;
+        input.damaged = savedDamaged;
+        input.coopLan = savedCoopLan;
+        input.crews = savedCrews;
+    }
     campaign_ui::shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui::DestroyContext();

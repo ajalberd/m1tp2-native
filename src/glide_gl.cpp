@@ -11,6 +11,7 @@
 #include "diagnostics.h"
 #include "radio_chatter.h"
 #include "proving_grounds.h"
+#include "campaign_coop.h"
 #include "bunker.h"
 #include "dust.h"
 #include "impacts.h"
@@ -2384,6 +2385,7 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
     bool useDepth = plants || infra || gunfireVisible;
     BeginWorldJolt();
     range::collectLabels(RangeAnchor);
+    coop::collectLabels(RangeAnchor);
     FoliagePrepare(plants, g_frameDrawCalls, g_frameTris);
     BindGlideTargetAndState(GlideBatchState());
     BeginWorldLighting(focalX);

@@ -7,6 +7,7 @@
 #include "vehicle_damage.h"
 #include "campaign_hud.h"
 #include "common.h"
+#include "net_lan.h"
 #include "patch.h"
 #include <windows.h>
 #include <algorithm>
@@ -30,6 +31,12 @@ struct Step { uint32_t site; int value; };
 std::vector<Step> script;
 size_t next;
 bool on;
+bool lan, host, combatSeen;
+int debriefs, launches;
+char session[9];
+HANDLE ready[3][3], done;
+int players=2, tank=1;
+bool casualty;
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
 bool started, ending;
@@ -86,9 +93,96 @@ std::string pick(const std::vector<std::string>& v) {
     ExitProcess(3);
 }
 void selectDynamicFrontIfRequested();
+// Only timing is coordinated outside the game. All assignments and battle
+// data go through the stock Waiting Room and the native LAN transport.
+int waitingRoom() {
+    constexpr uint32_t site=0x40a134;
+    Sleep(5);
+    static bool entered;
+    if (!entered) {
+        entered=true;
+        progress=LONG(GetTickCount());
+        LogPrintf("[AUTOPILOT] Waiting Room %s\n",session);
+    }
+    NetLanStatus s;
+    NetLanGetStatus(s);
+    if (!s.active || s.isHost!=host || s.numPlayers>players) fail("Unexpected LAN session",site);
+    // The dialog also runs between briefing and combat, before the stock
+    // loop consumes its launch flags. Never press Start on that iteration.
+    if (mem<int>(0x46e590) || mem<int>(0x46e594) || debriefs!=launches) return 0;
+    if (s.numPlayers!=players) return 0;
+    auto owner=reinterpret_cast<uint32_t(__cdecl*)(int,uint32_t)>(0x40b580);
+    const uint32_t roster=0x88d1b0;
+    const auto leader=s.players[0].dpid;
+    if (!s.players[0].isHost || s.players[0].isLocal!=host) fail("Unexpected crew",site);
+    if (owner(10,roster)!=leader) return 0;
+    for (int i=1;i<players;++i) {
+        const auto& p=s.players[i];
+        const int k=p.name[4]-'0';
+        if (std::strncmp(p.name,"WING",4) || k<2 || k>players) fail("Unexpected wingman",site);
+        if (owner(9+k,roster)==p.dpid) continue;
+        if (host && reinterpret_cast<int(__cdecl*)(uint32_t,uint32_t)>(0x40b550)(p.dpid,roster)>=0) {
+            reinterpret_cast<void(__cdecl*)(uint32_t,int)>(0x40b6f0)(p.dpid,9+k);
+            mem<int>(0x46e588)=1;
+            reinterpret_cast<void(__cdecl*)()>(0x40b1f0)();
+            LogPrintf("[AUTOPILOT] Assigned Tank %d to %08X\n",k,p.dpid);
+        }
+        return 0;
+    }
+    if (!host) {
+        if (WaitForSingleObject(ready[debriefs][tank-2],0)!=WAIT_OBJECT_0) {
+            LogPrintf("[AUTOPILOT] Client ready after %d debriefs\n",debriefs);
+            SetEvent(ready[debriefs][tank-2]);
+            if (debriefs==2) {
+                // Stay connected until the host has finished its report.
+                while (WaitForSingleObject(done,10)==WAIT_TIMEOUT) NetLanPump();
+                LogPrintf("[AUTOPILOT] LAN complete (2 debriefs)\n");
+                ExitProcess(0);
+            }
+        }
+        return 0;
+    }
+    if (WaitForMultipleObjects(players-1,ready[debriefs],TRUE,0)!=WAIT_OBJECT_0) return 0;
+    if (battle!=debriefs) fail("Missing host post-battle",site);
+    if (debriefs==2) {
+        dynamic::DynamicCampaignStore reloaded{};
+        if (!reloaded.load(damage::gameFile(dynamic::DynamicCampaignStore::kFileName).c_str()) ||
+            !reloaded.slots[0].valid || reloaded.slots[0].lastBattles!=2) fail("Strategic reload failed",site);
+        LogPrintf("[AUTOPILOT] Reloaded host campaign after two battles, tick=%d\n",reloaded.slots[0].clock.lastTick);
+        LogPrintf("[AUTOPILOT] LAN complete (2 debriefs)\n");
+        SetEvent(done);
+        ExitProcess(0);
+    }
+    LogPrintf("[AUTOPILOT] Start operation %d, %d players\n",debriefs+1,players);
+    ++launches;
+    return 2;
+}
 int answer(uint32_t site,const char* kind) {
+    if (lan && site==0x40a134) return waitingRoom();
     progress=LONG(GetTickCount());
-    if (site==0x427918u) selectDynamicFrontIfRequested();
+    if (lan) {
+        if (site==0x414eb4) {
+            std::strcpy(reinterpret_cast<char*>(0x872b94),session);
+            std::snprintf(reinterpret_cast<char*>(0x872b9d),9,host?"LEAD":"WING%d",tank);
+        }
+        if (site==0x4154d8 && !host) {
+            auto names=mem<char**>(0x87a558);
+            for (int i=0;i<mem<int>(0x87a554) && i<8;++i)
+                if (std::strncmp(names[i],session,std::strlen(session))==0) return 10+i;
+            return 3; // refresh until this run's host is advertised
+        }
+        if (site==0x427918) {
+            if (!host) ++launches;
+            if (launches!=debriefs+1 || launches>2) fail("Unexpected briefing",site);
+            started=ending=combatSeen=false;
+        } else if (site==0x40363c) {
+            if (!combatSeen || launches!=debriefs+1) fail("Debrief without combat",site);
+            ++debriefs;
+            if (!host) battle=debriefs;
+        } else if (site==0x401344 || site==0x42a9b1 || site==0x44ae69 || site==0x44a1fc) {
+            return site==0x44ae69 ? 22 : 1;
+        }
+    } else if (site==0x427918u) selectDynamicFrontIfRequested();
     if (next<script.size() && script[next].site==site) {
         int v=script[next++].value;
         LogPrintf("[AUTOPILOT] %s 0x%06X -> %d\n",kind,site,v);
@@ -201,6 +295,30 @@ void install() {
     wear=list("M1TP2_CAMPAIGN_WEAR");
     killRed=list("M1TP2_CAMPAIGN_KILL_RED");
     pickFront=list("M1TP2_CAMPAIGN_PICK_FRONT");
+    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_LAN",text,sizeof text)) {
+        lan=true;
+        host=std::strcmp(text,"host")==0;
+        if (!host && std::strcmp(text,"client")) ExitProcess(2);
+        if (!GetEnvironmentVariableA("M1TP2_CAMPAIGN_PORT",text,sizeof text)) ExitProcess(2);
+        int port=std::atoi(text);
+        if (port<1024 || port>65535) ExitProcess(2);
+        g_cfg.lanMultiplayer=true;
+        g_cfg.netPort=port;
+        g_cfg.netJoinAddress[0]=0;
+        std::snprintf(session,sizeof session,"RC%d",port);
+        if (GetEnvironmentVariableA("M1TP2_LAN_PLAYERS",text,sizeof text)) players=std::atoi(text);
+        if (GetEnvironmentVariableA("M1TP2_LAN_TANK",text,sizeof text)) tank=std::atoi(text);
+        if (players<2 || players>4 || tank<1 || tank>players || host!=(tank==1)) ExitProcess(2);
+        casualty=GetEnvironmentVariableA("M1TP2_LAN_CASUALTY",text,sizeof text)!=0;
+        for (int i=0;i<3;++i) for (int k=0;k<players-1;++k) {
+            std::snprintf(text,sizeof text,"Local\\M1TP2-%s-%d-%d",session,i,k);
+            ready[i][k]=CreateEventA(nullptr,TRUE,FALSE,text);
+            if (!ready[i][k]) ExitProcess(2);
+        }
+        std::snprintf(text,sizeof text,"Local\\M1TP2-%s-done",session);
+        done=CreateEventA(nullptr,TRUE,FALSE,text);
+        if (!done) ExitProcess(2);
+    }
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;
@@ -241,6 +359,22 @@ void frame() {
             LogPrintf("[AUTOPILOT] Battle %d spawned tank slot %d id=%u\n",battle+1,slot+1,mem<unsigned>(p));
         });
     }
+    if (lan && !combatSeen) {
+        const unsigned player=mem<unsigned>(addr::g_PlayerVehicleId);
+        blueSlots([&](uint32_t p,uint32_t,int slot) {
+            if (!player || mem<unsigned>(p)!=player) return;
+            LogPrintf("[AUTOPILOT] Operation %d controlling Tank %d id=%u machine=%u\n",
+                      launches,slot+1,player,mem<unsigned>(addr::g_LocalMachineId));
+            if (slot!=tank-1 || int(player>>24)!=tank) fail("Wrong player tank",0x40fe20);
+            combatSeen=true;
+            if (casualty && tank==2 && launches==1) {
+                auto td=mem<uint32_t>(p+0x288);
+                mem<int>(td+crew::seat(crew::Gunner))=-1;
+                mem<int>(p+0x14c)=0;
+                LogPrintf("[AUTOPILOT] Tank 2 client gunner casualty injected\n");
+            }
+        });
+    }
     if (now-startTick<unsigned(seconds)*100) return;
     ending=true;
     auto hurt=pick(casualties), worn=pick(wear);
@@ -276,11 +410,16 @@ void frame() {
     });
     LogPrintf("[AUTOPILOT] Ending battle %d\n",battle+1);
     reinterpret_cast<void(__cdecl*)()>(0x40f230)();
-    mem<int>(endDeadline)=-1;
+    if (!lan) mem<int>(endDeadline)=-1; // allow MP end messages to propagate
 }
 
 void afterPostBattle(const uint8_t* campaign) {
     if (!on) return;
+    if (lan && host && casualty && battle==0) {
+        const auto& slot=mem<deploy::SlotResult>(0x87aa14+sizeof(deploy::SlotResult));
+        if (!slot.dead[crew::Gunner]) fail("Host missed Tank 2 gunner casualty",0x87aa14);
+        LogPrintf("[AUTOPILOT] Host confirmed remote gunner casualty\n");
+    }
     roster(campaign,"After");
     ++battle;
     requestDeployment();

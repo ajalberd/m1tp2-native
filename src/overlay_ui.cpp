@@ -24,6 +24,7 @@
 #include "hit_feedback.h"
 #include "realistic_sight.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "common.h"
 
 #include <windows.h>
@@ -428,6 +429,12 @@ static void SyncCommandSelection(const DirectorBoardState& board) {
 }
 
 static void DrawMissionSelectModal(const DirectorBoardState& board) {
+    const bool lanSession = NetLanSessionActive();
+    const bool lanCoop = lanSession && NetLanIsHost();
+    if (lanSession && !lanCoop) {
+        g_missionModalState = 3;
+        return;
+    }
     dynamic::DynamicCampaignSlot slot{};
     bool dynamicMode = g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.worldInitialized;
     const auto& offer = board.offers[board.selectedIdx];
@@ -448,7 +455,33 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
                               slot.formations[dm.redFormation].name);
         }
     }
-    campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count, deploy::requested()};
+    campaign_ui::Input input{board, dynamicMode ? &slot : nullptr, dir.c_str(), catalog, count,
+                             lanCoop ? 15u : deploy::requested()};
+    input.coopLan = lanCoop;
+    if (lanCoop) {
+        auto adv = NetLanGetAdvert();
+        NetLanStatus st{};
+        NetLanGetStatus(st);
+        input.coopAllowDamaged = adv.allowDamaged != 0;
+        for (int i = 0; i < 4; ++i) {
+            auto& dst = input.coopSeats[i];
+            const auto& src = adv.seats[i];
+            dst.occupied = src.occupied;
+            dst.status = src.status;
+            dst.crewAlive = src.crewAlive;
+            dst.repairHours = src.repairHours;
+            dst.pingMs = -1;
+            std::strncpy(dst.occupant, src.occupant, sizeof(dst.occupant) - 1);
+            if (dst.occupant[0]) {
+                for (int p = 0; p < st.numPlayers; ++p) {
+                    if (std::strncmp(st.players[p].name, dst.occupant, 15) == 0) {
+                        dst.pingMs = st.players[p].pingMs;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     dynamic::LastBattleReport lastRep{};
     if (dynamicMode && dynamic::lastReport(lastRep)) input.lastReport = &lastRep;
     if (hasPreview) input.preview = &battlePreview;
@@ -458,7 +491,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return std::string(dir) + name;
     };
     damage::Repairs rep{};
-    if (dynamicMode && damage::campaignRepairs(rep)) {
+    if (dynamicMode && !lanCoop && damage::campaignRepairs(rep)) {
         dynamic::spending::advanceTo(rep, slot.clock.nativeHours);
         input.damaged = g_cfg.enhancedDamage && std::any_of(rep.tank, rep.tank + 4,
                                                            [](const auto& w) { return w.pending(); });
@@ -480,7 +513,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     int style = g_cfg.campaignStyle, zoom = g_cfg.campaignZoom;
     auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
     if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
-    if (action.reload && action.load.valid()) {
+    if (!lanCoop && action.reload && action.load.valid()) {
         std::copy_n(action.load.n, 4, g_cfg.ammoLoad);
         SaveConfig();
     }
@@ -502,11 +535,11 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return;
     }
     if (action.support) {
-        CampaignDirectorSetSupport(board.support ^ action.support);
+        if (!lanCoop) CampaignDirectorSetSupport(board.support ^ action.support);
         return;
     }
     if (action.toggleRepairs) {
-        g_rushRepairs = !input.rushRepairs;
+        if (!lanCoop) g_rushRepairs = !input.rushRepairs;
         return;
     }
     if (action.mission >= 0) {
@@ -528,8 +561,22 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         }
     }
     if (action.preset >= 0) CampaignDirectorApplyRequisitionPreset(action.preset);
-    if (action.delta) CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
-    if (action.crews) deploy::request(action.crews);
+    if (action.delta) {
+        bool allowDelta = true;
+        if (lanCoop && action.delta > 0) {
+            int unitCost = -1;
+            for (int i = 0; i < count; ++i) {
+                if (catalog[i].pid == action.pid) {
+                    unitCost = catalog[i].cost;
+                    break;
+                }
+            }
+            allowDelta = (unitCost > 0) && (board.reqCount < 3) &&
+                         (board.reqSpent + unitCost <= board.reqBudget);
+        }
+        if (allowDelta) CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
+    }
+    if (action.crews && !lanCoop) deploy::request(action.crews);
     if (action.rest) {
         dynamic::restAndRefit(action.rest);
         g_rushRepairs = false;
@@ -541,16 +588,41 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     // A simultaneous Enter must not confirm a purchase that hasn't been displayed.
     if (action.preset >= 0 || action.delta) return;
     if (action.accept) {
+        if (lanCoop && (!NetLanSessionActive() || !NetLanIsHost())) {
+            g_missionModalState = 3;
+            return;
+        }
+        if (lanCoop && (board.reqSpent > board.reqBudget || board.support != 0)) {
+            CampaignDirectorSetSupport(0);
+            if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+            OverlayShowToast("Task force clamped to included LAN co-op budget. Review and launch again.", 4500);
+            return;
+        }
         if (dynamicMode) {
             dynamic::ActiveMission am{};
-            if (!dynamic::commitSelectedMission(&am)) return;
+            if (!dynamic::commitSelectedMission(&am)) {
+                if (lanCoop) OverlayShowToast("Unable to commit selected operation.", 4500);
+                return;
+            }
             CampaignSetPlayerFront(am.front);
             CampaignSyncNativeFronts();
             const bool built = CampaignDirectorRebuildForSelectedMission();
-            const int extra = std::max(0, board.reqSpent - board.reqBudget);
-            if ((extra || input.rushRepairs || board.support) &&
-                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
-                OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
+            if (lanCoop) {
+                if (!built) {
+                    OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
+                    return;
+                }
+            } else {
+                const int extra = std::max(0, board.reqSpent - board.reqBudget);
+                if ((extra || input.rushRepairs || board.support) &&
+                    (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
+                    OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
+                    return;
+                }
+            }
+        } else if (lanCoop) {
+            if (!CampaignDirectorRebuildForSelectedMission()) {
+                OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
                 return;
             }
         }
@@ -1239,6 +1311,105 @@ static void DrawQuickKeysWindow(int winW, int winH) {
     ImGui::End();
 }
 
+static void DrawCoopSeatBoard(const NetLanStatus& st, bool compact) {
+    auto adv = NetLanGetAdvert();
+    if (adv.hasCampaign) {
+        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "%s · %s · Day %u %02u:00 · W/L %u/%u",
+                           netproto::CampaignModeLabel(adv.campaignMode),
+                           adv.world[0] ? adv.world : "Theater",
+                           unsigned(adv.day), unsigned(adv.hour), unsigned(adv.wins), unsigned(adv.losses));
+    } else {
+        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "%s Co-op  ·  %s",
+                           netproto::CampaignModeLabel(adv.campaignMode),
+                           adv.inBattle ? "IN BATTLE" : "LOBBY");
+    }
+    if (st.isHost) {
+        bool allowDmg = coop::allowDamaged();
+        if (ImGui::Checkbox("Allow guests to take damaged tanks", &allowDmg)) {
+            coop::setAllowDamaged(allowDmg);
+        }
+    }
+    if (ImGui::BeginTable("##coopseats", compact ? 3 : 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+        ImGui::TableSetupColumn("Tank", ImGuiTableColumnFlags_WidthFixed, 54.0f);
+        ImGui::TableSetupColumn("Health", ImGuiTableColumnFlags_WidthFixed, compact ? 74.0f : 86.0f);
+        ImGui::TableSetupColumn("Occupant");
+        if (!compact) ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 86.0f);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < 4; ++i) {
+            const auto& sa = adv.seats[i];
+            const bool selectable = netproto::SeatSelectable(sa, adv.allowDamaged != 0);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("Tank %d", i + 1);
+            ImGui::TableNextColumn();
+            ImVec4 stCol = sa.status == netproto::SEAT_OK ? ImVec4(0.45f, 0.92f, 0.55f, 1.0f)
+                         : sa.status == netproto::SEAT_DAMAGED ? ImVec4(0.98f, 0.82f, 0.32f, 1.0f)
+                         : ImVec4(0.92f, 0.45f, 0.40f, 1.0f);
+            if (sa.status == netproto::SEAT_REPAIR)
+                ImGui::TextColored(stCol, "REP %uh", unsigned(sa.repairHours));
+            else
+                ImGui::TextColored(stCol, "%s %u/4", netproto::SeatStatusLabel(sa.status), unsigned(sa.crewAlive));
+            ImGui::TableNextColumn();
+            bool isMine = false;
+            int ping = -1;
+            if (sa.occupied != netproto::OCC_OPEN && sa.occupant[0]) {
+                for (int p = 0; p < st.numPlayers; ++p) {
+                    if (std::strncmp(st.players[p].name, sa.occupant, 15) == 0) {
+                        isMine = st.players[p].isLocal;
+                        ping = st.players[p].pingMs;
+                        break;
+                    }
+                }
+                if (ping >= 0) ImGui::Text("%s (%dms)", sa.occupant, ping);
+                else ImGui::Text("%s%s", sa.occupant, sa.occupied == netproto::OCC_HOST ? " [H]" : "");
+            } else {
+                ImGui::TextDisabled("OPEN (AI)");
+            }
+            if (!compact) {
+                ImGui::TableNextColumn();
+                ImGui::PushID(i);
+                if (!st.isHost && i >= 1 && !st.locked) {
+                    if (isMine) {
+                        if (ImGui::SmallButton("Leave")) NetLanRequestSeat(0);
+                    } else if (selectable) {
+                        if (ImGui::SmallButton("Take")) NetLanRequestSeat(i + 1);
+                    } else {
+                        ImGui::TextDisabled("-");
+                    }
+                } else if (st.isHost && i >= 1 && !st.locked && sa.occupied == netproto::OCC_GUEST) {
+                    if (ImGui::SmallButton("Unseat")) {
+                        for (int p = 0; p < st.numPlayers; ++p) {
+                            if (std::strncmp(st.players[p].name, sa.occupant, 15) == 0) {
+                                coop::assignSeatHost(st.players[p].dpid, 0);
+                                break;
+                            }
+                        }
+                    }
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndTable();
+    }
+}
+
+static void DrawCoopLobbyStrip(int winW, int /*winH*/) {
+    NetLanStatus st{};
+    NetLanGetStatus(st);
+    if (!st.active) return;
+    float w = std::min(340.0f, winW * 0.28f);
+    ImGui::SetNextWindowPos(ImVec2(winW - w - 12.0f, 12.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.86f);
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    if (ImGui::Begin("Co-op Platoon##lobbyStrip", nullptr, wf)) {
+        DrawCoopSeatBoard(st, false);
+        ImGui::TextDisabled("F12 = chat  |  Insert = overlay");
+    }
+    ImGui::End();
+}
+
 static void DrawNetWindow() {
     ImGui::SetNextWindowPos(ImVec2(560.0f, 515.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(470.0f, 360.0f), ImGuiCond_FirstUseEver);
@@ -1271,6 +1442,8 @@ static void DrawNetWindow() {
             ImGui::EndTable();
         }
         ImGui::Separator();
+        DrawCoopSeatBoard(st, false);
+        ImGui::Separator();
         ImGui::Text("Sent %.1f KB / %u msgs   Received %.1f KB / %u msgs",
                     static_cast<double>(st.bytesSent) / 1024.0, st.msgsSent,
                     static_cast<double>(st.bytesRecv) / 1024.0, st.msgsRecv);
@@ -1278,6 +1451,9 @@ static void DrawNetWindow() {
     ImGui::Separator();
     ImGui::TextDisabled("Settings (apply to the next session; LAN transport/sync need a restart)");
     if (ImGui::Checkbox("Native LAN multiplayer (replaces DirectPlay)", &g_cfg.lanMultiplayer)) SaveConfig();
+    if (ImGui::Checkbox("Overhead player name tags in 3D", &g_cfg.lanPlayerTags)) SaveConfig();
+    if (ImGui::InputTextWithHint("Username (host & guest)", "Leave empty for game.cfg name",
+                                 g_cfg.netPlayerName, sizeof(g_cfg.netPlayerName))) SaveConfig();
     if (ImGui::InputInt("Port (TCP + UDP)", &g_cfg.netPort)) {
         if (g_cfg.netPort < 1024) g_cfg.netPort = 1024;
         if (g_cfg.netPort > 65535) g_cfg.netPort = 65535;
@@ -1430,7 +1606,16 @@ bool OverlayHandleEvent(const SDL_Event& ev) {
             return true;
         }
     }
-    if (!g_open) return false;
+    if (!g_open) {
+        bool coopStrip = g_inited && NetLanSessionActive() && !g_stats.inGlide3D &&
+                         g_missionModalState != 1 && g_updateModalState != 1 && !campaign_worker::active();
+        if (coopStrip && (ev.type == SDL_EVENT_MOUSE_MOTION || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                          ev.type == SDL_EVENT_MOUSE_BUTTON_UP || ev.type == SDL_EVENT_MOUSE_WHEEL)) {
+            ImGui_ImplSDL3_ProcessEvent(&ev);
+            return ImGui::GetIO().WantCaptureMouse;
+        }
+        return false;
+    }
 
     if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.scancode == SDL_SCANCODE_ESCAPE) {
         OverlayToggle();
@@ -1559,9 +1744,12 @@ void OverlayRender(int winW, int winH) {
     bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals();
     bool showSight = RealisticSightActive();
     bool showUpdateModal = (g_updateModalState == 1);
+    bool showCoopTags = coop::hasLabels();
+    bool showCoopStrip = NetLanSessionActive() && !g_stats.inGlide3D && !showMissionModal &&
+                         !showUpdateModal && !g_open && !campaign_worker::active();
 
     if (!g_open && !damage::warning() && !range::active() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
-        !showHvtPill && !showHitFx && !showSight && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
+        !showHvtPill && !showHitFx && !showSight && !showCoopStrip && !showCoopTags && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
 
@@ -1605,6 +1793,14 @@ void OverlayRender(int winW, int winH) {
     }
     if (showMissionModal) {
         DrawMissionSelectModal(board);
+        if (g_quickToastUntilMs > 0 && g_quickToastText[0]) {
+            uint64_t nowMs = SDL_GetTicks();
+            if (nowMs < g_quickToastUntilMs) {
+                uint64_t rem = g_quickToastUntilMs - nowMs;
+                float toastA = (rem < 450) ? (static_cast<float>(rem) / 450.0f) : 1.0f;
+                if (toastA > 0.01f) DrawQuickToast(winW, toastA);
+            }
+        }
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         return;
@@ -1713,6 +1909,8 @@ void OverlayRender(int winW, int winH) {
     }
 
     if (!g_open) damage::draw();
+    if (!g_open && showCoopTags) coop::drawLabels(winH);
+    if (showCoopStrip) DrawCoopLobbyStrip(winW, winH);
     range::draw(g_open, winW, winH);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -1721,15 +1919,22 @@ void OverlayRender(int winW, int winH) {
 bool OverlayRunMissionSelectModal() {
     dynamic::clearMissionSpending();
     g_rushRepairs = false;
-    if (!g_inited || !VideoGetWindow()) return true;
+    const bool enteredLan = NetLanSessionActive();
+    if (enteredLan && !NetLanIsHost()) return false;
+    if (!g_inited || !VideoGetWindow()) return !enteredLan;
     DirectorBoardState board{};
     CampaignDirectorGetBoard(board);
-    if (!board.ready || board.offerCount <= 0) return true;
+    if (!board.ready || board.offerCount <= 0) return !enteredLan;
     SyncCommandSelection(board);
     CampaignDirectorGetBoard(board);
 
     campaign_ui::reset();
     SyncCommandSelection(board);
+    if (enteredLan) {
+        CampaignDirectorGetBoard(board);
+        CampaignDirectorSetSupport(0);
+        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+    }
     g_missionModalState = 1;
     ImGui::GetIO().MouseDrawCursor = true;
     SDL_HideCursor();
@@ -1751,6 +1956,11 @@ bool OverlayRunMissionSelectModal() {
         g_missionModalState=2;
     }
     while (g_missionModalState == 1) {
+        NetLanPump();
+        if (enteredLan && (!NetLanSessionActive() || !NetLanIsHost())) {
+            g_missionModalState = 3;
+            break;
+        }
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
@@ -1773,11 +1983,12 @@ bool OverlayRunMissionSelectModal() {
             }
             ImGui_ImplSDL3_ProcessEvent(&ev);
         }
+        if (g_missionModalState != 1) break;
         VideoPresent2DNow();
         SDL_Delay(8);
     }
 
-    bool accepted = (g_missionModalState == 2);
+    bool accepted = (g_missionModalState == 2) && (!enteredLan || (NetLanSessionActive() && NetLanIsHost()));
     g_missionModalState = 0;
     ImGui::GetIO().MouseDrawCursor = g_open;
     return accepted;
@@ -1785,6 +1996,8 @@ bool OverlayRunMissionSelectModal() {
 
 bool OverlayRunCampaignUpdateModal() {
     if (!g_inited || !VideoGetWindow()) return false;
+    const bool enteredLan = NetLanSessionActive();
+    if (enteredLan && !NetLanIsHost()) return false;
     if (campaign_worker::active()) { dynamic::markReportShown(); return true; } // headless tests don't block on interactive update modal
     dynamic::DynamicCampaignSlot slot{};
     if (!dynamic::current(slot) || !slot.worldInitialized) return false;
@@ -1797,7 +2010,13 @@ bool OverlayRunCampaignUpdateModal() {
     using GameShutdownFn = int(__cdecl*)();
     using CrtExitFn      = void(__cdecl*)(int);
 
+    bool sessionLost = false;
     while (g_updateModalState == 1) {
+        NetLanPump();
+        if (enteredLan && (!NetLanSessionActive() || !NetLanIsHost())) {
+            sessionLost = true;
+            break;
+        }
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
@@ -1822,13 +2041,15 @@ bool OverlayRunCampaignUpdateModal() {
             }
             ImGui_ImplSDL3_ProcessEvent(&ev);
         }
+        if (g_updateModalState != 1) break;
         VideoPresent2DNow();
         SDL_Delay(8);
     }
 
     g_updateModalState = 0;
-    dynamic::markReportShown();
     ImGui::GetIO().MouseDrawCursor = g_open;
+    if (sessionLost) return false;
+    dynamic::markReportShown();
     return true;
 }
 

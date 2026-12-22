@@ -455,6 +455,8 @@ struct Config {
     int  netPort               = 47710; // TCP session + UDP discovery port (host must allow it in the firewall)
     char netJoinAddress[128]   = "";    // Extra hosts to probe when joining (VPN / routed subnets): "10.0.0.5, host:47710"
     int  netSyncInterval       = 2;     // MP periodic vehicle resync in seconds (0 = stock 8-16 s)
+    char netPlayerName[16]     = "";    // LAN co-op username (host & guest; falls back to game.cfg name when empty)
+    bool lanPlayerTags         = true;  // Floating overhead name tag above player-occupied tanks in 3D
 };
 
 struct FrameStats {

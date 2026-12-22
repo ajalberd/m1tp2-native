@@ -23,8 +23,9 @@ The game's own lobby, briefing, battle and debrief code is unchanged.
    own tank locally. After the debrief the host's campaign save is updated (damage, crew KIA, medals)
    and everyone returns to the Waiting Room for the next battle.
 
-Only the host needs the campaign save. Every player should run the same `m1tp2-native` version and the
-same mods. The protocol version is checked on join, but mod/config parity is not yet.
+Only the host needs the campaign save. Every player must run the same `m1tp2-native` version, mods,
+and world settings (`ExpandedTowns`, `SmartRoads`, `TreelineSpotting`, `units.json`); Dynamic co-op
+verifies a content checksum before launching each operation.
 
 ## Network requirements
 
@@ -80,7 +81,7 @@ host. Joins and leaves become `DPSYS_CREATEPLAYER` (3) / `DPSYS_DESTROYPLAYER` (
 callbacks. If the host drops, clients get `DPSYS_HOST` (0x101), which the Waiting Room shows as
 *HOST DISCONNECTED, SESSION ABORTED*, as in stock.
 
-### Wire protocol (v1)
+### Wire protocol (v2)
 
 UDP discovery: `UdpHeader{ "M1TPLAN1", proto, kind=1 DISCOVER, nonce }` → `UdpOffer{ header kind=2,
 sessionId, tcpPort, players, maxPlayers, locked, name[32] }`.
@@ -96,6 +97,37 @@ TCP frames: `{ u32 len, u32 kind }` + payload.
 | 6 APP | both | `u32 from, u32 to (0 = all)`, then the stock DirectPlay message (`msg[0]` = game type 0..10) |
 | 7 PING / 8 PONG | both | `u32 tick` (every 2 s; link dropped after 60 s of silence) |
 | 9 BYE | both | — |
+| 10 MISSION | H→C | `u32 transaction, Mission` (Dynamic co-op op, world checksum, custom OPORD & site data) |
+| 11 MISSION_REPLY | C→H | `u32 transaction, u32 accepted` |
+| 12 MISSION_CANCEL | H→C | `u32 transaction` |
+| 13 FINAL_TANK | C→H | `u32 transaction, u32 status \| (crewDeadMask << 2)` (authoritative wingman debrief & KIA report) |
+
+## Dynamic Campaign co-op (`src/campaign_coop.cpp`)
+
+In Dynamic mode, the host remains authoritative over the campaign save (`pltrcd.dat`,
+`m1tp2_dynamic_campaign.bin`, `m1tp2_theater_state.bin`, `m1tp2_repairs.bin`) and runs AI for **both**
+sides (`RUNAI: RED` is forced onto the host's battle file so a wingman never hosts enemy AI).
+
+- Before distributing stock `BattleData`, the host opens the Dynamic operation selector, checks
+  every player's Tank 1–4 slot assignment, and sends each wingman a `Mission` payload (`T_MISSION`)
+  with a compatibility checksum of resolved world files, effective `UnitTypeTable` data, and map
+  settings.
+- Each wingman writes a stripped local `Game\m1tp2_wingman_battle.txt` (no duplicate platoons or
+  `RUNAI: RED`), mirrors custom landmarks/fortifications (`TOWN 6..10`), and displays the same OPORD
+  briefing text.
+- After exiting combat and before debrief scoring (`0x40A2DB → 0x43E140`), each wingman sends
+  `T_FINAL_TANK` with its authoritative tank status (1–3) and 4 crew KIA flags. The host waits for
+  all launched DPIDs before recording debrief/casualties/losses and updating the campaign save. If a
+  wingman drops **pre-battle**, the host rolls back the front state and discards the incomplete
+  battle.
+- **Disconnect → AI handoff.** If a wingman disconnects mid-battle, the host reclaims that tank
+  (`0x42B5D0` new host-owned ID, `0x40FD90` remap & blacklist, `0x4589B0` `0x51` broadcast, full
+  `0x41` state resend) so the AI takes over immediately instead of the tank freezing, and remaining
+  players keep fighting through debrief and campaign save. If the drop happens during the debrief
+  wait, the host keeps its last recorded state for that tank.
+- **Immediate claim sync (`0x41E49E → 0x40FE20`).** Fixes a stock 1998 bug where a client claimed
+  its tank, deferred `0x51` until the next frame, and left `obj+0x150` set so the host dropped
+  `0x48` deltas for up to 12 s. `claimTank()` sends `0x51` and a full `0x41` packet immediately.
 
 ## Testing
 
@@ -105,6 +137,7 @@ transport touches and stands in for the stock dispatchers. It checks:
 
 - discovery
 - joins and roster order
+- `T_MISSION` / `T_MISSION_REPLY` / `T_MISSION_CANCEL` and `T_FINAL_TANK` (first valid report wins, duplicate ignored)
 - 8 KB BattleData delivered intact to each wingman
 - broadcast acks
 - chat relayed between clients
@@ -114,11 +147,13 @@ transport touches and stands in for the stock dispatchers. It checks:
 - leave notifications
 - host-loss signalling (`0x47950C`)
 
+`python tools/run_lan_campaign.py --players 4 --casualty` launches 2–4 isolated game copies over
+loopback, runs two consecutive Dynamic campaign operations with Tank 2 gunner casualty injection,
+and verifies debrief confirmation, crew replacement, host save reload, and unchanged client saves.
+`--drop-tank 2` kills a client mid-battle to verify disconnect → AI handoff and debrief completion.
+
 ## Roadmap
 
-- **Disconnect → AI**: when a wingman drops mid-battle, hand their tank back to the host (`0x51` ownership
-  transfer to machine 1) so the AI drives it instead of it freezing.
-- **Enhanced Campaign parity**: `CampaignIsActive()` and the Campaign Director don't run on the MP
-  campaign path (`0x409E40` bypasses `CampaignMainLoop`). Sync the host's chosen op, town spawns and
-  Theater State to clients over a side channel, plus a lobby hash check for mods / `units.json`.
-- Optional direct-IP entry and lobby ping display inside the game's own Join screen.
+- Optional direct-IP entry, lobby ping display, and self-service healthy-tank seat selection inside the
+  Join / Waiting Room screens.
+- Short-handed deployment and enhanced tactical damage/repair parity across wingmen.

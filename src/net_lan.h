@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "net_lan_proto.h"
 
 // Native Winsock2 LAN transport that replaces M1TP2's DirectPlay 3A layer.
 //
@@ -20,6 +21,45 @@ void NetLanPump();
 
 // True while hosting or joined to a LAN session (MP lobby, briefing, 3D battle, debrief).
 bool NetLanSessionActive();
+
+// Main-thread campaign control. receive validates a borrowed payload during NetLanPump.
+// reset runs on client cancellation, host loss and session teardown.
+void NetLanSetCampaignCallbacks(bool (*receive)(const void*, uint32_t), void (*reset)());
+// Host callback run on the main thread when a client leaves/disconnects, before the stock
+// lobby removes that player's seat assignment (0x88D1B0).
+void NetLanSetClientLeftCallback(void (*onLeft)(uint32_t dpid, const char* name));
+// Host seat-selection callback (main thread): returns 0 if assigned, or netproto::SeatDenyReason.
+void NetLanSetSeatRequestCallback(uint32_t (*onReq)(uint32_t dpid, uint32_t tank));
+// Client callback (main thread) when host denies a requested tank seat.
+void NetLanSetSeatDeniedCallback(void (*onDeny)(uint32_t tank, uint32_t reason));
+// Live campaign & 4-tank seat advertisement (included in UDP discovery offers and T_SEAT_STATE).
+void NetLanSetAdvert(const netproto::CampaignAdvert& adv);
+netproto::CampaignAdvert NetLanGetAdvert();
+void NetLanBroadcastAdvert();
+bool NetLanRequestSeat(int tank); // client: 2..4 to claim, 0 to unseat
+uint32_t NetLanLocalDpid();
+// Direct TCP join (bypasses UDP broadcast scan, used by launcher auto-join).
+int NetLanJoinDirect(const char* hostAddr, uint16_t port, const char* playerName);
+// Process-local auto-join target set by launcher (M1TP2_LAN_JOIN / M1TP2_LAN_TANK).
+void NetLanSetAutoJoin(const char* hostAddr, uint16_t port, int tank);
+bool NetLanHasAutoJoin(char* addrOut, size_t addrCap, uint16_t* portOut, int* tankOut);
+void NetLanClearAutoJoin();
+int  NetLanAutoJoinOfferIndex(); // -1 if not found in last EnumSessions scan
+bool NetLanIsHost();
+void NetLanUnlock(); // Does not end a campaign transaction.
+// Mark active battle state: pre-battle drops abort mission launch back to the Waiting Room;
+// in-battle drops let the host reclaim the tank to AI and continue the battle.
+void NetLanSetBattleActive(bool active);
+
+// Host: send once per remote DPID (1..65536 bytes), then pump until ready or timeout.
+// 1 = all accepted, 0 = pending or inactive, -1 = rejection or loss until cancel.
+// Cancel before the next round. Cancellation leaves host campaign state to the caller.
+bool NetLanSendMission(uint32_t dpid, const void* bytes, uint32_t size);
+int NetLanMissionReady();
+void NetLanCancelMission();
+// One final tank status and four crew flags per accepted client, scoped to this mission.
+void NetLanSubmitTank(uint32_t result);
+uint32_t NetLanFinalTank(uint32_t dpid); // zero while outstanding
 
 struct NetLanPlayerInfo {
     uint32_t dpid;

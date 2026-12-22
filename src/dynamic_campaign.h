@@ -109,6 +109,8 @@ int  onPostBattle(const CampaignSnapshot& snap, const StrategicTheaterSummary* t
                   bool bonusAdvance = false);
 void onCampaignLeave();
 void captureBattleLosses();
+void recordRemoteTankLoss();
+bool hasBattleResult();
 bool current(DynamicCampaignSlot& out);
 bool lastReport(LastBattleReport& out);
 bool hasUnshownReport();
