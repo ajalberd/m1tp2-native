@@ -810,7 +810,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
         }
         std::thread([lanState, hosts, defPort, broadcast]() {
             auto found = m1::netproto::ProbeLan(hosts, static_cast<uint16_t>(std::clamp(defPort, 1024, 65535)),
-                                                broadcast, broadcast ? 600 : 450);
+                                                broadcast, M1TP2_BUILD_GIT_SHA, broadcast ? 600 : 450);
             {
                 std::lock_guard<std::mutex> lk(lanState->mtx);
                 lanState->results = std::move(found);
@@ -1584,7 +1584,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             {
                                 std::lock_guard<std::mutex> lk(lanState->mtx);
                                 for (const auto& pr : lanState->results) {
-                                    if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && !pr.locked) {
+                                    if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && !pr.locked && pr.sameBuild) {
                                         joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                         selLanTank = lanWaitTank;
                                                         lanWaitingForLobby = false;
@@ -1618,7 +1618,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         if (ImGui::InputInt("Port", &cfg.netPort))
                             cfg.netPort = std::clamp(cfg.netPort, 1024, 65535);
                         ImGui::Spacing();
-                        ImGui::BeginDisabled(!hasGame);
+                        const bool dynamicMode = cfg.campaignMode == 2;
+                        ImGui::BeginDisabled(!hasGame || !dynamicMode);
                         ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.14f, 0.52f, 0.30f, 1.0f));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.64f, 0.38f, 1.0f));
                         if (ImGui::Button("HOST CO-OP CAMPAIGN", ImVec2(hostColW * 0.90f, S(34.0f)))) {
@@ -1629,8 +1630,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::EndDisabled();
                         ImGui::Spacing();
                         ImGui::PushTextWrapPos(S(14.0f) + hostColW * 0.92f);
-                        ImGui::TextDisabled("Opens the campaign lobby. "
-                                            "Allow port %d (TCP and UDP) in Windows Firewall.", cfg.netPort);
+                        if (!dynamicMode) ImGui::TextDisabled("Co-op plays the Dynamic campaign. Set Mode to Dynamic first.");
+                        else ImGui::TextDisabled("Opens the campaign lobby. "
+                                                 "Allow port %d (TCP and UDP) in Windows Firewall.", cfg.netPort);
                         ImGui::PopTextWrapPos();
                         ImGui::EndGroup();
 
@@ -1677,11 +1679,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             for (int i = 0; i < static_cast<int>(snap.size()); ++i) {
                                 const auto& pr = snap[i];
                                 char row[160];
-                                std::snprintf(row, sizeof(row), "%s  (%u/%u)  |  %s:%u  |  %dms  |  %s  %s##lan%d",
+                                std::snprintf(row, sizeof(row), "%s  (%u/%u)  |  %s:%u  |  %dms  |  %s##lan%d",
                                               pr.name, unsigned(pr.players), unsigned(pr.maxPlayers),
                                               pr.hostIp, unsigned(pr.port), pr.pingMs,
-                                              m1::netproto::CampaignModeLabel(pr.advert.campaignMode),
-                                              pr.locked ? "[IN BATTLE]" : "[LOBBY]", i);
+                                              !pr.sameBuild ? "[DIFFERENT VERSION]" : pr.locked ? "[IN BATTLE]" : "[LOBBY]", i);
                                 bool sel = (selLanIdx == i);
                                 if (ImGui::Selectable(row, sel, ImGuiSelectableFlags_AllowDoubleClick)) {
                                     selLanIdx = i;
@@ -1696,7 +1697,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                             }
                                         }
                                     }
-                                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hasGame) {
+                                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hasGame && pr.sameBuild) {
                                         if (!pr.locked) {
                                             joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                                                 launchChoice = 5;
@@ -1718,13 +1719,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             const auto& pr = snap[selLanIdx];
                             const auto& adv = pr.advert;
                             if (adv.hasCampaign) {
-                                ImGui::TextColored(launcher::sand, "%s  ·  %s  ·  Day %u %02u:00  ·  W/L %u/%u",
-                                                   m1::netproto::CampaignModeLabel(adv.campaignMode),
-                                                   adv.world[0] ? adv.world : "Theater",
+                                ImGui::TextColored(launcher::sand, "%s  ·  Day %u %02u:00  ·  W/L %u/%u",
+                                                   m1::netproto::TheaterLabel(adv),
                                                    unsigned(adv.day), unsigned(adv.hour),
                                                    unsigned(adv.wins), unsigned(adv.losses));
                             }
-                            for (int t = 0; t < 4; ++t) {
+                            if (!pr.sameBuild)
+                                ImGui::TextWrapped("This host runs a different version (%s). You have %s. "
+                                                   "Install the same version on both PCs to play together.",
+                                                   pr.build, M1TP2_BUILD_GIT_SHA);
+                            for (int t = 0; pr.sameBuild && t < 4; ++t) {
                                 if (t > 0) ImGui::SameLine(0.0f, S(6.0f));
                                 const auto& sa = adv.seats[t];
                                 const bool isHostSeat = (t == 0);
@@ -1747,7 +1751,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                 if (chosen) ImGui::PopStyleColor();
                             }
                             ImGui::Spacing();
-                            ImGui::BeginDisabled(!hasGame);
+                            ImGui::BeginDisabled(!hasGame || !pr.sameBuild);
                             const char* jLbl = pr.locked ? "QUEUE FOR NEXT OP (HOST IN BATTLE)" : "JOIN SELECTED SESSION";
                             if (ImGui::Button(jLbl, ImVec2(rightW * 0.55f, S(30.0f)))) {
                                 if (!pr.locked) {

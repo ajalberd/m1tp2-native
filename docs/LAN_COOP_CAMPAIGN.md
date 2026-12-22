@@ -23,9 +23,12 @@ The game's own lobby, briefing, battle and debrief code is unchanged.
    own tank locally. After the debrief the host's campaign save is updated (damage, crew KIA, medals)
    and everyone returns to the Waiting Room for the next battle.
 
-Only the host needs the campaign save. Every player must run the same `m1tp2-native` version, mods,
-and world settings (`ExpandedTowns`, `SmartRoads`, `TreelineSpotting`, `units.json`); Dynamic co-op
-verifies a content checksum before launching each operation.
+Only the host needs the campaign save. Co-op plays the **Dynamic** campaign; a host set to Original 1998
+is sent back to the Waiting Room.
+
+Every player must run the same build and the same mods. The build is checked when joining: the launcher
+marks other hosts as `DIFFERENT VERSION`, and a refused player is told both versions. Maps and unit
+data are checked again by checksum before each operation.
 
 ## Network requirements
 
@@ -79,21 +82,22 @@ host. Joins and leaves become `DPSYS_CREATEPLAYER` (3) / `DPSYS_DESTROYPLAYER` (
 callbacks. If the host drops, clients get `DPSYS_HOST` (0x101), which the Waiting Room shows as
 *HOST DISCONNECTED, SESSION ABORTED*, as in stock.
 
-### Wire protocol (v2)
+### Wire protocol (v4)
 
 UDP discovery: `UdpHeader{ "M1TPLAN1", proto, kind=1 DISCOVER, nonce }` → `UdpOffer{ header kind=2,
-sessionId, tcpPort, players, maxPlayers, locked, name[32] }`.
+sessionId, tcpPort, players, maxPlayers, locked, name[32], CampaignAdvert, build[24] }`. The first 64
+bytes stay the same in every version, so a host on another version can still be named.
 
 TCP frames: `{ u32 len, u32 kind }` + payload.
 
 | kind | dir | payload |
 |---|---|---|
-| 1 HELLO | C→H | `u32 proto, char name[32]` |
+| 1 HELLO | C→H | `u32 proto, char name[32], char build[24]` |
 | 2 WELCOME | H→C | `u32 yourDpid, u32 hostDpid, u32 n, n × {u32 dpid, char name[32]}` |
-| 3 REJECT | H→C | `u32 reason` (1 full, 2 battle in progress, 3 version) |
+| 3 REJECT | H→C | `u32 reason, char build[24]` (1 full, 2 battle in progress, 3 version) |
 | 4 PLAYER_ADD / 5 PLAYER_DEL | H→C | `u32 dpid (+ name[32])` |
 | 6 APP | both | `u32 from, u32 to (0 = all)`, then the stock DirectPlay message (`msg[0]` = game type 0..10) |
-| 7 PING / 8 PONG | both | `u32 tick` (every 2 s; link dropped after 60 s of silence) |
+| 7 PING / 8 PONG | both | `u32 tick, u32 live` (every 2 s, or 1 s with `live` = 1 while running the 3D battle) |
 | 9 BYE | both | — |
 | 10 MISSION | H→C | `u32 transaction, Mission` (Dynamic co-op op, world checksum, custom OPORD & site data) |
 | 11 MISSION_REPLY | C→H | `u32 transaction, u32 accepted` |
@@ -106,6 +110,9 @@ In Dynamic mode, the host remains authoritative over the campaign save (`pltrcd.
 `m1tp2_dynamic_campaign.bin`, `m1tp2_theater_state.bin`, `m1tp2_repairs.bin`) and runs AI for **both**
 sides (`RUNAI: RED` is forced onto the host's battle file so a wingman never hosts enemy AI).
 
+Silence limits: a PC that last reported `live` is dropped after 12 s (a wingman) or 20 s (the host). In
+menus and while loading the limit is 60 s, since the game may not pump the network then.
+
 - Before distributing stock `BattleData`, the host opens the Dynamic operation selector, checks
   every player's Tank 1–4 slot assignment, and sends each wingman a `Mission` payload (`T_MISSION`)
   with a compatibility checksum of resolved world files, effective `UnitTypeTable` data, and map
@@ -114,8 +121,9 @@ sides (`RUNAI: RED` is forced onto the host's battle file so a wingman never hos
   `RUNAI: RED`), mirrors custom landmarks/fortifications (`TOWN 6..10`), and displays the same OPORD
   briefing text.
 - After exiting combat and before debrief scoring (`0x40A2DB → 0x43E140`), each wingman sends
-  `T_FINAL_TANK` with its authoritative tank status (1–3) and 4 crew KIA flags. The host waits for
-  all launched DPIDs before recording debrief/casualties/losses and updating the campaign save. If a
+  `T_FINAL_TANK` with its authoritative tank status (1–3) and 4 crew KIA flags. The host waits up
+  to 15 s for all launched DPIDs. For a wingman who hasn't reported by then it keeps the last state it saw
+  of that tank, and the battle is saved either way. If a
   wingman drops **pre-battle**, the host rolls back the front state and discards the incomplete
   battle.
 - **Disconnect → AI handoff.** If a wingman disconnects mid-battle, the host reclaims that tank
@@ -144,11 +152,14 @@ transport touches and stands in for the stock dispatchers. It checks:
 - a late joiner can't see a locked session
 - leave notifications
 - host-loss signalling (`0x47950C`)
+- a different build is not listed, is refused on a direct join, and both sides are told why
+- a wingman that goes silent in battle is dropped after 12 s
 
 `python tools/run_lan_campaign.py --players 4 --casualty` launches 2–4 isolated game copies over
 loopback, runs two consecutive Dynamic campaign operations with Tank 2 gunner casualty injection,
 and verifies debrief confirmation, crew replacement, host save reload, and unchanged client saves.
-`--drop-tank 2` kills a client mid-battle to verify disconnect → AI handoff and debrief completion.
+`--drop-tank 2` kills a client mid-battle to verify disconnect → AI handoff and debrief completion; add
+`--freeze --seconds 35` to hang it instead. `--mute-tank 3` withholds that client's debrief report.
 
 ## Roadmap
 

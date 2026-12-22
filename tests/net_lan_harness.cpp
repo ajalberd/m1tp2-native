@@ -387,6 +387,53 @@ int RunClient(const char* name, int expectPeers, bool leaveFirst) {
     return g_fail ? 1 : 0;
 }
 
+int g_notices = 0;
+void OnNotice(const char*) { g_notices++; }
+
+// Host for the wrong-version and silent-wingman checks.
+int RunHostSilent() {
+    CHECK(api.Init() == 0, "Init");
+    CHECK(api.HostSession("SILENT", "ALPHA") == 0, "HostSession");
+    CHECK(PumpUntil(30000, [] { return g_notices >= 1; }), "wrong version was not reported to the host");
+    CHECK(g_joins == 0, "wrong version joined");
+    CHECK(PumpUntil(30000, [] { return g_joins >= 1; }), "same version did not join");
+    CHECK(g_notices == 1, "same version reported as different");
+    NetLanSetBattleActive(true);
+    // The wingman is in the battle for 3 s, then goes quiet with its connection still open.
+    const DWORD start = GetTickCount();
+    CHECK(PumpUntil(30000, [] { return g_leaves >= 1; }), "silent wingman never dropped");
+    const DWORD took = GetTickCount() - start;
+    CHECK(took > 12000 && took < 20000, "silent wingman dropped after %lu ms", took);
+    CHECK(g_clientLeftCb == 1, "client-left callback %d", g_clientLeftCb);
+    api.Shutdown();
+    LogPrintf("RESULT silent wingman dropped after %lu ms -> %s\n", took, g_fail ? "FAIL" : "PASS");
+    return g_fail ? 1 : 0;
+}
+
+int RunSilent(const char* name) {
+    CHECK(api.Init() == 0, "Init");
+    CHECK(NetLanJoinDirect("127.0.0.1", 0, name) == 0, "join");
+    const DWORD start = GetTickCount();
+    while (GetTickCount() - start < 3000) { api.DrainHook(); Sleep(5); }
+    Sleep(22000);
+    api.Shutdown();
+    LogPrintf("RESULT silent -> %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail ? 1 : 0;
+}
+
+int RunOtherBuild(const char* name) {
+    CHECK(api.Init() == 0, "Init");
+    int ns = 0;
+    char** sess = nullptr;
+    for (int tries = 0; tries < 10 && !NetLanSawOtherBuild(); ++tries) api.EnumSessions(&ns, &sess);
+    CHECK(ns == 0 && NetLanSawOtherBuild() && g_notices == 1, "other version listed (%d, notices %d)", ns, g_notices);
+    CHECK(NetLanJoinDirect("127.0.0.1", 0, name) != 0, "other version joined");
+    CHECK(g_notices == 2, "rejection not explained (%d)", g_notices);
+    api.Shutdown();
+    LogPrintf("RESULT other version refused -> %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail ? 1 : 0;
+}
+
 int RunLate(const char* name) {
     // Started while the session is locked (battle in progress): must not be listed / joinable.
     CHECK(api.Init() == 0, "Init");
@@ -418,13 +465,24 @@ int main(int argc, char** argv) {
     WriteJmp(0x457890, reinterpret_cast<void*>(&StubDrain));
 
     g_cfg.lanMultiplayer = true;
-    g_cfg.netPort = 47790;
+    std::string mode = argv[1];
+    const bool silentRun = mode == "host-silent" || mode == "silent" || mode == "other-build";
+    g_cfg.netPort = silentRun ? 47791 : 47790;
+    NetLanSetBuild(mode == "other-build" ? "build-b" : "build-a");
+    NetLanSetNoticeCallback(OnNotice);
     api = NetLanGetTestApi();
     g_mainThread = GetCurrentThreadId();
     NetLanSetCampaignCallbacks(ReceiveMission, ResetCampaign);
     NetLanSetClientLeftCallback(OnClientLeft);
 
-    std::string mode = argv[1];
+    if (mode == "host-silent") {
+        std::snprintf(g_role, sizeof(g_role), "HOST2");
+        return RunHostSilent();
+    }
+    if ((mode == "silent" || mode == "other-build") && argc > 2) {
+        std::snprintf(g_role, sizeof(g_role), "%s", argv[2]);
+        return mode == "silent" ? RunSilent(argv[2]) : RunOtherBuild(argv[2]);
+    }
     if (mode == "host") {
         std::snprintf(g_role, sizeof(g_role), "HOST");
         return RunHost(argc > 2 ? std::atoi(argv[2]) : 1);

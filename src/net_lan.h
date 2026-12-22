@@ -22,6 +22,12 @@ void NetLanPump();
 // True while hosting or joined to a LAN session (MP lobby, briefing, 3D battle, debrief).
 bool NetLanSessionActive();
 
+// Build ID compared when joining: only identical builds may play together. Set before any session.
+void NetLanSetBuild(const char* build);
+// Short player-facing messages (version mismatch, session full). Main thread.
+void NetLanSetNoticeCallback(void (*notice)(const char*));
+bool NetLanSawOtherBuild(); // last scan found a host on another version
+
 // Main-thread campaign control. receive validates a borrowed payload during NetLanPump.
 // reset runs on client cancellation, host loss and session teardown.
 void NetLanSetCampaignCallbacks(bool (*receive)(const void*, uint32_t), void (*reset)());

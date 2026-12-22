@@ -15,6 +15,7 @@
 #include "common.h"
 #include "patch.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -76,7 +77,10 @@ constexpr uint32_t kDpidBase      = 0x4D540000u;
 constexpr uint32_t kMaxFrame      = 1u << 20;
 constexpr size_t   kMaxOutBuffer  = 16u << 20;
 constexpr DWORD    kPingIntervalMs   = 2000;
-constexpr DWORD    kTimeoutMs        = 60000;
+constexpr DWORD    kLivePingMs       = 1000;
+constexpr DWORD    kTimeoutMs        = 60000;  // menus and mission loading, where a PC may not pump
+constexpr DWORD    kClientSilentMs   = 12000;  // wingman gone quiet in battle: the AI takes the tank
+constexpr DWORD    kHostSilentMs     = 20000;  // host gone quiet in battle: ends the session, so wait longer
 constexpr DWORD    kDiscoverWindowMs = 1200;
 
 using netproto::UDP_DISCOVER;
@@ -89,14 +93,14 @@ struct FrameHeader { uint32_t len; uint32_t kind; };
 #pragma pack(pop)
 
 enum TcpKind : uint32_t {
-    T_HELLO = 1,       // C->H  u32 proto, char name[32]
+    T_HELLO = 1,       // C->H  u32 proto, char name[32], char build[24]
     T_WELCOME = 2,     // H->C  u32 yourDpid, u32 hostDpid, u32 n, n x {u32 dpid, char name[32]}
-    T_REJECT = 3,      // H->C  u32 reason
+    T_REJECT = 3,      // H->C  u32 reason, char build[24]
     T_PLAYER_ADD = 4,  // H->C  u32 dpid, char name[32]
     T_PLAYER_DEL = 5,  // H->C  u32 dpid
     T_APP = 6,         // both  u32 from, u32 to, payload (stock DirectPlay message, msg[0] = type 0..10)
-    T_PING = 7,        // both  u32 tick
-    T_PONG = 8,        // both  u32 tick (echo)
+    T_PING = 7,        // both  u32 tick, u32 live (1 = sender is running the 3D battle)
+    T_PONG = 8,        // both  echo of the ping
     T_BYE = 9,
     T_MISSION = 10,        // H->C  u32 transaction, opaque per-player payload
     T_MISSION_REPLY = 11,  // C->H  u32 transaction, u32 accepted
@@ -129,6 +133,7 @@ struct Conn {
     DWORD    lastRecv = 0;
     DWORD    lastPing = 0;
     int      pingMs = -1;
+    bool     live = false;      // peer says it is running the 3D battle
 };
 
 struct RosterEntry { uint32_t dpid; char name[kNameLen]; };
@@ -162,6 +167,9 @@ bool        g_autoJoinSet = false;
 char        g_autoJoinAddr[128]{};
 uint16_t    g_autoJoinPort = 0;
 int         g_autoJoinTank = 0;
+char        g_build[netproto::kBuildLen] = "";
+void      (*g_notice)(const char*) = nullptr;
+bool        g_sawOtherBuild = false;
 uint32_t    g_nextMission = 0;
 uint32_t    g_activeMission = 0;
 bool        g_missionFailed = false;
@@ -306,6 +314,51 @@ void QueueFrame(Conn& c, uint32_t kind, const void* a, size_t alen, const void* 
         return;
     }
     FlushOut(c);
+}
+
+void Notice(const char* fmt, ...) {
+    char text[200];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    LogPrintf("[NET] %s\n", text);
+    if (g_notice) g_notice(text);
+}
+
+bool SimLive() {
+    return g_lastDrainTick && GetTickCount() - g_lastDrainTick < 1000;
+}
+
+// Keepalive. Entering or leaving the battle is reported at once, since it changes how long the
+// other side waits before giving up on us.
+void Ping(Conn& c, bool stateChanged) {
+    const DWORD now = GetTickCount();
+    const bool live = SimLive();
+    if (!stateChanged && now - c.lastPing < (live ? kLivePingMs : kPingIntervalMs)) return;
+    c.lastPing = now;
+    const uint32_t msg[2] = { now, live ? 1u : 0u };
+    QueueFrame(c, T_PING, msg, sizeof(msg));
+}
+
+bool LiveChanged() {
+    static bool last = false;
+    const bool live = SimLive(), changed = live != last;
+    last = live;
+    return changed;
+}
+
+void OnPing(Conn& c, const uint8_t* p, uint32_t len) {
+    if (len < 8) return;
+    uint32_t live = 0;
+    std::memcpy(&live, p + 4, 4);
+    c.live = live != 0;
+    QueueFrame(c, T_PONG, p, len);
+}
+
+// Call after RecvInto, so anything that arrived while we were busy counts.
+bool Silent(const Conn& c, DWORD battleMs) {
+    return static_cast<int32_t>(GetTickCount() - c.lastRecv) > static_cast<int32_t>(c.live ? battleMs : kTimeoutMs);
 }
 
 void SendApp(Conn& c, uint32_t from, uint32_t to, const void* data, size_t len) {
@@ -475,16 +528,23 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
             if (c.helloDone || len < 4 + kNameLen) return;
             uint32_t proto = 0;
             std::memcpy(&proto, p, 4);
+            char build[netproto::kBuildLen] = {};
+            if (proto == kProtoVersion && len >= 4 + kNameLen + sizeof(build))
+                std::memcpy(build, p + 4 + kNameLen, sizeof(build) - 1);
             char name[kNameLen];
             CopyName(name, reinterpret_cast<const char*>(p + 4));
             SanitizeName(name);
             uint32_t reason = 0;
-            if (proto != kProtoVersion) reason = REJ_VERSION;
+            if (proto != kProtoVersion || std::strcmp(build, g_build) != 0) reason = REJ_VERSION;
             else if (g_locked) reason = REJ_LOCKED;
             else if (static_cast<int>(g_netRoster.size()) >= kMaxPlayers) reason = REJ_FULL;
             if (reason) {
-                LogPrintf("[NET] Rejecting \"%s\" from %s (reason %u, proto %u)\n", name, AddrStr(c.addr), reason, proto);
-                QueueFrame(c, T_REJECT, &reason, sizeof(reason));
+                LogPrintf("[NET] Rejecting \"%s\" from %s (reason %u, proto %u, build %s)\n", name, AddrStr(c.addr),
+                          reason, proto, build[0] ? build : "unknown");
+                if (reason == REJ_VERSION)
+                    Notice("%s tried to join with a different version (%s). You have %s.", name,
+                           build[0] ? build : "unknown", g_build);
+                QueueFrame(c, T_REJECT, &reason, sizeof(reason), g_build, sizeof(g_build));
                 c.closing = true;
                 return;
             }
@@ -527,7 +587,7 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
             return;
         }
         case T_PING:
-            QueueFrame(c, T_PONG, p, len);
+            OnPing(c, p, len);
             return;
         case T_PONG:
             if (len >= 4) {
@@ -600,7 +660,7 @@ void ClientHandleFrame(uint32_t kind, const uint8_t* p, uint32_t len) {
             return;
         }
         case T_PING:
-            QueueFrame(g_hostConn, T_PONG, p, len);
+            OnPing(g_hostConn, p, len);
             return;
         case T_PONG:
             if (len >= 4) {
@@ -695,6 +755,7 @@ void HostAnswerDiscovery() {
         o.locked = g_locked ? 1 : 0;
         CopyName(o.name, g_sessionName);
         o.advert = g_advert;
+        std::memcpy(o.build, g_build, sizeof(o.build));
         sendto(g_udp, reinterpret_cast<const char*>(&o), sizeof(o), 0,
                reinterpret_cast<const sockaddr*>(&from), sizeof(from));
     }
@@ -791,6 +852,8 @@ std::vector<sockaddr_in> DiscoveryTargets() {
 
 int Discover() {
     g_offers.clear();
+    g_sawOtherBuild = false;
+    std::vector<uint32_t> otherBuilds;
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
         LogPrintf("[NET] discovery socket failed (%d)\n", WSAGetLastError());
@@ -834,10 +897,9 @@ int Discover() {
             sockaddr_in from{};
             int fl = sizeof(from);
             int n = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from), &fl);
-            if (n < static_cast<int>(sizeof(UdpOffer))) break;
+            if (n < 0) break;
             UdpOffer o;
-            std::memcpy(&o, buf, sizeof(o));
-            if (std::memcmp(o.h.magic, kMagic, sizeof(kMagic)) != 0 || o.h.kind != UDP_OFFER || o.h.nonce != req.nonce) continue;
+            if (!netproto::ParseOffer(buf, n, req.nonce, o)) continue;
             bool dup = false;
             for (const auto& e : g_offers) if (e.sessionId == o.sessionId) dup = true;
             if (dup) continue;
@@ -851,13 +913,14 @@ int Discover() {
             CopyName(so.name, o.name);
             SanitizeName(so.name);
             so.advert = o.advert;
-            so.advert.world[sizeof(so.advert.world) - 1] = '\0';
-            so.advert.platoon[sizeof(so.advert.platoon) - 1] = '\0';
-            for (int si = 0; si < 4; ++si)
-                so.advert.seats[si].occupant[sizeof(so.advert.seats[si].occupant) - 1] = '\0';
-            if (o.h.proto != kProtoVersion) {
-                LogPrintf("[NET] Ignoring session \"%s\" at %s (protocol %u, ours %u)\n",
-                          so.name, AddrStr(so.addr), o.h.proto, kProtoVersion);
+            if (!netproto::SameBuild(o, g_build)) {
+                bool told = false;
+                for (uint32_t id : otherBuilds) told |= id == o.sessionId;
+                if (told) continue;
+                otherBuilds.push_back(o.sessionId);
+                g_sawOtherBuild = true;
+                Notice("%s at %s runs a different version (%s). You have %s. Install the same one on both PCs.",
+                       so.name, AddrStr(so.addr), o.build, g_build);
                 continue;
             }
             LogPrintf("[NET] Found session \"%s\" at %s (%d/%d players%s)\n", so.name, AddrStr(so.addr),
@@ -900,7 +963,7 @@ void HostIo() {
     }
     HostAnswerDiscovery();
 
-    DWORD now = GetTickCount();
+    const bool liveChanged = LiveChanged();
     std::vector<uint8_t> payload;
     for (size_t i = 0; i < g_clients.size(); ++i) {
         Conn& c = g_clients[i];
@@ -910,13 +973,11 @@ void HostIo() {
             HostHandleFrame(g_clients[i], kind, payload.data(), static_cast<uint32_t>(payload.size()));
         }
         Conn& cc = g_clients[i];
-        if (!cc.dead && cc.helloDone && now - cc.lastPing >= kPingIntervalMs) {
-            cc.lastPing = now;
-            QueueFrame(cc, T_PING, &now, sizeof(now));
-        }
+        if (!cc.dead && cc.helloDone) Ping(cc, liveChanged);
         FlushOut(cc);
-        if (!cc.dead && static_cast<int32_t>(GetTickCount() - cc.lastRecv) > static_cast<int32_t>(kTimeoutMs)) {
-            LogPrintf("[NET] %s timed out\n", AddrStr(cc.addr));
+        if (!cc.dead && Silent(cc, kClientSilentMs)) {
+            LogPrintf("[NET] %s timed out after %lu ms%s\n", AddrStr(cc.addr), GetTickCount() - cc.lastRecv,
+                      cc.live ? " in battle" : "");
             cc.dead = true;
         }
     }
@@ -940,13 +1001,10 @@ void ClientIo() {
     while (!c.dead && PopFrame(c, kind, payload)) {
         ClientHandleFrame(kind, payload.data(), static_cast<uint32_t>(payload.size()));
     }
-    DWORD now = GetTickCount();
-    if (!c.dead && now - c.lastPing >= kPingIntervalMs) {
-        c.lastPing = now;
-        QueueFrame(c, T_PING, &now, sizeof(now));
-    }
+    const bool liveChanged = LiveChanged();
+    if (!c.dead) Ping(c, liveChanged);
     FlushOut(c);
-    if (!c.dead && static_cast<int32_t>(GetTickCount() - c.lastRecv) > static_cast<int32_t>(kTimeoutMs)) {
+    if (!c.dead && Silent(c, kHostSilentMs)) {
         LogPrintf("[NET] Host timed out\n");
         c.dead = true;
     }
@@ -1215,12 +1273,13 @@ static int JoinOfferImpl(const SessionOffer& offer, const char* playerName) {
     g_hostConn.addr = offer.addr;
     g_hostConn.lastRecv = g_hostConn.lastPing = GetTickCount();
 
-    uint8_t hello[4 + kNameLen] = {};
+    uint8_t hello[4 + kNameLen + netproto::kBuildLen] = {};
     uint32_t proto = kProtoVersion;
     std::memcpy(hello, &proto, 4);
     const char* effName = (g_cfg.netPlayerName[0] && !loopbackOnly()) ? g_cfg.netPlayerName
                         : (playerName && playerName[0] ? playerName : "PLAYER");
     CopyName(reinterpret_cast<char*>(hello + 4), effName);
+    std::memcpy(hello + 4 + kNameLen, g_build, sizeof(g_build));
     QueueFrame(g_hostConn, T_HELLO, hello, sizeof(hello));
 
     DWORD start = GetTickCount();
@@ -1232,15 +1291,29 @@ static int JoinOfferImpl(const SessionOffer& offer, const char* playerName) {
         FD_SET(s, &rs);
         timeval t2{ 0, 100000 };
         select(0, &rs, nullptr, nullptr, &t2);
-        if (!RecvInto(g_hostConn) && g_hostConn.dead) break;
+        // A refusal and the close that follows it can arrive together: read the frame first.
+        RecvInto(g_hostConn);
         uint32_t kind = 0;
-        if (!PopFrame(g_hostConn, kind, payload)) continue;
+        if (!PopFrame(g_hostConn, kind, payload)) {
+            if (g_hostConn.dead) break;
+            continue;
+        }
         if (kind == T_REJECT) {
             uint32_t reason = 0;
             if (payload.size() >= 4) std::memcpy(&reason, payload.data(), 4);
             LogPrintf("[NET] Join: host %s rejected us (reason %u: %s)\n", AddrStr(offer.addr), reason,
                       reason == REJ_FULL ? "session full" : reason == REJ_LOCKED ? "battle in progress" :
                       reason == REJ_VERSION ? "version mismatch" : "unknown");
+            if (reason == REJ_VERSION) {
+                char build[netproto::kBuildLen] = {};
+                if (payload.size() >= 4 + sizeof(build)) std::memcpy(build, payload.data() + 4, sizeof(build) - 1);
+                Notice("The host runs a different version (%s). You have %s. Install the same one on both PCs.",
+                       build[0] ? build : "unknown", g_build);
+            } else if (reason == REJ_FULL) {
+                Notice("That session is full.");
+            } else if (reason == REJ_LOCKED) {
+                Notice("The host is in battle. Join again after the debrief.");
+            }
             CloseConn(g_hostConn, false);
             return static_cast<int>(0x80004005);
         }
@@ -1285,24 +1358,6 @@ int __cdecl Net_JoinSession(uint32_t idx, const char* playerName) {
     if (!EnsureWsa()) return static_cast<int>(0x80004005);
     if (idx >= g_offers.size()) return static_cast<int>(0x80070057);
     return JoinOfferImpl(g_offers[idx], playerName);
-}
-
-int NetLanJoinDirect(const char* hostAddr, uint16_t port, const char* playerName) {
-    if (!EnsureWsa() || !hostAddr || !hostAddr[0]) return static_cast<int>(0x80004005);
-    if (port < 1024) port = NetPort();
-    addrinfo hints{}, *res = nullptr;
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(hostAddr, nullptr, &hints, &res) != 0 || !res) {
-        LogPrintf("[NET] Direct join: could not resolve \"%s\"\n", hostAddr);
-        return static_cast<int>(0x80004005);
-    }
-    SessionOffer offer{};
-    offer.addr = *reinterpret_cast<sockaddr_in*>(res->ai_addr);
-    offer.addr.sin_port = htons(port);
-    freeaddrinfo(res);
-    CopyName(offer.name, hostAddr);
-    return JoinOfferImpl(offer, playerName);
 }
 
 int __cdecl Net_LockSession() {
@@ -1407,6 +1462,37 @@ void NetLanPump() {
 
 bool NetLanSessionActive() {
     return g_role != Role::None;
+}
+
+void NetLanSetBuild(const char* build) {
+    std::memset(g_build, 0, sizeof(g_build));
+    if (build) std::strncpy(g_build, build, sizeof(g_build) - 1);
+}
+
+void NetLanSetNoticeCallback(void (*notice)(const char*)) {
+    g_notice = notice;
+}
+
+int NetLanJoinDirect(const char* hostAddr, uint16_t port, const char* playerName) {
+    if (!EnsureWsa() || !hostAddr || !hostAddr[0]) return static_cast<int>(0x80004005);
+    if (port < 1024) port = NetPort();
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(hostAddr, nullptr, &hints, &res) != 0 || !res) {
+        LogPrintf("[NET] Direct join: could not resolve \"%s\"\n", hostAddr);
+        return static_cast<int>(0x80004005);
+    }
+    SessionOffer offer{};
+    offer.addr = *reinterpret_cast<sockaddr_in*>(res->ai_addr);
+    offer.addr.sin_port = htons(port);
+    freeaddrinfo(res);
+    CopyName(offer.name, hostAddr);
+    return JoinOfferImpl(offer, playerName);
+}
+
+bool NetLanSawOtherBuild() {
+    return g_sawOtherBuild;
 }
 
 void NetLanSetCampaignCallbacks(bool (*receive)(const void*, uint32_t), void (*reset)()) {

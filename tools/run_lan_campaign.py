@@ -4,6 +4,7 @@ Uses real UDP discovery and TCP on loopback only. No installed roster
 or strategic save is used. Logs remain under build/lan-campaign-runs.
 """
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -38,6 +39,12 @@ def prepare(game, binaries, dest):
     (dest / ".campaign-worker").touch()
 
 
+def freeze(proc):
+    """Stop every thread but keep the sockets open, like a hung PC or a pulled cable."""
+    if ctypes.WinDLL("ntdll").NtSuspendProcess(ctypes.c_void_p(int(proc._handle))):
+        raise RuntimeError("Could not freeze the client")
+
+
 def launch(folder, role, port, args, tank):
     env = {k: v for k, v in os.environ.items() if not k.startswith("M1TP2_")}
     env.update(M1TP2_CAMPAIGN_SCRIPT=MENU + (HOST if role == "host" else CLIENT) + BATTLES,
@@ -47,6 +54,8 @@ def launch(folder, role, port, args, tank):
                SDL_AUDIO_DRIVER="dummy")
     if args.casualty:
         env["M1TP2_LAN_CASUALTY"] = "1"
+    if tank == args.mute_tank:
+        env["M1TP2_LAN_MUTE"] = "1"
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
@@ -62,12 +71,20 @@ def main():
     parser.add_argument("--casualty", action="store_true", help="check a remote Tank 2 crew loss at debrief")
     parser.add_argument("--drop-tank", type=int, choices=(2, 3, 4), default=0,
                         help="kill this client mid-battle in op 1 to verify disconnect -> AI handoff")
+    parser.add_argument("--freeze", action="store_true",
+                        help="with --drop-tank: hang the client instead of killing it")
+    parser.add_argument("--mute-tank", type=int, choices=(2, 3, 4), default=0,
+                        help="this client never sends its debrief report; the result must still be saved")
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--keep", action="store_true", help="retain scratch copies")
     args = parser.parse_args()
     if args.drop_tank and args.drop_tank > args.players:
         parser.error("--drop-tank must be <= --players")
+    if args.mute_tank > args.players or (args.mute_tank and args.casualty and args.mute_tank == 2):
+        parser.error("--mute-tank must be a client without the casualty check")
+    if args.freeze and (not args.drop_tank or args.seconds < 30):
+        parser.error("--freeze needs --drop-tank and --seconds 30 or more")
     if not 5 <= args.seconds <= 300 or args.timeout <= 0:
         parser.error("Use 5..300 seconds per battle and a positive timeout")
     output = ROOT / "build" / "lan-campaign-runs"
@@ -111,10 +128,13 @@ def main():
                 )
                 if all_live:
                     time.sleep(2.0)
-                    procs[drop_role].kill()
-                    procs[drop_role].wait()
+                    if args.freeze:
+                        freeze(procs[drop_role])
+                    else:
+                        procs[drop_role].kill()
+                        procs[drop_role].wait()
                     dropped = True
-                    print(f"Dropped {drop_role} (Tank {args.drop_tank}) mid-battle", flush=True)
+                    print(f"{'Froze' if args.freeze else 'Dropped'} {drop_role} (Tank {args.drop_tank}) mid-battle", flush=True)
             if drop_role:
                 if dropped:
                     hlog = host_log.read_text(encoding="cp1252", errors="replace") if host_log.exists() else ""
@@ -162,6 +182,8 @@ def main():
                 elif args.drop_tank and tank == 1:
                     passed &= f"AI took over Tank {args.drop_tank} (" in lines
                     passed &= "[AUTOPILOT] Ending battle 1" in lines
+                    if args.freeze:
+                        passed &= " ms in battle" in lines
                     passed &= "[DYNAMIC] PostBattle " in lines
                     passed &= "[COOP] Host finished operation, return to lobby=1" in lines
                 elif args.drop_tank:
@@ -172,6 +194,8 @@ def main():
                         f"Operation {n} controlling Tank {tank} " in lines for n in (1, 2))
                     if tank == 1:
                         passed &= lines.count("[DYNAMIC] PostBattle ") == 2 and "Reloaded host campaign" in lines
+                        if args.mute_tank:
+                            passed &= lines.count(f"No report from Tank {args.mute_tank} ") == 2
                         if args.casualty:
                             passed &= "Host confirmed remote gunner casualty" in lines
                 if tank != 1:

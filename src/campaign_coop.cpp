@@ -115,11 +115,9 @@ static netproto::CampaignAdvert buildAdvert() {
         adv.hour = static_cast<uint8_t>(std::clamp(slot.clock.hourOfDay(), 0, 23));
         adv.wins = static_cast<uint16_t>(std::clamp(int(slot.lastWins), 0, 65535));
         adv.losses = static_cast<uint16_t>(std::clamp(int(slot.lastLosses), 0, 65535));
-        const char* wname = slot.theaterId == 2 ? "iraq" : slot.theaterId == 3 ? "mold" :
-                            slot.theaterId == 4 ? "poland" : slot.theaterId == 5 ? "vlad" : "poland";
         DirectorBoardState b{};
         CampaignDirectorGetBoard(b);
-        std::snprintf(adv.world, sizeof(adv.world), "%s", b.world[0] ? b.world : wname);
+        std::snprintf(adv.world, sizeof(adv.world), "%s", b.world);
         std::snprintf(adv.platoon, sizeof(adv.platoon), "%.19s", st.sessionName);
     } else if (st.active) {
         std::snprintf(adv.platoon, sizeof(adv.platoon), "%.19s", st.sessionName);
@@ -252,11 +250,11 @@ static int __cdecl autoMenuDialog(void* arg) {
                 return 10 + idx;
             }
             if (++g_autoJoinRefreshCount <= 6) {
-                OverlayShowToast("Looking for host session...", 2500);
+                if (!NetLanSawOtherBuild()) OverlayShowToast("Looking for host session...", 2500);
                 return 3; // refresh
             }
             g_autoJoinActive = false;
-            OverlayShowToast("Could not find host (offline or battle in progress).", 6000);
+            if (!NetLanSawOtherBuild()) OverlayShowToast("Could not find host (offline or battle in progress).", 6000);
             LogPrintf("[COOP] Auto-join did not find target host after %d scans\n", g_autoJoinRefreshCount);
         }
     }
@@ -273,8 +271,8 @@ bool receive(const void* data,uint32_t len) {
     }
     uint32_t local=contentId(m.world);
     if (!local || local!=m.content) {
-        LogPrintf("[COOP] Theater/settings mismatch %08X vs host %08X\n",local,m.content);
-        OverlayShowToast("Co-op blocked. Match the host's world, unit mods, towns, roads and treelines.",7000);
+        LogPrintf("[COOP] Theater/mods mismatch %08X vs host %08X\n",local,m.content);
+        OverlayShowToast("Your maps or mods differ from the host's. Use the same version and mods on both PCs.",7000);
         return false;
     }
     if (!accept(m)) return false;
@@ -395,7 +393,8 @@ static void onClientLeft(uint32_t dpid, const char* name) {
     }
     if (!k) k = seat(dpid); // covers classic non-Dynamic MP too
     if (k < 2 || k > 4) return;
-    const bool duringScore = inScoreWait && peers[k] == dpid;
+    // From leaving the 3D battle until the result is saved, losses are already counted.
+    const bool duringScore = peers[k] == dpid && (inScoreWait || (!inMpSim() && dynamic::hasBattleResult()));
     if (duringScore) {
         // captureBattleLosses() already ran and skipped this tank; preserve its last known loss.
         auto* slots = reinterpret_cast<deploy::SlotResult*>(0x87aa14);
@@ -419,8 +418,9 @@ int __cdecl start(void* camp,void* data) {
     auto distribute=reinterpret_cast<StartFn>(distributeVA);
     bool campaign=generated;
     generated=false;
-    if (!NetLanIsHost() || !campaign || g_cfg.campaignMode!=CAMPAIGN_DYNAMIC ||
-        !camp || static_cast<int*>(camp)[8]!=2) return distribute(camp,data);
+    if (!NetLanIsHost() || !campaign || !camp || static_cast<int*>(camp)[8]!=2) return distribute(camp,data);
+    if (g_cfg.campaignMode!=CAMPAIGN_DYNAMIC)
+        return cancel("Co-op plays the Dynamic campaign. Set Campaign to Dynamic in Settings (Insert).");
     NetLanCancelMission();
     reset();
     if (!installed)
@@ -473,7 +473,7 @@ int __cdecl start(void* camp,void* data) {
             SDL_Delay(2);
         }
         if (NetLanMissionReady()!=1)
-            return cancel("Wingman not ready. Check versions, mods and world settings on all PCs.");
+            return cancel("A wingman is not ready. Use the same version and mods on every PC, then start again.");
     }
     LogPrintf("[COOP] Host launching %s %d %d, seats=%X content=%08X (%d player(s))\n",
               m.world,m.x,m.z,mask,m.content,players.numPlayers);
@@ -489,7 +489,9 @@ int __cdecl start(void* camp,void* data) {
 void __cdecl score() {
     if (wingman) {
         LogPrintf("[COOP] Tank %d final status=%u crew mask=%X\n",myTank,localResult&3,localResult>>2);
-        NetLanSubmitTank(localResult);
+        if (campaign_worker::active() && GetEnvironmentVariableA("M1TP2_LAN_MUTE",nullptr,0))
+            LogPrintf("[AUTOPILOT] Final report withheld\n");
+        else NetLanSubmitTank(localResult);
     }
     if (hosting()) {
         inScoreWait = true;
@@ -504,11 +506,18 @@ void __cdecl score() {
             SDL_Delay(2);
         }
         inScoreWait = false;
-        scored=ready() && NetLanMissionReady()==1;
+        // A late or silent wingman never costs the platoon its battle: use what
+        // the host last saw of that tank.
+        scored=true;
         auto slots=reinterpret_cast<deploy::SlotResult*>(0x87aa14);
-        for (int i=2;i<=4 && scored;++i) if (peers[i]) {
+        for (int i=2;i<=4;++i) if (peers[i]) {
             uint32_t mask=NetLanFinalTank(peers[i]);
             auto& slot=slots[i-1];
+            if (!mask) {
+                LogPrintf("[COOP] No report from Tank %d - keeping host's last state (status=%d)\n",i,slot.status);
+                if (slot.status==3) dynamic::recordRemoteTankLoss();
+                continue;
+            }
             LogPrintf("[COOP] Confirmed Tank %d status=%u crew mask=%X\n",i,mask&3,mask>>2);
             slot.unit=0;
             slot.status=mask&3;
@@ -523,10 +532,8 @@ int __cdecl finish(void* camp,void* data) {
     auto resolve=reinterpret_cast<StartFn>(finishVA);
     if (!owner) return resolve(camp,data);
     NetLanPump();
-    bool hasPeers = false;
-    for (int i=2;i<=4;++i) if (peers[i]) hasPeers = true;
-    if (!scored || owner!=camp || (hasPeers && NetLanMissionReady()!=1) || !dynamic::hasBattleResult()) {
-        cancel("Incomplete co-op battle. Campaign result discarded.");
+    if (!scored || owner!=camp || !dynamic::hasBattleResult()) {
+        cancel("The battle did not finish. Campaign unchanged.");
         return 1;
     }
     rollback=false;
@@ -706,6 +713,7 @@ void install() {
     if (!g_cfg.lanMultiplayer) return;
     NetLanSetCampaignCallbacks(receive,reset);
     NetLanSetClientLeftCallback(onClientLeft);
+    NetLanSetNoticeCallback([](const char* text) { OverlayShowToast(text,8000); });
     NetLanSetSeatRequestCallback(onSeatRequest);
     NetLanSetSeatDeniedCallback(onSeatDenied);
     if (!campaign_worker::active()) {

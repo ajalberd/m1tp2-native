@@ -983,13 +983,11 @@ static void DrawQuickKeysWindow(int winW, int winH) {
 static void DrawCoopSeatBoard(const NetLanStatus& st, bool compact) {
     auto adv = NetLanGetAdvert();
     if (adv.hasCampaign) {
-        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "%s · %s · Day %u %02u:00 · W/L %u/%u",
-                           netproto::CampaignModeLabel(adv.campaignMode),
-                           adv.world[0] ? adv.world : "Theater",
+        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "%s · Day %u %02u:00 · W/L %u/%u",
+                           netproto::TheaterLabel(adv),
                            unsigned(adv.day), unsigned(adv.hour), unsigned(adv.wins), unsigned(adv.losses));
     } else {
-        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "%s Co-op  ·  %s",
-                           netproto::CampaignModeLabel(adv.campaignMode),
+        ImGui::TextColored(ImVec4(0.92f, 0.84f, 0.48f, 1.0f), "Co-op  ·  %s",
                            adv.inBattle ? "IN BATTLE" : "LOBBY");
     }
     if (st.isHost) {

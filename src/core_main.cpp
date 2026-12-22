@@ -302,6 +302,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::campaign_worker::install();
     m1::HitFeedbackInstallHooks();
     m1::RealisticSightInstallHooks();
+    m1::NetLanSetBuild(M1TP2_BUILD_GIT_SHA);
     m1::NetLanInstallHooks();
     m1::coop::install();
     m1::LogPrintf("[CORE] All native replacement hooks installed successfully.\n");

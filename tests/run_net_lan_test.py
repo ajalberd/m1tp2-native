@@ -1,7 +1,8 @@
 """Loopback end-to-end test of the native LAN transport (src/net_lan.cpp).
 
 Builds tests/net_lan_harness.cpp, then runs one host and three clients (tanks 2-4) on 127.0.0.1,
-plus a late joiner that must not see the session once it is locked for battle.
+plus a late joiner that must not see the session once it is locked for battle. A second host on
+another port refuses a different build and drops a wingman that goes silent in battle.
 
     python tests/run_net_lan_test.py [--zig PATH]
 """
@@ -67,6 +68,12 @@ def main():
     threads.append(start(["client", "BRAVO", "2", "1"]))     # leaves first
     threads.append(start(["client", "CHARLIE", "2", "0"]))
     threads.append(start(["client", "DELTA", "2", "0"]))
+
+    threads.append(start(["host-silent"]))
+    time.sleep(0.5)
+    threads.append(start(["other-build", "GOLF"]))
+    procs[-1][1].wait(timeout=60)
+    threads.append(start(["silent", "FOXTROT"]))
 
     # Late joiner: wait until the host has locked the session (battle data sent).
     deadline = time.time() + 30

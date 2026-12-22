@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -8,9 +9,10 @@
 namespace m1::netproto {
 
 constexpr char     kMagic[8]      = { 'M','1','T','P','L','A','N','1' };
-constexpr uint32_t kProtoVersion  = 3;
+constexpr uint32_t kProtoVersion  = 4;
 constexpr int      kMaxPlayers    = 5; // host + 3 wingmen (Tanks 2-4) + optional OPFOR
 constexpr int      kNameLen       = 32;
+constexpr int      kBuildLen      = 24; // build ID, e.g. "1613462" or "1613462-dirty"
 constexpr uint16_t kDefaultPort   = 47710;
 
 enum UdpKind : uint8_t {
@@ -82,13 +84,15 @@ struct UdpOffer {
     uint8_t        pad[3];
     char           name[kNameLen];
     CampaignAdvert advert;
+    char           build[kBuildLen]; // v4. Append only: ParseOffer reads the first 64 bytes of any version.
 };
 #pragma pack(pop)
 
 static_assert(sizeof(SeatAdvert) == 20);
 static_assert(sizeof(CampaignAdvert) == 128);
 static_assert(sizeof(UdpHeader) == 20);
-static_assert(sizeof(UdpOffer) == 192);
+static_assert(sizeof(UdpOffer) == 216);
+static_assert(offsetof(UdpOffer, advert) == 64);
 
 inline bool SeatSelectable(const SeatAdvert& s, bool allowDamaged) {
     if (s.occupied != OCC_OPEN) return false;
@@ -107,11 +111,37 @@ inline const char* SeatStatusLabel(uint8_t st) {
     }
 }
 
-inline const char* CampaignModeLabel(uint8_t mode) {
-    switch (mode) {
-        case 2:  return "Dynamic";
-        default: return "Classic";
+// Theater IDs come from the stock campaign record.
+inline const char* TheaterLabel(const CampaignAdvert& a) {
+    return a.theater == 1 ? "Poland" : a.theater == 4 ? "Iraq" : a.world[0] ? a.world : "Theater";
+}
+
+// Reads a discovery reply. A host on another protocol version still answers, so its name and
+// address can be shown; its campaign and seats can't be read and are left empty.
+inline bool ParseOffer(const uint8_t* buf, int n, uint32_t nonce, UdpOffer& o) {
+    constexpr int prefix = offsetof(UdpOffer, advert);
+    o = UdpOffer{};
+    if (n < prefix) return false;
+    std::memcpy(&o, buf, prefix);
+    if (std::memcmp(o.h.magic, kMagic, sizeof(kMagic)) != 0 || o.h.kind != UDP_OFFER || o.h.nonce != nonce)
+        return false;
+    if (o.h.proto == kProtoVersion) {
+        if (n != static_cast<int>(sizeof(o))) return false;
+        std::memcpy(&o, buf, sizeof(o));
+    } else {
+        std::strcpy(o.build, o.h.proto < kProtoVersion ? "older" : "newer");
     }
+    o.name[kNameLen - 1] = '\0';
+    o.build[kBuildLen - 1] = '\0';
+    o.advert.world[sizeof(o.advert.world) - 1] = '\0';
+    o.advert.platoon[sizeof(o.advert.platoon) - 1] = '\0';
+    for (auto& s : o.advert.seats) s.occupant[sizeof(s.occupant) - 1] = '\0';
+    return true;
+}
+
+// Co-op simulates the same battle on every PC, so only identical builds may play together.
+inline bool SameBuild(const UdpOffer& o, const char* build) {
+    return o.h.proto == kProtoVersion && std::strncmp(o.build, build, kBuildLen - 1) == 0;
 }
 
 } // namespace m1::netproto
@@ -137,6 +167,8 @@ struct ProbeResult {
     uint8_t        maxPlayers = 0;
     uint8_t        locked = 0;
     char           name[kNameLen]{};
+    char           build[kBuildLen]{};
+    bool           sameBuild = false;
     CampaignAdvert advert{};
 };
 
@@ -170,6 +202,7 @@ inline void AddProbeTarget(std::vector<sockaddr_in>& out, uint32_t ipNetOrder, u
 inline std::vector<ProbeResult> ProbeLan(const std::vector<std::string>& directHosts,
                                          uint16_t defaultPort,
                                          bool broadcastLan,
+                                         const char* build,
                                          DWORD windowMs = 450) {
     std::vector<ProbeResult> results;
     WSADATA wd{};
@@ -249,17 +282,8 @@ inline std::vector<ProbeResult> ProbeLan(const std::vector<std::string>& directH
                 int n = recvfrom(s, reinterpret_cast<char*>(buf), sizeof(buf), 0,
                                  reinterpret_cast<sockaddr*>(&from), &fromLen);
                 if (n < 0) break;
-                if (n != static_cast<int>(sizeof(UdpOffer))) continue;
-                UdpOffer o{};
-                std::memcpy(&o, buf, sizeof(o));
-                if (std::memcmp(o.h.magic, kMagic, sizeof(kMagic)) != 0 ||
-                    o.h.proto != kProtoVersion || o.h.kind != UDP_OFFER || o.h.nonce != nonce)
-                    continue;
-                o.name[kNameLen - 1] = '\0';
-                o.advert.world[sizeof(o.advert.world) - 1] = '\0';
-                o.advert.platoon[sizeof(o.advert.platoon) - 1] = '\0';
-                for (int i = 0; i < 4; ++i)
-                    o.advert.seats[i].occupant[sizeof(o.advert.seats[i].occupant) - 1] = '\0';
+                UdpOffer o;
+                if (!ParseOffer(buf, n, nonce, o)) continue;
 
                 bool dup = false;
                 for (auto& existing : results) {
@@ -279,6 +303,8 @@ inline std::vector<ProbeResult> ProbeLan(const std::vector<std::string>& directH
                 pr.maxPlayers = o.maxPlayers;
                 pr.locked = o.locked;
                 std::memcpy(pr.name, o.name, kNameLen);
+                std::memcpy(pr.build, o.build, kBuildLen);
+                pr.sameBuild = SameBuild(o, build);
                 pr.advert = o.advert;
                 results.push_back(pr);
             }
