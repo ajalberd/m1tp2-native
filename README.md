@@ -86,6 +86,12 @@ More in the [campaign guide](docs/CAMPAIGN_GUIDE.md).
 
 Press **U** and the camera goes where the fight is: over the shoulder of a tank about to fire, behind a missile on its way in, on the target as it burns. It picks every angle itself, and your crew keeps fighting. **U** again puts you back in your seat.
 
+### Bail out!
+
+[![Watch crews bail out (MP4, 27 s, 720p, with sound)](docs/previews/v2_crew_bailout_poster.jpg)](docs/previews/v2_crew_bailout.mp4)
+
+When a tank is finished, its crew is not. The survivors climb out of the hatches, jump off the side away from the enemy, run for it and lie flat. Press **Ctrl+B** twice to get your own crew out.
+
 ## Armor, fire and steel
 
 ![A T-72 burns between the pipe racks of a refinery](docs/previews/v2_refinery_fight.jpg)
