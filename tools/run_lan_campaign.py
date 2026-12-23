@@ -246,7 +246,7 @@ def main():
                 lines = dest.read_text(encoding="cp1252", errors="replace")
                 print(f"{role} exit {procs[role].returncode}  {dest}")
                 for line in lines.splitlines():
-                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[RANGE]", "[SPOTTER]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[RANGE]", "[SPOTTER]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[GUNNERY] Mouse", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
                         print(line)
                 if args.drop_tank and tank == args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
@@ -294,7 +294,7 @@ def main():
                         wants += ["[SPOTTER] TARGET, CEASE FIRE", "Voice line V3007+V4016C: loaded"]
                     wants += ["[RANGE] Co-op practice, " + ("host" if tank == 1 else "wingman")]
                     if tank == 1:
-                        wants += ["[COOP] Practice over, campaign"]
+                        wants += ["[COOP] Practice over, campaign", "Mouse step 1, turret control 1, locked 1", "Mouse step 2, turret control 0, locked 0"]
                         passed &= lines.count("Practice left the save files alone") == args.ranges
                     if tank != rejoined:
                         over = re.search(r"practice over, (\d+) impacts, (\d+) damaged, (\d+) destroyed", lines)

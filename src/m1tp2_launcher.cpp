@@ -69,6 +69,7 @@ struct LauncherCfg {
     int   ammoLoad[4]           = {20, 12, 4, 4};
     int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct
     float gunnerMouseSens       = 1.0f;
+    bool  lockMouse             = true;
     bool  commanderVoice        = true;
     bool  radioSubtitles        = true;
     bool  disableJoystick       = true;
@@ -1355,6 +1356,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
                         ImGui::SetNextItemWidth(w);
                         ImGui::SliderFloat("Sensitivity", &cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::Checkbox("(Multi-monitor) Lock mouse to the game while aiming", &cfg.lockMouse);
+                        tip("Click into the gunner's sight to take the turret. The mouse then stays in the game window.\nRight-click lets go of both. So do Alt+Tab, F12, pausing and leaving the sight.\nDirect mouse is always locked while aiming.");
                         ImGui::Spacing();
                         heading("START-UP");
                         ImGui::Checkbox("Skip the intro videos", &cfg.skipIntro);

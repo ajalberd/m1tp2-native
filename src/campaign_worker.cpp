@@ -483,9 +483,33 @@ void checkOrders(unsigned ticks) {
     });
 }
 // The practice range: hits while the targets are protected, then live ones, from the host and from Tank 2.
+// Clicks into the gunner's sight for the turret and out of it again. The mouse lock must follow.
+void checkMouse(unsigned ticks) {
+    static int step;
+    if (ticks<50) { step=0; return; }
+    if (step>=6 || ticks<760u+20*step) return; // left down, left up, look, right down, right up, look
+    int w=0,h=0;
+    SDL_Window* win=nullptr;
+    if (auto** all=SDL_GetWindows(nullptr)) { win=all[0]; SDL_free(all); }
+    if (!win) return;
+    SDL_GetWindowSize(win,&w,&h);
+    if (!step) mem<uint32_t>(addr::g_AppActive)=1; // the test window is hidden and never has the focus
+    if (step%3<2) {
+        const bool down=step%3==0;
+        SDL_Event e{};
+        e.type=down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.windowID=SDL_GetWindowID(win); e.button.button=step>=3 ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+        e.button.down=down; e.button.x=w/2.f; e.button.y=h/2.f;
+        SDL_PushEvent(&e);
+    }
+    else LogPrintf("[AUTOPILOT] Mouse step %d, turret control %d, locked %d, view %d, active %d\n",step/3+1,mem<int>(addr::g_GunnerMouseActive),
+                   (SDL_GetWindowFlags(win)&SDL_WINDOW_MOUSE_GRABBED)!=0,mem<int>(addr::g_CurrentView),mem<int>(addr::g_AppActive));
+    ++step;
+}
 void checkRange(unsigned ticks) {
     if (!range::lan()) return;
-    if (ticks<50) { rangeStep=0; return; }
+    if (ticks<50) { rangeStep=0; checkMouse(ticks); return; }
+    if (combatSeen && tank==1) checkMouse(ticks);
     if (!combatSeen) return;
     auto reds=[](auto visit) {
         const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);

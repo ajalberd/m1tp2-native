@@ -66,6 +66,7 @@ template <class C> void read(C& c, const char* key, const char* val) {
     if (loadout::Load load; is("AmmoLoad") && loadout::parse(val, load)) std::copy_n(load.n, 4, c.ammoLoad);
     if (is("GunnerMouseMode")) c.gunnerMouseMode = std::atoi(val) == 1; // 2 was the 1998 stick
     real("GunnerMouseSens", c.gunnerMouseSens, .25f, 3.f);
+    on("LockMouse", c.lockMouse);
     on("AudioMute", c.audioMute);
     real("AudioMasterVol", c.audioMasterVol, 0.f, 1.f);
     real("AudioMusicVol", c.audioMusicVol, 0.f, 1.f);
@@ -120,9 +121,10 @@ template <class C> void write(FILE* f, const C& c) {
     real("AudioVoiceVol", c.audioVoiceVol);
     num("CommanderVoice", c.commanderVoice);
     num("RadioSubtitles", c.radioSubtitles);
-    note("Controls. GunnerMouseMode: 0 = smooth stick, 1 = direct mouse");
+    note("Controls. GunnerMouseMode: 0 = smooth stick, 1 = direct mouse. LockMouse: 1 = the mouse cannot leave the game while aiming");
     num("GunnerMouseMode", c.gunnerMouseMode);
     real("GunnerMouseSens", c.gunnerMouseSens);
+    num("LockMouse", c.lockMouse);
     num("DisableJoystick", c.disableJoystick);
     str("JoyDeviceName", text(c.joyDeviceName)[0] ? text(c.joyDeviceName) : "Auto");
     num("JoyAxisX", c.joyAxisX);

@@ -853,6 +853,8 @@ static void DrawSettingsWindow() {
             changed |= ImGui::Combo("Gunner mouse", &g_cfg.gunnerMouseMode, "Smooth stick\0Direct\0");
             tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
             changed |= ImGui::SliderFloat("Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            changed |= ImGui::Checkbox("(Multi-monitor) Lock mouse to the game while aiming", &g_cfg.lockMouse);
+            tip("Click into the gunner's sight to take the turret. The mouse then stays in the game window.\nRight-click lets go of both. So do Alt+Tab, F12, pausing and leaving the sight.\nDirect mouse is always locked while aiming.");
             bool stick = !g_cfg.disableJoystick;
             if (ImGui::Checkbox("Use a joystick or gamepad", &stick)) {
                 g_cfg.disableJoystick = !stick;

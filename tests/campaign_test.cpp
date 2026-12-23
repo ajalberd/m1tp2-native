@@ -1222,10 +1222,10 @@ static void checkSettings(const std::filesystem::path& work) {
     const m1::Config fresh{};
     m1::Config c{};
     feed(c,"# note\nDrawDistance = 0\nFoliage3D = 0\nEnhancedDamage = 0\nLanMultiplayer = 0\nGamma = 9\nMSAA = 2\n"
-           "GunnerMouseMode = 2\nCampaignMode = 2\nAmmoLoad = 20 12 4 4\nNetPlayerName = Red One\nNetJoinAddress = \nAudioSfxVol =\n");
+           "GunnerMouseMode = 2\nLockMouse = 0\nCampaignMode = 2\nAmmoLoad = 20 12 4 4\nNetPlayerName = Red One\nNetJoinAddress = \nAudioSfxVol =\n");
     assert(c.foliageMode==fresh.foliageMode);
     assert(c.enhancedDamage==fresh.enhancedDamage && c.lanMultiplayer==fresh.lanMultiplayer);
-    assert(c.gamma==1.6f && c.msaaSamples==2 && c.gunnerMouseMode==0 && c.campaignMode==2 && c.ammoLoad[0]==20);
+    assert(c.gamma==1.6f && c.msaaSamples==2 && c.gunnerMouseMode==0 && fresh.lockMouse && !c.lockMouse && c.campaignMode==2 && c.ammoLoad[0]==20);
     assert(!std::strcmp(c.netPlayerName,"Red One") && !c.netJoinAddress[0] && c.audioSfxVol==fresh.audioSfxVol);
 
     const auto ini=(work/"settings.ini").string(), cfg=(work/"game.cfg").string();

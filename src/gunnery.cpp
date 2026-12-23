@@ -26,6 +26,7 @@ float  g_mouseGameY   = 240.0f;
 double g_rawAccumDx   = 0.0;
 double g_rawAccumDy   = 0.0;
 bool   g_relModeOn    = false;
+bool   g_lockOn       = false;
 
 // Active player gunner state (identified from 0x43594F GPS/GAS sight handler)
 void*  g_playerTankData   = nullptr;
@@ -470,11 +471,15 @@ void GunnerySyncRelativeMouse(SDL_Window* win, bool overlayOpen) {
     int view = mem<int32_t>(addr::g_CurrentView);
     bool inGunnerSight = (g_stats.inGlide3D && (view == 3 || view == 4));
     bool sightCaptured = (mem<uint32_t>(addr::g_GunnerMouseActive) != 0);
-    bool wantRel = (!overlayOpen &&
-                    mem<uint32_t>(addr::g_AppActive) != 0 &&
-                    g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW &&
-                    inGunnerSight &&
-                    sightCaptured);
+    bool aiming = !overlayOpen && mem<uint32_t>(addr::g_AppActive) != 0 && inGunnerSight && sightCaptured;
+    bool wantRel = aiming && g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW;
+    // The smooth stick needs a cursor that moves, so it is only held inside the window.
+    bool wantLock = aiming && g_cfg.lockMouse && !mem<int32_t>(addr::g_GamePaused);
+    if (wantLock != g_lockOn) {
+        g_lockOn = wantLock;
+        if (!SDL_SetWindowMouseGrab(win, wantLock)) LogPrintf("[GUNNERY] Mouse lock failed: %s\n", SDL_GetError());
+        else LogPrintf("[GUNNERY] Mouse %s\n", wantLock ? "locked to the window" : "free");
+    }
     if (wantRel != g_relModeOn) {
         g_relModeOn = wantRel;
         SDL_SetWindowRelativeMouseMode(win, wantRel);

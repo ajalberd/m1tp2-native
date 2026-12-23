@@ -425,6 +425,7 @@ struct Config {
     bool expandedTowns         = true;  // Procedurally expand TOWN 1/2/3 settlements with realistic street grids & urban density
     int  gunnerMouseMode       = GUNNER_PRECISION_STICK;
     float gunnerMouseSens      = 1.0f;  // 0.25x .. 3.00x
+    bool lockMouse             = true;  // keep the cursor in the window while it controls the turret
     int  ballisticLeadMode     = LEAD_SMOOTH_FCS;
     bool keepAmmoAfterAiFire   = true;  // Keep a round selected after the AI gunner fires your tank's gun
     bool reservePoolForShells  = true;  // Keep the last 48 of 512 object slots free of smoke/dust effects
