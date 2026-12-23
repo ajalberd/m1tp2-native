@@ -80,12 +80,19 @@ More in the [campaign guide](docs/CAMPAIGN_GUIDE.md).
 - **Crew calls.** "Identified", "Target!", "He's burning!" Your crew spots, confirms kills and answers orders. Friendly platoons report contacts, losses and artillery on the radio, with optional subtitles.
 - **Every man counts.** Commander, gunner, loader and driver each have ratings that change how the tank fights. They earn experience, and casualties last.
 
+### Action camera
+
+[![Watch the action camera (MP4, 22 s, 720p, with sound)](docs/previews/v2_action_camera_poster.jpg)](docs/previews/v2_action_camera.mp4)
+
+Press **U** and the camera goes where the fight is: over the shoulder of a tank about to fire, behind a missile on its way in, on the target as it burns. It picks every angle itself, and your crew keeps fighting. **U** again puts you back in your seat.
+
 ## Armor, fire and steel
 
 ![A T-72 burns between the pipe racks of a refinery](docs/previews/v2_refinery_fight.jpg)
 
 - **Hits that make sense.** Penetration depends on the round, range, angle and armor zone. Reactive armor wears out panel by panel.
 - **Fires.** A crew may put one out, bail out, or lose the tank to an ammunition cook-off.
+- **Crews on foot.** When a crew gives up its vehicle, the survivors climb out of the hatches, jump down, run away from the enemy and lie flat. Both sides do it, and both players see it in co-op.
 - **Shots land where you aim.** Rounds and laser use each vehicle's true size and heading.
 - **You see the result.** Sabot sparks, HE bursts, muzzle smoke, dust trails and burning wrecks, out past 3 km.
 
@@ -165,7 +172,7 @@ There is no pause in co-op. For VPNs, late joining and troubleshooting see the [
 
 ![Keyboard and gunnery reference](docs/M1TP2_Quickstart_Keys.png)
 
-New in 2.0: **W/S** change speed one step at a time, **N** stops, **Y** switches thermal polarity, **J** sends the commander up or down, and **Ctrl+A** calls the ammo truck once the main objective is taken.
+New in 2.0: **W/S** change speed one step at a time, **N** stops, **Y** switches thermal polarity, **J** sends the commander up or down, **U** switches the action camera on and off, and **Ctrl+A** calls the ammo truck once the main objective is taken.
 
 ## Learn more
 

@@ -1,4 +1,6 @@
 #include "combat_ai.h"
+#include "smoke.h"
+#include "forest_cover.h"
 #include "bunker.h"
 #include "coop_field.h"
 #include "tc_gun.h"
@@ -68,6 +70,15 @@ bool            g_tablesEnhanced = false;
 
 std::unordered_map<uint32_t, int> g_heloShotsSinceRetreat;
 uint32_t g_nightRng = 0xA171C3B5u;
+
+struct SmokeState {
+    uint32_t id = 0;
+    uint32_t lastSmokeTick = 0;
+    uint32_t lastDmg = 0;
+    bool hasSmoke = false;
+    bool hasDmg = false;
+};
+SmokeState g_smokeState[128]{};
 
 static inline float NightRandUnit() {
     g_nightRng ^= g_nightRng << 13;
@@ -642,6 +653,7 @@ static float g_loggedLowVis = -1.f;
 void CombatAIOnMissionStart() {
     g_heloShotsSinceRetreat.clear();
     for (auto& e : g_velCache) e = {};
+    for (auto& s : g_smokeState) s = {};
     g_velLastTick = 0;
     CombatAIApplyTables();
     g_loggedLowVis = -1.f;
@@ -755,6 +767,171 @@ static void __cdecl Hook_AtgmSteer(int32_t mx, int32_t my, int32_t mz,
     }
 }
 
+constexpr uint32_t kPopSmokeFn     = 0x408DF0u;
+constexpr uint32_t kApplyHitSmoke  = 0x409711u;
+
+static SmokeState& FindSmokeState(uint32_t id, uint32_t nowTick) {
+    int empty = -1, oldest = 0;
+    for (int i = 0; i < 128; ++i) {
+        if (g_smokeState[i].id == id) return g_smokeState[i];
+        if (g_smokeState[i].id == 0 && empty < 0) empty = i;
+        if (g_smokeState[i].lastSmokeTick < g_smokeState[oldest].lastSmokeTick) oldest = i;
+    }
+    SmokeState& slot = g_smokeState[empty >= 0 ? empty : oldest];
+    slot = {};
+    slot.id = id;
+    slot.lastSmokeTick = nowTick;
+    return slot;
+}
+
+static bool HasWeaponReach(const uint8_t* td, uint32_t dmg, const uint8_t* shooterTd, int32_t dist) {
+    if (!ValidPtr(td) || !ValidPtr(shooterTd)) return false;
+    const uint32_t targetFlags = *reinterpret_cast<const uint32_t*>(shooterTd + 0x30);
+    const int32_t* wepIds = reinterpret_cast<const int32_t*>(td + 0x34);
+    const int32_t* ammos  = reinterpret_cast<const int32_t*>(td + 0x4C);
+    for (int i = 0; i < 6; ++i) {
+        const int32_t wid = wepIds[i];
+        if (wid < 0 || wid >= kWeaponCount || ammos[i] <= 0) continue;
+        const uint32_t wRow = kWeaponTableAddr + static_cast<uint32_t>(wid) * kWeaponStride;
+        const uint32_t mask = mem<uint32_t>(wRow + 32u);
+        if ((mask & targetFlags) == 0) continue;
+        const int32_t guidance = mem<int32_t>(wRow + 40u);
+        if (guidance == 3 && (dmg & 4u) != 0) continue; // broken laser blocks guidance 3 (0x415BEE)
+        const int32_t minR = mem<int32_t>(wRow + 4u);
+        const int32_t maxR = mem<int32_t>(wRow + 8u);
+        const int32_t effMax = (guidance == 0) ? (maxR + (maxR >> 2)) : maxR;
+        if (dist > minR && dist < effMax) return true;
+    }
+    return false;
+}
+
+extern "C" void __cdecl ApplyHitSmokeEntry(void* veh, int32_t mode, uint32_t projId, int32_t weapon, uint32_t flags) {
+    using PopSmokeFn = void(__cdecl*)(void*, int32_t);
+    using FindFn     = void*(__cdecl*)(uint32_t);
+    using Dist3DFn   = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
+
+    auto* v = static_cast<uint8_t*>(veh);
+    auto* td = ValidPtr(v) ? *reinterpret_cast<uint8_t**>(v + 0x288) : nullptr;
+    if (!ValidPtr(td)) {
+        reinterpret_cast<PopSmokeFn>(kPopSmokeFn)(veh, mode);
+        return;
+    }
+
+    const int32_t now = mem<int32_t>(addr::g_GameTicks);
+    const uint32_t id = *reinterpret_cast<const uint32_t*>(v + 0x00);
+    const int32_t unit = *reinterpret_cast<const int32_t*>(v + 0x74);
+    const uint32_t side = *reinterpret_cast<const uint32_t*>(td + 0x30) & 0xC000u;
+    const uint32_t dmg = *reinterpret_cast<const uint32_t*>(td + 0xB4);
+    const uint32_t banksBefore = *reinterpret_cast<const uint32_t*>(td + 0x13C);
+    const int32_t driveMode = *reinterpret_cast<const int32_t*>(td + 0x14) & 127;
+    const uint32_t targetId = *reinterpret_cast<const uint32_t*>(v + 0x88);
+
+    int aliveCrew = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (*reinterpret_cast<const int32_t*>(td + 0x20 + 4 * i) != -1) ++aliveCrew;
+    }
+    uint32_t totalAmmo = 0;
+    for (int i = 0; i < 6; ++i) {
+        const int32_t wid = *reinterpret_cast<const int32_t*>(td + 0x34 + 4 * i);
+        const int32_t n = *reinterpret_cast<const int32_t*>(td + 0x4C + 4 * i);
+        if (wid >= 0 && wid < kWeaponCount && n > 0) totalAmmo += static_cast<uint32_t>(n);
+    }
+
+    const range::Hit* curHit = range::currentHit();
+    const bool hitMatches = curHit && curHit->vehicle == reinterpret_cast<uint32_t>(veh);
+    uint32_t shooterId = static_cast<uint32_t>(RadioShooterOf(static_cast<int32_t>(projId)));
+    if (!shooterId && hitMatches) shooterId = curHit->owner;
+    const uint8_t* shooter = shooterId ? static_cast<const uint8_t*>(reinterpret_cast<FindFn>(addr::FindObjectById)(shooterId)) : nullptr;
+    if (!ValidPtr(shooter) || *reinterpret_cast<const uint32_t*>(shooter + 0x00) != shooterId) shooter = nullptr;
+
+    SmokeState& st = FindSmokeState(id, static_cast<uint32_t>(now));
+    const bool dmgChanged = !st.hasDmg || dmg != st.lastDmg;
+    st.lastDmg = dmg;
+    st.hasDmg = true;
+
+    smoke::Context c{};
+    c.isPlayer = (id == mem<uint32_t>(addr::g_PlayerVehicleId));
+    c.hasCommander = (*reinterpret_cast<const int32_t*>(td + 0x2C) != -1);
+    c.abandoned = *(td + 0x30) == 0;
+    c.banksLeft = ((banksBefore & 3u) != 3u) && smoke::hasLaunchers(unit);
+    c.hasGunner = (*reinterpret_cast<const int32_t*>(td + 0x28) != -1);
+    c.hasDriver = (*reinterpret_cast<const int32_t*>(td + 0x24) != -1);
+    c.aliveCrew = aliveCrew;
+    c.hasAmmo = (totalAmmo > 0);
+    c.dmg = dmg;
+    c.dmgChanged = dmgChanged;
+    c.onFire = (damage::fireIntensity(veh) > 0.0f) || (hitMatches && curHit->detail.fire != damage::Fire::None);
+    c.hasTarget = (targetId != 0);
+    c.penetrated = hitMatches && (curHit->detail.penetrated || curHit->score > 100);
+    c.splash = ((flags & 4u) != 0) || (hitMatches && curHit->splash);
+    c.sinceLastSmokeTicks = st.hasSmoke ? (now - static_cast<int32_t>(st.lastSmokeTick)) : -1;
+    c.roll = std::clamp(static_cast<int>(NightRandUnit() * 100.0f), 0, 99);
+
+    bool losClear = false, canReach = true;
+    c.pullingBack = (driveMode == 4);
+    if (shooter) {
+        const int32_t vx = *reinterpret_cast<const int32_t*>(v + 0x40);
+        const int32_t vy = *reinterpret_cast<const int32_t*>(v + 0x44);
+        const int32_t vz = *reinterpret_cast<const int32_t*>(v + 0x48);
+        int32_t sx = *reinterpret_cast<const int32_t*>(shooter + 0x40);
+        int32_t sy = *reinterpret_cast<const int32_t*>(shooter + 0x44);
+        int32_t sz = *reinterpret_cast<const int32_t*>(shooter + 0x48);
+        if (!c.pullingBack) {
+            const int32_t gx = *reinterpret_cast<const int32_t*>(v + 0x8C) - vx;
+            const int32_t gz = *reinterpret_cast<const int32_t*>(v + 0x94) - vz;
+            const double sd = std::hypot(static_cast<double>(sx - vx), static_cast<double>(sz - vz));
+            if (sd > 1.0 && (static_cast<double>(gx) * (sx - vx) + static_cast<double>(gz) * (sz - vz)) / sd < -120.0 * 256.0) {
+                c.pullingBack = true;
+            }
+        }
+        const int32_t shooterType = *reinterpret_cast<const int32_t*>(shooter + 0x38);
+        losClear = CoverHasLineOfSight(v, shooter, static_cast<int32_t>(shooterId), shooterType);
+        const uint32_t lastSpotted = *reinterpret_cast<const uint32_t*>(shooter + 0x148);
+        const bool recentlySpotted = (lastSpotted != 0 && (now - static_cast<int32_t>(lastSpotted)) <= 3000);
+        c.knowsShooter = (targetId == shooterId) || losClear || recentlySpotted;
+        c.cantSeeShooter = !losClear && !recentlySpotted && (targetId != shooterId);
+        const uint8_t* sTd = *reinterpret_cast<const uint8_t* const*>(shooter + 0x288);
+        if (ValidPtr(sTd)) {
+            const int32_t dist = reinterpret_cast<Dist3DFn>(kDist3D)(sx - vx, sy - vy, sz - vz);
+            canReach = HasWeaponReach(td, dmg, sTd, dist);
+            c.cantReachShooter = !canReach;
+        }
+    } else {
+        c.unknownThreat = (shooterId == 0);
+    }
+
+    const smoke::Decision dec = smoke::decide(c);
+    if (dec.pop) {
+        reinterpret_cast<PopSmokeFn>(kPopSmokeFn)(veh, mode);
+    }
+    const uint32_t banksAfter = *reinterpret_cast<const uint32_t*>(td + 0x13C);
+    if (banksAfter != banksBefore) {
+        st.lastSmokeTick = static_cast<uint32_t>(now);
+        st.hasSmoke = true;
+    }
+    LogPrintf("[SMOKE] tick=%d id=%u unit=%d side=0x%X pop=%d reason=%s banks=%u->%u dmg=0x%X chg=%d pen=%d fire=%d crew(d=%d,g=%d,c=%d) ammo=%u tgt=%u shooter=%u see=%d reach=%d roll=%d w=%d\n",
+              now, id, unit, side, banksAfter != banksBefore ? 1 : 0, smoke::reasonName(dec.reason),
+              banksBefore, banksAfter, dmg, c.dmgChanged ? 1 : 0, c.penetrated ? 1 : 0, c.onFire ? 1 : 0,
+              c.hasDriver ? 1 : 0, c.hasGunner ? 1 : 0, c.hasCommander ? 1 : 0, totalAmmo,
+              targetId, shooterId, losClear ? 1 : 0, canReach ? 1 : 0, c.roll, weapon);
+}
+
+// Called from ApplyHit (0x409711) replacing PopSmoke(veh, mode).
+// Stack at entry (ApplyHit entry_esp - 0x38): +0x04 veh, +0x08 mode, +0x40 projId, +0x44 weapon,
+// +0x58 flags.
+__attribute__((naked)) static void Hook_ApplyHitPopSmoke() {
+    asm volatile(
+        "pushl 0x58(%%esp)\n\t"  // flags
+        "pushl 0x48(%%esp)\n\t"  // weapon
+        "pushl 0x48(%%esp)\n\t"  // projId
+        "pushl 0x14(%%esp)\n\t"  // mode
+        "pushl 0x14(%%esp)\n\t"  // veh
+        "call _ApplyHitSmokeEntry\n\t"
+        "addl $20, %%esp\n\t"
+        "ret\n\t" ::: "memory"
+    );
+}
+
 void CombatAIInstallHooks() {
     int updates=0;
     for (uint32_t site : {0x42c115u,0x4516bfu})
@@ -774,11 +951,12 @@ void CombatAIInstallHooks() {
     int atgmOk = 0;
     atgmOk += InstallCallVerified(kAtgmWireSite,  kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
     atgmOk += InstallCallVerified(kAtgmLaserSite, kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
+    bool smokeOk = InstallCallVerified(kApplyHitSmoke, kPopSmokeFn, reinterpret_cast<void*>(&Hook_ApplyHitPopSmoke));
     CombatAIApplyTables();
     // Armor-deflection feedback moved to hit_feedback.cpp; AI FireWeapon night dispersion is chained
     // through gunnery.cpp's Hook_AiFireWeapon (which owns all 6 AI FireWeapon call sites).
-    LogPrintf("[COMBAT-AI] Hooks installed: SelectBestWeapon=%d/5, HeloBurst=%s, NightOptics(spot=%d/3, fire=chained), AtgmDrift=%d/2\n",
-              selOk, heloOk ? "OK" : "SKIP", spotOk, atgmOk);
+    LogPrintf("[COMBAT-AI] Hooks installed: SelectBestWeapon=%d/5, HeloBurst=%s, NightOptics(spot=%d/3, fire=chained), AtgmDrift=%d/2, Smoke=%s\n",
+              selOk, heloOk ? "OK" : "SKIP", spotOk, atgmOk, smokeOk ? "OK" : "SKIP");
 }
 
 } // namespace m1

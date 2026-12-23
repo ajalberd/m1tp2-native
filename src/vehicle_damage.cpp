@@ -1,4 +1,5 @@
 #include "vehicle_damage.h"
+#include "bailout.h"
 #include "vehicle_trace.h"
 #include "dynamic_campaign.h"
 #include "campaign_worker.h"
@@ -31,6 +32,9 @@ struct Vehicle {
     int strikes{};
     unsigned adjustedReload{};
     bool lost{}, abandoned{};
+    int crew[4]{};      // as they left an abandoned vehicle
+    unsigned leaveAt{}; // the crew gives up a vehicle that is out of action
+    unsigned leftAt{};
 };
 Vehicle fleet[512];
 unsigned used;
@@ -41,7 +45,7 @@ float cabin;
 uint32_t flashAt;
 bool flashed;
 // Manual bail-out confirmation & minor field track repair state (player vehicle only).
-uint32_t bailConfirmUntil = 0;
+uint32_t bailConfirmUntil = 0, bailConfirmId = 0;
 bool     trackRepairActive = false;
 uint32_t trackRepairStart = 0;
 uint32_t trackRepairDur = 0;
@@ -97,6 +101,32 @@ Vehicle* state(uint32_t p,bool create=true) {
     fleet[used]={id,unit};
     return &fleet[used++];
 }
+bool alive(unsigned td) { return td && mem<uint8_t>(td+0x30); }
+// Nobody takes over from a dead driver or gunner, except the commander who fires for the player.
+// A broken sight only spoils the aim.
+bool outOfAction(unsigned td,bool player) {
+    if (aliveCrewCount(td)<2) return true;
+    bool moves=!(mem<unsigned>(td+0xb4)&3) && mem<int>(td+0x24)!=-1, ammo=false;
+    for (int i=0;i<6;i++) ammo|=mem<unsigned>(td+0x34+4*i)<69 && mem<int>(td+0x4c+4*i)>0;
+    return !moves && !(ammo && (mem<int>(td+0x28)!=-1 || (player && mem<int>(td+0x2c)!=-1)));
+}
+// Shift+F1 to F4 reaches the platoon tanks this PC runs.
+bool anotherTank(unsigned self) {
+    int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        auto p=mem<unsigned>(addr::g_ObjectSlots+4*i),td=data(p);
+        if (!alive(td) || mem<unsigned>(p)==self || !ours(mem<unsigned>(p)) ||
+            (mem<unsigned>(td+0x30)&0xc000)!=0x8000) continue;
+        if (mem<unsigned>(td+0xe8)-1<4) return true;
+    }
+    return false;
+}
+void lossToast(unsigned self,const char* what) {
+    char text[128];
+    std::snprintf(text,sizeof text,"%s%s",what,NetLanSessionActive() ? "" : anotherTank(self) ?
+                  ". Shift+F1 to F4 takes another tank" : ". No tanks left in the platoon");
+    OverlayShowToast(text,4500);
+}
 unsigned now() { return mem<unsigned>(addr::g_GameTicks); }
 void share(const Vehicle& s) {
     if (!NetLanSessionActive() || !ours(s.id)) return;
@@ -106,6 +136,10 @@ void share(const Vehicle& s) {
         r.duration=s.burn.duration; r.zone=uint32_t(std::max(0,s.burn.zone));
     }
     r.lost=s.lost; r.abandoned=s.abandoned; r.wear=s.wear;
+    if (s.abandoned) {
+        r.age=now()-s.leftAt;
+        for (int j=0;j<4;j++) if (s.crew[j]!=-1) r.spare|=1u<<j; // who got out
+    }
     std::memcpy(r.spent,s.panels.spent,sizeof r.spent);
     coop::shareDamage(r);
 }
@@ -168,6 +202,23 @@ void event(unsigned p,const char* name) {
     LogPrintf("[DAMAGE] tick=%u id=%u unit=%d %s\n",now(),mem<unsigned>(p),mem<int>(p+0x74),name);
     auto s=state(p,false);
     range::damageEvent(p,name,s?s->projectile:0);
+}
+// Use the ordinary v1.2 loss notifications, wreck, sounds and tally once.
+// Zero flags disable all three damage channels on this synthetic transition.
+bool lose(unsigned p,unsigned td,Fire how) {
+    ending=p;
+    outcome=how;
+    using Apply=void(__cdecl*)(unsigned,unsigned,int,int,int,int,int,int);
+    reinterpret_cast<Apply>(0x408fc0)(mem<unsigned>(p),0,22,0,256,0,0,0);
+    ending=0;
+    return !alive(td);
+}
+void abandoned(Vehicle& s,unsigned td,bool burning) {
+    s.lost=s.abandoned=true;
+    s.leftAt=now();
+    unsigned out=0;
+    for (int j=0;j<4;j++) if ((s.crew[j]=mem<int>(td+0x20+4*j))!=-1) out|=1u<<j;
+    bailout::leave(s.id,s.unit,out,burning);
 }
 } // namespace
 
@@ -345,6 +396,15 @@ void complete(range::Hit& h,bool dead) {
         s->wear.damage(h.zone,true);
         event(h.vehicle,"fire");
     } else if (d.penetrated) s->wear.damage(h.zone,false);
+    const bool player=s->id==mem<unsigned>(addr::g_PlayerVehicleId);
+    if (auto td=data(h.vehicle); !dead && !s->leaveAt && td && outOfAction(td,player)) {
+        if (player) {
+            OverlayShowToast(aliveCrewCount(td) ? "Your tank is out of action. Ctrl+B to bail out" :
+                                                  "Your crew is lost. Ctrl+B to abandon the tank",4500);
+        } else if (!s->burn.active()) s->projectile=h.projectile;
+        s->leaveAt=now()+400+(d.seed>>8)%501;
+        event(h.vehicle,"out of action");
+    }
     if (d.relayed) LogPrintf("[DAMAGE] Hit from another PC: id=%08X weapon=%d travel=%dm zone=%d score=%d %s\n",s->id,h.weapon,
                              d.travel/256,h.zone,d.score,dead ? "destroyed" : d.penetrated ? "penetrated" : d.rejected ? "stopped by ERA" : "held");
     if (dead || d.penetrated || d.rejected) share(*s);
@@ -519,16 +579,9 @@ void advance(Vehicle& s,unsigned p,unsigned td) {
     if (kind==Fire::Contained || (kind==Fire::Evacuate && !survivors) ||
         (kind==Fire::CookOff && !loaded(td))) kind=Fire::BurnOut;
     unsigned priorDamage=mem<unsigned>(td+0xb4);
-    ending=p;
-    outcome=kind;
-    // Use the ordinary v1.2 loss notifications, wreck, sounds and tally once.
-    // Zero flags disable all three damage channels on this synthetic transition.
-    using Apply=void(__cdecl*)(unsigned,unsigned,int,int,int,int,int,int);
-    reinterpret_cast<Apply>(0x408fc0)(s.id,0,22,0,256,0,0,0);
-    ending=0;
-    if (mem<uint8_t>(td+0x30)) { event(p,"loss failed"); return; }
+    if (!lose(p,td,kind)) { event(p,"loss failed"); return; }
     s.lost=true;
-    s.abandoned=kind==Fire::Evacuate;
+    if (kind==Fire::Evacuate) abandoned(s,td,true);
     share(s);
     RadioOnDelayedLoss(s.id,priorDamage,s.projectile);
     const char* name=s.abandoned ? "abandoned" : kind==Fire::CookOff ? "cookoff" : "burnout";
@@ -539,8 +592,22 @@ void advance(Vehicle& s,unsigned p,unsigned td) {
     if (own) {
         flashed=!s.abandoned;
         flashAt=now();
-        OverlayShowToast(s.abandoned?"Crew evacuated":kind==Fire::CookOff?"Ammunition cook-off":"Vehicle burned out",3400);
+        lossToast(s.id,s.abandoned?"Your crew bailed out of the fire":kind==Fire::CookOff?"Ammunition cook-off":"Your tank burned out");
     }
+}
+// The AI crew leaves a vehicle that is out of action. Player tanks wait for Ctrl+B.
+void giveUp(Vehicle& s,unsigned p,unsigned td) {
+    if (int(now()-s.leaveAt)<0 || s.id==mem<unsigned>(addr::g_PlayerVehicleId)) return;
+    s.leaveAt=0;
+    if (range::protectedVehicle(s.id) || !outOfAction(td,false)) return;
+    unsigned priorDamage=mem<unsigned>(td+0xb4);
+    int survivors=aliveCrewCount(td);
+    if (!lose(p,td,Fire::Evacuate)) { event(p,"loss failed"); return; }
+    abandoned(s,td,false);
+    share(s);
+    RadioOnDelayedLoss(s.id,priorDamage,s.projectile);
+    event(p,"abandoned");
+    LogPrintf("[DAMAGE] id=%u out of action, survivors before=%d after=%d\n",s.id,survivors,aliveCrewCount(td));
 }
 } // namespace
 
@@ -551,7 +618,7 @@ void start() {
     used=flameCount=ending=0;
     linked=flashed=havePrior=false;
     cabin=0;
-    bailConfirmUntil=0;
+    bailConfirmUntil=bailConfirmId=0;
     trackRepairActive=false;
     trackRepairStart=trackRepairDur=trackRepairId=trackRepairDmgBefore=0;
     trackRepairCrewBefore=trackRepairsDone=0;
@@ -587,11 +654,7 @@ void testWear(unsigned p,int zone) {
 }
 void testKill(unsigned p) {
     if (!campaign_worker::active() || !data(p)) return;
-    ending=p;
-    outcome=Fire::BurnOut;
-    using Apply=void(__cdecl*)(unsigned,unsigned,int,int,int,int,int,int);
-    reinterpret_cast<Apply>(0x408fc0)(mem<unsigned>(p),0,22,0,256,0,0,0);
-    ending=0;
+    lose(p,data(p),Fire::BurnOut);
 }
 void requestBailOut() {
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
@@ -603,16 +666,13 @@ void requestBailOut() {
     unsigned p = object(self), td = data(p);
     LogPrintf("[DAMAGE] Ctrl+B tick=%u id=%u alive=%d crew=%d confirm=%d\n", now(), self,
               td ? mem<uint8_t>(td + 0x30) : -1, td ? aliveCrewCount(td) : -1,
-              bailConfirmUntil && now() <= bailConfirmUntil ? 1 : 0);
-    if (!td || !mem<uint8_t>(td + 0x30)) {
-        OverlayShowToast(NetLanSessionActive() ? "This tank is already lost" :
-                         "This tank is already lost. Shift+F1 to F4 takes another", 3600);
-        return;
-    }
+              bailConfirmUntil && bailConfirmId == self && now() <= bailConfirmUntil ? 1 : 0);
+    if (!alive(td)) { lossToast(self, "This tank is already lost"); return; }
     if (range::protectedVehicle(self)) { OverlayShowToast("Vehicle protected in proving grounds", 2200); return; }
     const int survivors = aliveCrewCount(td); // none left still abandons the wreck, so the player gets the next tank
     uint32_t t = now();
-    if (bailConfirmUntil == 0 || t > bailConfirmUntil) {
+    if (bailConfirmUntil == 0 || bailConfirmId != self || t > bailConfirmUntil) {
+        bailConfirmId = self; // the second press counts for the same tank only
         bailConfirmUntil = t + 400; // 4 second confirm window
         OverlayShowToast("Press Ctrl+B again to order crew to bail out", 4000);
         return;
@@ -620,21 +680,15 @@ void requestBailOut() {
     bailConfirmUntil = 0;
     trackRepairActive = false;
     auto s = state(p, true);
+    const bool burning = s && s->burn.active();
     if (s) s->burn = {};
     unsigned priorDamage = mem<unsigned>(td + 0xB4);
-    ending = p;
-    outcome = Fire::Evacuate;
-    using Apply = void(__cdecl*)(unsigned, unsigned, int, int, int, int, int, int);
-    reinterpret_cast<Apply>(0x408fc0)(self, 0, 22, 0, 256, 0, 0, 0);
-    ending = 0;
-    if (mem<uint8_t>(td + 0x30)) { event(p, "bail failed"); return; }
-    if (s) { s->lost = true; s->abandoned = true; share(*s); }
+    if (!lose(p, td, Fire::Evacuate)) { event(p, "bail failed"); return; }
+    if (s) { abandoned(*s, td, burning); share(*s); }
     RadioOnDelayedLoss(self, priorDamage, s ? s->projectile : 0);
     event(p, "manual bailout");
     LogPrintf("[DAMAGE] id=%u manual bailout survivors before=%d after=%d\n", self, survivors, aliveCrewCount(td));
-    if (NetLanSessionActive()) OverlayShowToast(survivors ? "Crew bailed out" : "Tank abandoned", 4500);
-    else OverlayShowToast(survivors ? "Crew bailed out. Shift+F1 to F4 takes another tank"
-                               : "Tank abandoned. Shift+F1 to F4 takes another", 4500);
+    lossToast(self, survivors ? "Crew bailed out" : "Tank abandoned");
 }
 
 void requestTrackRepair() {
@@ -762,18 +816,24 @@ void frame() {
     if (!mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     if (!linked && before.valid) linkPlatoon();
     if (NetLanSessionActive()) followPlatoon();
-    if (bailConfirmUntil && now() > bailConfirmUntil) bailConfirmUntil = 0;
+    if (bailConfirmUntil && (now() > bailConfirmUntil || bailConfirmId != mem<unsigned>(addr::g_PlayerVehicleId) ||
+                             !alive(data(object(bailConfirmId))))) bailConfirmUntil = 0;
     cabin=0;
     flameCount=0;
     for (unsigned i=0;i<used;i++) {
         auto& s=fleet[i];
-        if (s.lost || !s.id) continue;
-        if (!ours(s.id)) { watch(s); continue; }
+        if (!s.id || (s.lost && !s.abandoned)) continue;
+        if (!ours(s.id)) { if (!s.lost) watch(s); continue; }
         unsigned p=object(s.id),td=data(p);
+        if (s.lost) { // the stock code still kills crew with every hit on the wreck, but this crew has left it
+            if (td && !alive(td)) for (int j=0;j<4;j++) if (s.crew[j]!=-1) mem<int>(td+0x20+4*j)=s.crew[j];
+            continue;
+        }
         if (!td || mem<int>(p+0x74)!=s.unit || !mem<uint8_t>(td+0x30)) {
             s.lost=true;
             s.burn={};
         } else if (s.burn.active()) advance(s,p,td);
+        else if (s.leaveAt) giveUp(s,p,td);
     }
     // Player field track repair progress & eligibility prompt.
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
@@ -853,6 +913,8 @@ void hear(const Report& r) {
         *s={r.id,int(r.unit)};
     }
     const bool burning=s->burn.active();
+    // Not for a wreck that was there before this player joined.
+    if (r.abandoned && !s->abandoned && r.age<300) bailout::leave(r.id,int(r.unit),r.spare&15u,burning);
     s->unit=int(r.unit); s->strikes=int(r.strikes); s->wear=r.wear;
     s->lost=r.lost; s->abandoned=r.abandoned;
     std::memcpy(s->panels.spent,r.spent,sizeof r.spent);

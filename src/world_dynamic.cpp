@@ -1,5 +1,6 @@
 #include "bunker.h"
 #include "crewman.h"
+#include "bailout.h"
 #include "tc_gun.h"
 #include "vehicle_trace.h"
 #include "proving_grounds.h"
@@ -2115,9 +2116,31 @@ bool WorldFieldworkConceals(plants::Vec from,plants::Vec to) {
     return false;
 }
 
+bool WorldPoleInPicture(plants::Vec from,plants::Vec subject) {
+    using namespace world_dyn;
+    if (!g_cfg.worldPowerlines || !infra.loaded) return false;
+    const float dx=subject.x-from.x, dz=subject.z-from.z, far2=std::max(1.f,dx*dx+dz*dz);
+    auto covers=[&](const std::vector<PoleInst>& all,float width) {
+        for (const auto& p:all) {
+            if (p.fallTime>0) continue;
+            const float px=p.pos.x-from.x, pz=p.pos.z-from.z, t=(px*dx+pz*dz)/far2;
+            if (t<=0 || t>=.95f) continue;
+            // The nearer the pole, the closer to the line it has to stand to hide the 5 m around the subject.
+            if (std::hypot(px-dx*t,pz-dz*t)<width+2.5f*t) return true;
+        }
+        return false;
+    };
+    const int tx=infra.clampTile(from.x,infra.x0), tz=infra.clampTile(from.z,infra.z0);
+    for (int z=std::max(0,tz-1);z<=std::min(kGrid-1,tz+1);++z) for (int x=std::max(0,tx-1);x<=std::min(kGrid-1,tx+1);++x) {
+        const auto& tile=infra.tiles[z*kGrid+x];
+        if (covers(tile.poles,.3f) || covers(tile.pylons,3) || covers(tile.derricks,3) || covers(tile.pumpjacks,3)) return true;
+    }
+    return false;
+}
+
 bool WorldInfraReady() {
     using namespace world_dyn;
-    if (g_wireProg && !tc_gun::bodies().empty()) return true;
+    if (g_wireProg && (!tc_gun::bodies().empty() || !bailout::parties.empty())) return true;
     if ((!bunker::sites.empty() || !fieldworks::active.empty() || !installations::active.empty()) && g_wireProg) return true;
     return g_poleProg != 0 && g_wireProg != 0 && g_cfg.worldPowerlines && infra.loaded &&
            (infra.totalPylons > 0 || infra.totalPoles > 0 ||
@@ -2665,18 +2688,21 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         if (p<0x10000 || p>=0x80000000 || mem<uint32_t>(p)!=b.id || mem<int>(p+0x38)!=1 || mem<int>(p+0x74)!=0) continue;
         const auto td=mem<uint32_t>(p+0x288);
         if (td<0x10000 || td>=0x80000000 || !mem<uint8_t>(td+0x30)) continue;
-        crewman::Frame hull{{mem<int>(p+0x40)/256.f,mem<int>(p+0x44)/256.f,mem<int>(p+0x48)/256.f},{},{},{}};
+        const auto hull=crewman::hullFrame(p);
         const float reach=1200.f*zoom;
         if (!inFrustum(hull.at,4,5,reach*reach)) continue;
-        uint8_t mat[64]{};
-        reinterpret_cast<shape::BuildRotFn>(0x45918F)(mem<int>(p+0x54),mem<int>(p+0x50),mem<int>(p+0x4c),mat);
-        auto axis=[&](int x,int y,int z) { const auto v=shape::turned(mat,x,y,z); return Vec{float(v.x),float(v.y),float(v.z)}; };
-        hull.right=axis(0x100000,0,0); hull.up=axis(0,0x100000,0); hull.back=axis(0,0,0x100000);
         auto yaw=[&](uint32_t at) { return float(int32_t(mem<uint32_t>(at)-mem<uint32_t>(p+0x4c))*(6.28318530718/4294967296.)); };
         const auto ring=crewman::cupola(hull,yaw(p+0x78),yaw(td+0x128));
         const float dx=eye.x-ring.at.x,dy=eye.y-ring.at.y,dz=eye.z-ring.at.z;
         crewman::mesh(ring,{b.rise,b.aim,b.look},{scene.sky.sun,thermal,night,dry},
                       dx*dx+dy*dy+dz*dz<3600.f*zoom*zoom,g_wireBatch);
+    }
+    for (const auto& party:bailout::parties) if (party.set) for (const auto& man:party.men) {
+        const auto a=bailout::act(man,(mem<uint32_t>(addr::g_GameTicks)-party.start)/100.f,ground);
+        const float reach=1500.f*zoom;
+        if (!a.seen || !inFrustum(a.at,2,3,reach*reach)) continue;
+        const float dx=eye.x-a.at.x,dy=eye.y-a.at.y,dz=eye.z-a.at.z;
+        bailout::mesh(a,party.west,{scene.sky.sun,thermal,night,dry},dx*dx+dy*dy+dz*dz<6400.f*zoom*zoom,ground,g_wireBatch);
     }
     const GLsizei crewVerts=GLsizei(g_wireBatch.size())-fortVerts;
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);

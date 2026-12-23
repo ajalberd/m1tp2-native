@@ -1,4 +1,5 @@
 #include "video_sdl.h"
+#include "action_cam.h"
 #include "proving_grounds.h"
 #include "campaign_worker.h"
 #include "campaign_styles.h"
@@ -678,6 +679,8 @@ int __cdecl Hook_MsgPump() {
                 }
                 if (!ev.key.repeat && mem<uint32_t>(addr::g_RenderMode) != 0 && ev.key.scancode == SDL_SCANCODE_J &&
                     !(ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI))) { tc_gun::nextHatch(); break; }
+                if (!ev.key.repeat && mem<uint32_t>(addr::g_RenderMode) != 0 && ev.key.scancode == SDL_SCANCODE_U && !mem<int>(addr::g_GamePaused) &&
+                    !(ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI))) { action_cam::toggle(); break; }
                 // In 3D battle, stock Pause is Shift+P (plain P & Pause/Break have no other 3D bindings).
                 // Allow pressing plain P or Pause/Break to pause cleanly; pressing any key unpauses natively.
                 if (!ev.key.repeat && mem<uint32_t>(addr::g_RenderMode) != 0 &&

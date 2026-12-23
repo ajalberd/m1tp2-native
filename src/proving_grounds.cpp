@@ -1,4 +1,5 @@
 #include "bunker.h"
+#include "action_cam.h"
 #include "strongpoint.h"
 #include "coop_field.h"
 #include "campaign_worker.h"
@@ -1001,7 +1002,7 @@ unsigned tagCount;
 void drawLabels(int height) {
     unsigned count = tagCount;
     tagCount = 0; // never reuse a projection after a view change
-    if (!count || !live() || !showLabels || mem<int>(addr::g_CurrentView)==2) return;
+    if (!count || !live() || !showLabels || action_cam::on() || mem<int>(addr::g_CurrentView)==2) return;
     int vx,vy,w,h;
     VideoGetViewport(true,vx,vy,w,h);
     float sx=w/640.f, sy=h/480.f, top=float(height-vy-h);
@@ -1105,7 +1106,7 @@ void draw(bool menu, int width, int height) {
             if (line.danger) ImGui::PopStyleColor();
         }
     };
-    if (!menu && active() && g_stats.inGlide3D && feed) {
+    if (!menu && active() && g_stats.inGlide3D && feed && !action_cam::on()) {
         ImGui::SetNextWindowPos({float(width)-12,52},ImGuiCond_Always,{1,0});
         ImGui::SetNextWindowSize({std::min(510.f,width*.49f),0});
         ImGui::SetNextWindowBgAlpha(.77f);

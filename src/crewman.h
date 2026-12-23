@@ -1,5 +1,7 @@
 #pragma once
+#include "common.h"
 #include "foliage_mesh.h"
+#include "vehicle_trace.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -34,6 +36,15 @@ inline Frame moved(Frame f, const float (&m)[3]) {
 inline Frame cupola(const Frame& hull, float turretYaw, float cupolaYaw) {
     Frame f = moved(turned(moved(hull, turretMount), turretYaw), cupolaMount);
     return turned(f, cupolaYaw - turretYaw);
+}
+
+// Where a vehicle of the running battle stands and how it lies.
+inline Frame hullFrame(uint32_t p) {
+    uint8_t m[64]{};
+    reinterpret_cast<shape::BuildRotFn>(0x45918F)(mem<int>(p + 0x54), mem<int>(p + 0x50), mem<int>(p + 0x4c), m);
+    auto axis = [&](int x, int y, int z) { const auto v = shape::turned(m, x, y, z); return Vec{float(v.x), float(v.y), float(v.z)}; };
+    return {{mem<int>(p + 0x40) / 256.f, mem<int>(p + 0x44) / 256.f, mem<int>(p + 0x48) / 256.f},
+            axis(0x100000, 0, 0), axis(0, 0x100000, 0), axis(0, 0, 0x100000)};
 }
 
 struct Pose {

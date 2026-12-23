@@ -282,4 +282,15 @@ bool CoverHasLineOfSight(const uint8_t* observer, const uint8_t* target, int32_t
                            &ex, &ey, &ez, sx, sy, sz, self, 0x10);
     return hit == 0 || hit == targetId;
 }
+
+bool CoverSeesPoint(const float (&from)[3], const float (&to)[3], uint32_t unit) {
+    int e[3], s[3];
+    for (int i = 0; i < 3; ++i) { e[i] = int(to[i] * 256); s[i] = int(from[i] * 256); }
+    auto& struck = mem<uint32_t>(0x4B01D0); // the building the last test ran into
+    const auto kept = struck;
+    const int hit = cover::query(reinterpret_cast<cover::Query>(cover::checkLos), true, false,
+                                 &e[0], &e[1], &e[2], s[0], s[1], s[2], unit, 0x10);
+    struck = kept;
+    return hit == 0 || (unit && hit == mem<int>(unit));
+}
 } // namespace m1

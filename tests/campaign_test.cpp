@@ -3,6 +3,9 @@
 #include "../src/deployment.h"
 #include "../src/bunker.h"
 #include "../src/tc_gun.h"
+#include "../src/action_cam.h"
+#include "../src/bailout.h"
+#include "../src/smoke.h"
 #include "../src/crewman.h"
 #include "../src/coop_field.h"
 #include "../src/net_lan_proto.h"
@@ -387,6 +390,32 @@ static void checkStrongpoints() {
     using namespace m1::bunker;
     assert(effect(22,false)==Effect::Stun && effect(23,false)==Effect::Breach && effect(2,false)==Effect::Breach);
     assert(effect(38,true)==Effect::Stun && effect(40,true)==Effect::Breach && effect(11,true)==Effect::Breach);
+    { // the action camera
+        namespace cam=m1::action_cam; using cam::Director,cam::Cue,cam::Angle;
+        Director d;
+        auto cue=[](cam::Kind k,uint32_t who,uint32_t tick,float dist=0) { Cue c; c.kind=k; c.who=who; c.tick=tick; c.dist=dist; return c; };
+        const uint32_t t=5000;
+        assert(d.over(t) && d.cuts(cue(cam::Kind::Move,1,t),t));                       // anything beats nothing
+        assert(d.score(cue(cam::Kind::Kill,1,t),t)>d.score(cue(cam::Kind::Aim,1,t),t) && d.score(cue(cam::Kind::Aim,1,t),t)>d.score(cue(cam::Kind::Move,1,t),t));
+        assert(d.score(cue(cam::Kind::Kill,1,t,3000),t)<d.score(cue(cam::Kind::Kill,1,t),t) && d.score(cue(cam::Kind::Kill,1,t-400),t)==0); // far and old
+        d.show(cue(cam::Kind::Move,1,t),t);
+        assert(!d.cuts(cue(cam::Kind::Kill,2,t+50),t+50) && d.cuts(cue(cam::Kind::Kill,2,t+120),t+120));   // no flicker
+        d.show(cue(cam::Kind::Kill,2,t+120),t+120);
+        assert(!d.cuts(cue(cam::Kind::Move,3,t+400),t+400) && !d.cuts(cue(cam::Kind::Aim,3,t+400),t+400)); // let it burn
+        assert(d.cuts(cue(cam::Kind::Move,3,t+700),t+700));
+        assert(d.score(cue(cam::Kind::Move,1,t+700),t+700)<d.score(cue(cam::Kind::Move,3,t+700),t+700));   // somebody else's turn
+        d.show(cue(cam::Kind::Aim,3,t+700),t+700);
+        assert(!d.cuts(cue(cam::Kind::Aim,4,t+1000),t+1000));                          // not from one waiting tank to the next
+        d.extend(t+1000,900); assert(!d.over(t+1800) && d.over(t+1900));
+        d.end(t+1100); assert(d.over(t+1100));
+        for (auto k:{cam::Kind::Kill,cam::Kind::Missile,cam::Kind::Aim,cam::Kind::Blast,cam::Kind::Move}) for (bool air:{false,true}) for (unsigned n=0;n<5;++n) assert(!cam::angles(k,air,n).empty());
+        const cam::Vec at{100,10,200}, ahead{0,0,-1};
+        const auto back=cam::frame(Angle::Shoulder,1,at,ahead,0), front=cam::frame(Angle::Front,1,at,ahead,0), other=cam::frame(Angle::Front,-1,at,ahead,0);
+        assert(back.eye.z>at.z+15 && front.eye.z<at.z-15 && std::abs(front.eye.x+other.eye.x-2*at.x)<.01f && front.eye.y>at.y);
+        const auto close=cam::frame(Angle::Front,1,at,ahead,1);
+        assert(cam::length(close.eye-at)<cam::length(front.eye-at) && close.eye.x!=front.eye.x);
+        assert(cam::yaw({0,0,-1})==0 && std::abs(cam::yaw({-1,0,0})-0x40000000)<1000 && std::abs(cam::pitch({0,1,-1})-0x20000000)<1000 && cam::pitch({0,-1,-1})<0);
+    }
     { // the commander's machine gun
         using namespace m1::tc_gun;
         assert(want(35,13,500,false,false)>0 && want(29,1,100,false,false)==0 && want(33,1,100,false,false)==0); // infantry, not tanks or BMPs
@@ -1311,11 +1340,240 @@ static void checkSettings(const std::filesystem::path& work) {
     std::puts("Player settings kept, fixed settings ignored, old settings replaced, game.cfg repaired");
 }
 
+// AI smoke grenades: for a crew that is leaving or cannot fight, not for every hit.
+m1::smoke::Context fighting() {
+    using namespace m1::smoke;
+    Context c{};
+    c.hasCommander = true;
+    c.banksLeft = true;
+    c.hasGunner = true;
+    c.hasDriver = true;
+    c.aliveCrew = 4;
+    c.hasAmmo = true;
+    c.hasTarget = true;
+    c.knowsShooter = true;
+    c.sinceLastSmokeTicks = -1;
+    c.roll = 50;
+    return c;
+}
+
+void checkSmoke() {
+    using namespace m1::smoke;
+    // Hard guards: player tank, dead commander, empty banks never pop.
+    {
+        auto c = fighting();
+        c.isPlayer = true;
+        c.onFire = true;
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::Player);
+    }
+    {
+        auto c = fighting();
+        c.hasCommander = false;
+        c.onFire = true;
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::NoCommander);
+    }
+    {
+        auto c = fighting();
+        c.banksLeft = false;
+        c.onFire = true;
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::NoSmoke);
+    }
+
+    // Fighting crew holds smoke on routine hits, bounces, and track/laser hits.
+    {
+        auto c = fighting();
+        c.dmg = 0x01; // track hit
+        c.dmgChanged = true;
+        c.roll = 0; // even lowest roll
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::CanFight);
+    }
+    {
+        auto c = fighting();
+        c.dmg = 0x19; // prior damage (track + thermal + viewer)
+        c.dmgChanged = false; // repeat 0-damage bounce!
+        c.penetrated = false;
+        c.roll = 0;
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::CanFight);
+    }
+
+    // Emergency cases always pop and bypass bank cooldown.
+    {
+        auto c = fighting();
+        c.onFire = true;
+        c.sinceLastSmokeTicks = 100;
+        auto d = decide(c);
+        assert(d.pop && d.reason == Reason::OnFire);
+    }
+    {
+        auto c = fighting();
+        c.dmg = 0x02; // engine out
+        c.hasGunner = false;
+        c.sinceLastSmokeTicks = 100;
+        assert(isOutOfAction(c.aliveCrew, c.hasDriver, c.hasGunner, c.hasAmmo, c.dmg));
+        auto d = decide(c);
+        assert(d.pop && d.reason == Reason::OutOfAction);
+    }
+    {
+        auto c = fighting();
+        c.aliveCrew = 1; // crew about to bail
+        auto d = decide(c);
+        assert(d.pop && d.reason == Reason::OutOfAction);
+    }
+
+    // Cooldown stops instant double-dumping in non-emergencies.
+    {
+        auto c = fighting();
+        c.pullingBack = true;
+        c.sinceLastSmokeTicks = kCooldownTicks - 1;
+        c.roll = 0;
+        auto d = decide(c);
+        assert(!d.pop && d.reason == Reason::Cooldown);
+        c.sinceLastSmokeTicks = kCooldownTicks;
+        d = decide(c);
+        assert(d.pop && d.reason == Reason::PullingBack);
+    }
+
+    // Cannot shoot back (still mobile) pops smoke.
+    {
+        auto c = fighting();
+        c.hasGunner = false;
+        auto d = decide(c);
+        assert(d.pop && d.reason == Reason::CantShootBack);
+    }
+    {
+        auto c = fighting();
+        c.hasAmmo = false;
+        auto d = decide(c);
+        assert(d.pop && d.reason == Reason::CantShootBack);
+    }
+
+    // Tactical cases: pulling back, unseen shooter, unreachable shooter, unknown threat.
+    {
+        auto c = fighting();
+        c.pullingBack = true;
+        c.roll = 74; assert(decide(c).pop && decide(c).reason == Reason::PullingBack);
+        c.roll = 75; assert(!decide(c).pop && decide(c).reason == Reason::CanFight);
+    }
+    {
+        auto c = fighting();
+        c.cantSeeShooter = true;
+        c.roll = 74; assert(decide(c).pop && decide(c).reason == Reason::CantSeeShooter);
+        c.roll = 75; assert(!decide(c).pop);
+    }
+    {
+        auto c = fighting();
+        c.cantReachShooter = true;
+        c.roll = 69; assert(decide(c).pop && decide(c).reason == Reason::CantReachShooter);
+        c.roll = 70; assert(!decide(c).pop);
+    }
+    {
+        auto c = fighting();
+        c.unknownThreat = true;
+        c.hasTarget = false;
+        c.roll = 54; assert(decide(c).pop && decide(c).reason == Reason::UnknownThreat);
+        c.roll = 55; assert(!decide(c).pop);
+        c.hasTarget = true; // has target to fight -> does not blindly pop
+        c.roll = 0;
+        assert(!decide(c).pop);
+    }
+
+    // Doubtful cases: occasional rather than never.
+    {
+        auto c = fighting();
+        c.penetrated = true;
+        c.dmg = 0x08; // optics hit
+        c.dmgChanged = true;
+        c.roll = 19; assert(decide(c).pop && decide(c).reason == Reason::Doubtful);
+        c.roll = 20; assert(!decide(c).pop && decide(c).reason == Reason::CanFight);
+    }
+    {
+        auto c = fighting();
+        c.penetrated = true;
+        c.dmg = 0;
+        c.roll = 9;  assert(decide(c).pop && decide(c).reason == Reason::Doubtful);
+        c.roll = 10; assert(!decide(c).pop && decide(c).reason == Reason::CanFight);
+    }
+    {
+        auto c = fighting();
+        c.dmg = 0x40; // GPS out, fresh damage, direct hit
+        c.dmgChanged = true;
+        c.splash = false;
+        c.roll = 9;  assert(decide(c).pop && decide(c).reason == Reason::Doubtful);
+        c.roll = 10; assert(!decide(c).pop);
+    }
+
+    {
+        auto c = fighting();
+        c.abandoned = true; // hits on an empty tank
+        c.onFire = true;
+        assert(!decide(c).pop);
+    }
+    assert(hasLaunchers(0) && hasLaunchers(29) && hasLaunchers(32) && !hasLaunchers(42) && !hasLaunchers(5));
+}
+// The crew that climbs out of an abandoned vehicle.
+void checkBailout() {
+    using namespace m1::bailout;
+    namespace cam=m1::action_cam;
+    assert(aboard(0,15)==15 && aboard(29,15)==14 && aboard(42,15)==(1u<<Driver|1u<<Commander) && aboard(0,1u<<Gunner)==1u<<Gunner);
+    auto slope=[](float x,float z){ return .1f*x+.05f*z; };
+    struct Point { Vec at, color; };
+    for (const auto& v : m1::shape::vehicles) for (int turn=0;turn<8;++turn) for (const bool burning : {false,true}) {
+        if (v.hull.top>1000) continue; // aircraft and ships
+        const float a=turn*.785398f, c=std::cos(a), s=std::sin(a);
+        Party p; p.vehicle=16777216u+unsigned(turn); p.unit=v.unit; p.crew=aboard(v.unit,15); p.burning=burning;
+        const Frame hull{{100,slope(100,200),200},{c,0,s},{0,1,0},{-s,0,c}};
+        plan(p,hull,a*2,{0,0,-3},slope,[](Vec,Vec){ return true; });
+        assert(int(p.men.size())==seats(v.unit));
+        const float half=v.hull.halfWidth/256.f;
+        for (const auto& m : p.men) {
+            // Lands beside the hull, not in it, and ends well away from it, on the ground.
+            const Vec d=m.land-hull.at, far_=m.goal-hull.at;
+            assert(std::abs(d.x*hull.right.x+d.z*hull.right.z)>half+.9f);
+            if (std::hypot(far_.x,far_.z)<=20 || far_.z>=0) std::fprintf(stderr,"unit %d turn %d runs %.1f %.1f\n",v.unit,turn,far_.x,far_.z);
+            assert(std::hypot(far_.x,far_.z)>20 && far_.z<0);
+            Vec was{}; bool seen=false;
+            for (float t=0;t<25;t+=.05f) {
+                const auto now=act(m,t,slope);
+                if (!now.seen) { assert(t<=m.delay+.001f); continue; }
+                assert(std::isfinite(now.at.x+now.at.y+now.at.z+now.ahead.x+now.ahead.z));
+                assert(std::abs(dot(now.ahead,now.ahead)-1)<.01f);
+                if (seen) { const Vec step=now.at-was; if (dot(step,step)>=.25f) std::fprintf(stderr,"unit %d at %.2f s: %.2f %.2f %.2f\n",v.unit,t-m.delay,step.x,step.y,step.z); assert(dot(step,step)<.5f*.5f); } // no jumps in the picture
+                was=now.at; seen=true;
+                const auto b=body(now);
+                for (int i : {0,1}) {
+                    assert(std::sqrt(dot(b.knee[i]-b.hip[i],b.knee[i]-b.hip[i]))<.55f && std::sqrt(dot(b.foot[i]-b.knee[i],b.foot[i]-b.knee[i]))<.55f);
+                    assert(std::isfinite(b.elbow[i].x+b.elbow[i].y+b.elbow[i].z+b.hand[i].y+b.toe[i].z));
+                }
+            }
+            const auto end=act(m,25,slope);
+            assert(end.prone==1 && std::hypot(end.at.x-m.goal.x,end.at.z-m.goal.z)<.01f && std::abs(end.at.y-slope(end.at.x,end.at.z))<.01f);
+        }
+    }
+    // Solid things all around: they still get clear of the hull.
+    Party walled; walled.vehicle=16777217; walled.unit=29; walled.crew=14;
+    plan(walled,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}},0,{1,0,0},[](float,float){ return 0.f; },[](Vec,Vec){ return false; });
+    for (const auto& m : walled.men) { const float d=std::hypot(m.goal.x-m.land.x,m.goal.z-m.land.z); assert(d>6 && d<13); }
+    std::vector<Point> out;
+    for (const float t : {.5f,2.f,3.5f,8.f,20.f}) for (const bool thermal : {false,true})
+        mesh(act(walled.men[0],t+walled.men[0].delay,slope),false,Light{{0,1,0},thermal,!thermal,true},true,slope,out);
+    assert(!out.empty() && out.size()%3==0);
+    for (const auto& q : out) assert(std::isfinite(q.at.x+q.at.y+q.at.z) && q.color.x>=0 && q.color.x<=1.01f && q.color.z<=1.01f);
+    // The camera goes along with them, smoothly, and stops.
+    for (float t=0,last=0;t<14;t+=.1f) { const float d=cam::along(t); assert(d>=last && d-last<.8f && d<=24); last=d; }
+    assert(cam::along(2)==0 && cam::along(12)==24);
+}
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
     // The optional argument is a read-only game directory for a real Poland fixture.
     checkVehicleShapes();
+    checkBailout();
+    checkSmoke();
     checkLoadout();
     fs::path game=argc>1 ? fs::absolute(argv[1]) : fs::path{};
     fs::path work=fs::absolute("director-"+std::to_string(GetCurrentProcessId()));

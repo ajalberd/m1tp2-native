@@ -1,4 +1,5 @@
 #include "proving_grounds.h"
+#include "action_cam.h"
 #include "strongpoint.h"
 #include "objectives.h"
 #include "resupply.h"
@@ -970,7 +971,7 @@ static void DrawQuickKeysWindow(int winW, int winH) {
         ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.34f, 1.0f), "Quickstart Controls Summary (docs\\M1TP2_Quickstart_Keys.png not found)");
         ImGui::Separator();
         ImGui::Text("VIEWS:   F1=TC Pit | F2=Gnr Pit | F3=IVIS Map | F4=GPS Sight | F5=Aux | F6=VisBlk | F7=TC Hatch | F8=Chase");
-        ImGui::Text("TANKS:   Shift+F1..F4 = Jump to Tank #1..#4 | F9/F10 = Prev/Next Vehicle (Shift = Platoon)");
+        ImGui::Text("TANKS:   Shift+F1..F4 = Jump to Tank #1..#4 | F9/F10 = Prev/Next Vehicle (Shift = Platoon) | U=Action Camera");
         ImGui::Text("GUNNERY: 1=Sabot 2=HEAT 3=MPAT 4=STAFF 5=Coax | Space=Lase | Enter/LMB=Fire | T=Thermal | Z=10x X=3x");
         ImGui::Text("DRIVE:   Arrows=Drive | A=AutoDrive | S=Stop | C/V/B=Speed | G=Gun->Hull | Shift+G=Hull->Gun");
         ImGui::Text("PLATOON: F=Fire at Will | H=Hold Fire | Shift+W/L/C/V=Wedge/Line/Col/Vee | Bksp=Smoke Gren | /=Smoke Gen");
@@ -1414,7 +1415,7 @@ void OverlayRender(int winW, int winH) {
             hvtToastAlpha = (rem < 2000) ? (static_cast<float>(rem) / 2000.0f) : 1.0f;
         }
     }
-    bool showHvtPill = g_stats.inGlide3D && hvtStatus.active && hvtStatus.total > 0;
+    bool showHvtPill = g_stats.inGlide3D && hvtStatus.active && hvtStatus.total > 0 && !action_cam::on();
 
     RadioSubtitle anySub[1];
     bool showRadioSubs = g_cfg.radioSubtitles && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
@@ -1428,14 +1429,16 @@ void OverlayRender(int winW, int winH) {
         }
     }
 
-    bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals();
+    float shotAlpha = 0;
+    const char* shotText = g_stats.inGlide3D ? action_cam::caption(shotAlpha) : nullptr;
+    bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals() && !action_cam::on();
     bool showSight = RealisticSightActive();
     bool showUpdateModal = (g_updateModalState == 1);
-    bool showCoopTags = coop::hasLabels();
+    bool showCoopTags = coop::hasLabels() && !action_cam::on();
     bool showCoopStrip = NetLanSessionActive() && !g_stats.inGlide3D && !showMissionModal &&
                          !showUpdateModal && !g_open && !campaign_worker::active();
 
-    if (!g_open && !damage::warning() && !range::active() && !range::loading() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
+    if (!g_open && !shotText && !damage::warning() && !range::active() && !range::loading() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
         !showHvtPill && !showHitFx && !showSight && !showCoopStrip && !showCoopTags && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
@@ -1575,6 +1578,12 @@ void OverlayRender(int winW, int winH) {
         if (g_showNet)      DrawNetWindow();
     }
 
+    if (!g_open && shotText) {
+        const float size = std::max(18.f, winH * .026f), x = winW * .05f, y = winH * .88f;
+        auto* dl = ImGui::GetBackgroundDrawList();
+        dl->AddText(nullptr, size, {x + 2, y + 2}, IM_COL32(0, 0, 0, int(170 * shotAlpha)), shotText);
+        dl->AddText(nullptr, size, {x, y}, IM_COL32(236, 230, 214, int(255 * shotAlpha)), shotText);
+    }
     if (!g_open) damage::draw();
     if (!g_open && showCoopTags) coop::drawLabels(winH);
     if (showCoopStrip) DrawCoopLobbyStrip(winW, winH);

@@ -1,4 +1,5 @@
 #include "campaign_worker.h"
+#include "action_cam.h"
 #include "tc_gun.h"
 #include "proving_grounds.h"
 #include "common.h"
@@ -308,6 +309,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     if (m1::RadioInstallHooks()) m1::range::install();
     m1::campaign_worker::install();
     m1::tc_gun::install();
+    m1::action_cam::install();
     m1::HitFeedbackInstallHooks();
     m1::RealisticSightInstallHooks();
     m1::NetLanSetBuild(M1TP2_BUILD_GIT_SHA);

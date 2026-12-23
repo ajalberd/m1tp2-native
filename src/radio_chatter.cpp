@@ -10,6 +10,8 @@
 #include "realistic_sight.h"
 #include "crew.h"
 #include "tc_gun.h"
+#include "action_cam.h"
+#include "bailout.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
 #include "strongpoint.h"
@@ -1180,6 +1182,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
     }
     reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, fx, fy, fz, a6, a7);
     if (v && aliveBefore && int(a2) == tc_gun::weapon) tc_gun::hit(uint32_t(ShooterOf(proj)), !AliveOf(v));
+    if (v && aliveBefore) action_cam::hit(uint32_t(target), uint32_t(ShooterOf(proj)), int(a2), !AliveOf(v));
     if (killRow) {
         *killRow = killChance;
         LogPrintf("[AIRKILL] unit=%u weapon=%u alive=%d\n", Rd<uint32_t>(v,0x74), a2, AliveOf(v));
@@ -1219,7 +1222,7 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
         a1 += off(bunker::scatter * .6f);
     }
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
-    if (g_shellAllocated && Valid(s)) giveAway(s);
+    if (g_shellAllocated && Valid(s)) { giveAway(s); action_cam::shot(uint32_t(g_currentShooter), int(a7)); }
     if (g_shellAllocated && heavy && uint32_t(g_currentShooter) == mem<uint32_t>(addr::g_PlayerVehicleId)) coop::shareHeavyGun(uint32_t(g_currentShooter));
     if (g_shellAllocated && damage::tankRound(int(a7))) coop::shareFlash(uint32_t(g_currentShooter));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
@@ -1404,6 +1407,8 @@ void RadioOnMissionStart() {
     tactics::start();
     crew::start();
     tc_gun::reset();
+    bailout::reset();
+    action_cam::reset();
     damage::start();
     std::memset(g_queue, 0, sizeof(g_queue));
     std::memset(g_projOwners, 0, sizeof(g_projOwners));
@@ -1438,6 +1443,8 @@ void RadioArtilleryImpact(const uint8_t* round) { OnArtilleryImpact(round); }
 void RadioOnMissionEnd() {
     tactics::end();
     tc_gun::reset();
+    bailout::reset();
+    action_cam::reset();
     LogPrintf("[RADIO] Mission summary: %u radio calls made, %u dropped\n", g_radioStats.callsSent, g_radioStats.callsDropped);
 }
 
@@ -1445,7 +1452,9 @@ void RadioOnFrame() {
     tactics::frame();
     crew::frame();
     tc_gun::frame();
+    action_cam::frame();
     damage::frame();
+    bailout::frame();
     if (!FindObject(PlayerId())) return;  // not in a mission scene
     if (!g_rowsInstalled) {
         g_rowsInstalled = true;

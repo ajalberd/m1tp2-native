@@ -162,7 +162,7 @@ def build_image(out_path):
         ("R",   "",            "",           "dim",   1.0),
         ("T",   "Thermal /\nNVG {T}","",     "gun",   1.0),
         ("Y",   "Thermal\nW/B Hot","",       "gun",   1.0),
-        ("U",   "",            "",           "dim",   1.0),
+        ("U",   "Action\nCamera","",         "sys",   1.0),
         ("I",   "Map\nIcons",  "",           "sys",   1.0),
         ("O",   "",            "",           "dim",   1.0),
         ("P",   "",            "S:Pause",    "sys",   1.0),

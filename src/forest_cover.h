@@ -9,4 +9,6 @@ void InstallForestCoverHooks();
 // Impact offset to use for a round that hit outside the stock vehicle box. False for ordinary hits.
 bool CoverLongHit(uint32_t round, uint32_t target, uint32_t& dx, uint32_t& dy, uint32_t& dz);
 bool CoverHasLineOfSight(const uint8_t* observer, const uint8_t* target, int32_t targetId, int32_t targetType);
+// The same for a camera: metres in, the unit at the far end does not count as an obstacle. 0 for none.
+bool CoverSeesPoint(const float (&from)[3], const float (&to)[3], uint32_t unit);
 } // namespace m1
