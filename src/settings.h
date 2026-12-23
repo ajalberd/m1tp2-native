@@ -73,6 +73,7 @@ template <class C> void read(C& c, const char* key, const char* val) {
     real("AudioSfxVol", c.audioSfxVol, 0.f, 1.f);
     real("AudioEngineVol", c.audioEngineVol, 0.f, 1.f);
     real("AudioVoiceVol", c.audioVoiceVol, 0.f, 1.f);
+    on("CommanderGun", c.commanderGun);
     on("CommanderVoice", c.commanderVoice);
     on("RadioSubtitles", c.radioSubtitles);
     on("DisableJoystick", c.disableJoystick);
@@ -125,6 +126,7 @@ template <class C> void write(FILE* f, const C& c) {
     num("GunnerMouseMode", c.gunnerMouseMode);
     real("GunnerMouseSens", c.gunnerMouseSens);
     num("LockMouse", c.lockMouse);
+    num("CommanderGun", c.commanderGun);
     num("DisableJoystick", c.disableJoystick);
     str("JoyDeviceName", text(c.joyDeviceName)[0] ? text(c.joyDeviceName) : "Auto");
     num("JoyAxisX", c.joyAxisX);

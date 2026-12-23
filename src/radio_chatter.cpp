@@ -9,6 +9,7 @@
 #include "spatial_audio.h"
 #include "realistic_sight.h"
 #include "crew.h"
+#include "tc_gun.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
 #include "strongpoint.h"
@@ -1178,6 +1179,7 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
         killChance = std::exchange(*killRow, 100);
     }
     reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, fx, fy, fz, a6, a7);
+    if (v && aliveBefore && int(a2) == tc_gun::weapon) tc_gun::hit(uint32_t(ShooterOf(proj)), !AliveOf(v));
     if (killRow) {
         *killRow = killChance;
         LogPrintf("[AIRKILL] unit=%u weapon=%u alive=%d\n", Rd<uint32_t>(v,0x74), a2, AliveOf(v));
@@ -1203,8 +1205,12 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     g_shellAllocated = false;
     g_currentAmmo = static_cast<int>(a7);
     // a5 is the range on the sight. Leave it alone: every gun, coax included, fires at the lased range.
+    // The .50 cal has a fixed 600 m setting. The commander sets the range to his own target.
+    const bool heavy = int(a7) == tc_gun::weapon && Valid(s);
+    if (heavy) a5 = uint32_t(tc_gun::range(shooterVeh, int(a5)));
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
     if (g_shellAllocated && Valid(s)) giveAway(s);
+    if (g_shellAllocated && heavy) coop::shareHeavyGun(uint32_t(g_currentShooter));
     if (g_shellAllocated && damage::tankRound(int(a7))) coop::shareFlash(uint32_t(g_currentShooter));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
     // Its nested SpawnObject callback confirms the shot survived pool pressure.
@@ -1388,6 +1394,7 @@ void RadioOnDelayedLoss(unsigned id,unsigned priorDamage,unsigned projectile) {
 void RadioOnMissionStart() {
     tactics::start();
     crew::start();
+    tc_gun::reset();
     damage::start();
     std::memset(g_queue, 0, sizeof(g_queue));
     std::memset(g_projOwners, 0, sizeof(g_projOwners));
@@ -1421,12 +1428,14 @@ void RadioArtilleryImpact(const uint8_t* round) { OnArtilleryImpact(round); }
 
 void RadioOnMissionEnd() {
     tactics::end();
+    tc_gun::reset();
     LogPrintf("[RADIO] Mission summary: %u radio calls made, %u dropped\n", g_radioStats.callsSent, g_radioStats.callsDropped);
 }
 
 void RadioOnFrame() {
     tactics::frame();
     crew::frame();
+    tc_gun::frame();
     damage::frame();
     if (!FindObject(PlayerId())) return;  // not in a mission scene
     if (!g_rowsInstalled) {
@@ -1525,4 +1534,8 @@ void RadioOnPauseChanged(bool paused) {
     for (PendingSub& p : g_pendingSubs) if (p.used && p.slot < 0) p.at += d;
 }
 
+void RadioSpawnShell(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_t y, uint32_t z, uint32_t range,
+                     uint32_t shooterVeh, uint32_t weapon, uint32_t moving) {
+    Hook_SpawnShell(yaw, pitch, x, y, z, range, shooterVeh, weapon, moving);
+}
 } // namespace m1

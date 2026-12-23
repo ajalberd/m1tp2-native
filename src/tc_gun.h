@@ -1,0 +1,70 @@
+#pragma once
+#include "tc_spotter.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+// The commander works his .50 cal while the player is in the gunner's sight.
+namespace m1::tc_gun {
+constexpr int weapon = 36;          // "50cal SLAP" in the weapon table
+constexpr float reach = 1100;       // metres, the round itself ends at 1200
+constexpr int keep = 100;           // rounds left for the player's own use of the gun
+
+// How much the commander wants this target, lower is better. Zero: not for a machine gun.
+inline float want(int unitType, int objType, float dist, bool aimsAtUs, bool current) {
+    float w = 0;
+    if (objType == 13) w = .6f;
+    else switch (tc_spotter::classifyUnit(unitType, objType)) {
+        case tc_spotter::TargetClass::Mbt:
+        case tc_spotter::TargetClass::Ifv: return 0;
+        case tc_spotter::TargetClass::Atgm: w = .7f; break;
+        default: w = objType == 14 ? 0.f : 1.f;
+    }
+    return w * (100 + dist) * (aimsAtUs ? .7f : 1.f) * (current ? .7f : 1.f);
+}
+// He sees less far at night and in dust. lowVis: 0 = clear day, 1 = night.
+// On the move he waits for closer targets, down to half the distance at 10 m/s.
+inline float sees(float lowVis, float speed = 0) {
+    return reach * (1 - .4f * std::clamp(lowVis, 0.f, 1.f)) * (1 - .05f * std::clamp(speed, 0.f, 10.f));
+}
+// Half width of his fire in degrees. The mount has no stabilizer, so the tank's own movement costs him most.
+// aim: 0.08 for the best crews, about 1 for green ones. speed and targetSpeed in m/s.
+inline float error(float aim, float speed, float targetSpeed) {
+    return .7f * (.6f + aim) * (1 + .6f * std::min(speed, 15.f)) + .04f * std::min(targetSpeed, 20.f);
+}
+
+// Small arms that infantry turn on a commander who is out of his hatch. reach in metres, times in 1/100 s.
+struct Rifle { int weapon, shots, gap; float reach, spread, risk; };
+inline const Rifle* rifle(int weapon) {
+    static constexpr Rifle all[] = {
+        {62, 3, 11, 300, .5f, .010f}, {66, 3, 11, 300, .5f, .010f},   // M16, AK-74
+        {63, 6, 9, 500, .35f, .020f}, {67, 6, 9, 500, .35f, .020f}};  // SAW, PKM
+    for (const auto& r : all) if (r.weapon == weapon) return &r;
+    return nullptr;
+}
+// Chance that one burst hits him.
+inline float risk(const Rifle& r, float dist, float speed) {
+    return r.risk * std::clamp(200 / std::max(dist, 1.f), .4f, 2.5f) / (1 + .15f * std::min(speed, 15.f));
+}
+enum class Hatch { Auto, Up, Down };
+
+struct V { float x = 0, y = 0, z = 0; };
+// Where to point so that a round meets the target. The round keeps the tank's own speed.
+inline V lead(V to, V target, V own, float speed) {
+    V aim = to;
+    for (int i = 0; i < 2; ++i) {
+        const float t = std::sqrt(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z) / speed;
+        aim = {to.x + (target.x - own.x) * t, to.y, to.z + (target.z - own.z) * t};
+    }
+    return aim;
+}
+constexpr double turn = 4294967296.0 / 6.283185307179586; // game angle units per radian
+inline uint32_t yaw(V d) { return uint32_t(int64_t(std::llround(std::atan2(-d.x, -d.z) * turn))); }
+inline uint32_t pitch(V d) { return uint32_t(int64_t(std::llround(std::atan2(d.y, std::hypot(d.x, d.z)) * turn))); }
+
+void frame();
+void reset();
+void nextHatch();                        // the J key: automatic, up, down
+void hit(uint32_t shooter, bool killed);
+int range(uint32_t shooter, int stock); // the sight setting for the round being fired
+} // namespace m1::tc_gun

@@ -1,0 +1,305 @@
+#include "tc_gun.h"
+#include "bunker.h"
+#include "combat_ai.h"
+#include "common.h"
+#include "crew.h"
+#include "fieldworks.h"
+#include "forest_cover.h"
+#include "diagnostics.h"
+#include "overlay_ui.h"
+#include "proving_grounds.h"
+#include "radio_chatter.h"
+#include "spatial_audio.h"
+#include <vector>
+
+namespace m1::tc_gun {
+namespace {
+constexpr uint32_t burstRequest = 0x416780; // three rounds, as the trigger in the hatch view does
+constexpr int kYaw = 0x128, kPitch = 0x12c, kRounds = 0x130, kBurst = 0x134;
+constexpr double degree = turn * .017453292519943295;
+
+struct Gun {
+    uint32_t tank = 0, target = 0, last = 0, seenAt = 0, readyAt = 0, scanAt = 0, jitterAt = 0;
+    bool visible = false;
+    int bursts = 0, dist = 0, fired = 0, hits = 0, kills = 0, engaged = 0;
+    double yaw = 0, pitch = 0;  // error of the present burst, game angle units
+} gun;
+
+Hatch hatch = Hatch::Auto;
+bool setting = true, warned = false; // the switch in the settings as last seen
+bool out = false;                    // his head is above the hatch
+uint32_t outAt = 0, duckFrom = 0, duckUntil = 0, usedAt = 0;
+int bursts = 0, ducks = 0;
+struct Shooter { uint32_t id, next, shotAt; int left; const Rifle* rifle; };
+std::vector<Shooter> shooters;
+
+bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
+uint32_t data(uint32_t p) { const auto td = mem<uint32_t>(p + 0x288); return valid(td) ? td : 0; }
+uint32_t find(uint32_t id) {
+    const auto p = id ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id) : 0;
+    return valid(p) && mem<uint32_t>(p) == id ? p : 0;
+}
+bool alive(uint32_t p) { const auto td = data(p); return td && mem<uint8_t>(td + 0x30); }
+uint32_t side(uint32_t p) { return mem<uint32_t>(data(p) + 0x30) & 0xc000; }
+V gap(uint32_t from, uint32_t to) {
+    auto d = [&](int o) { return float(mem<int>(to + o) - mem<int>(from + o)) / 256; };
+    return {d(0x40), d(0x44), d(0x48)};
+}
+float length(V v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+template <class F> void objects(F visit) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(p)) continue;
+        const int type = mem<int>(p + 0x38);
+        if ((type == 1 || type == 9 || type == 13 || type == 14) && alive(p)) visit(p, type);
+    }
+}
+bool sight(uint32_t me, uint32_t p) {
+    return CoverHasLineOfSight(reinterpret_cast<const uint8_t*>(me), reinterpret_cast<const uint8_t*>(p),
+                               int(mem<uint32_t>(p)), mem<int>(p + 0x38));
+}
+// One of ours stands close to the line of fire.
+bool friendInWay(uint32_t me, V aim) {
+    const float far = length(aim);
+    const V dir{aim.x / far, aim.y / far, aim.z / far};
+    bool blocked = false;
+    objects([&](uint32_t p, int type) {
+        if (blocked || p == me || side(p) != side(me)) return;
+        const V d = gap(me, p);
+        const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
+        if (along < 0 || along > far + 30) return;
+        const V off{d.x - dir.x * along, d.y - dir.y * along, d.z - dir.z * along};
+        blocked = length(off) < (type == 13 ? 6 : 5) + along * .006f;
+    });
+    return blocked;
+}
+// Firing would give away a tank that is still hidden under its net.
+bool hidden(uint32_t me, uint32_t now) {
+    const fieldworks::Vec at{mem<int>(me + 0x40) / 256.f, 0, mem<int>(me + 0x48) / 256.f};
+    for (const auto& p : fieldworks::active) if (p.under(at) && int32_t(p.revealed - now) <= 0) return true;
+    return false;
+}
+void pick(uint32_t me, uint32_t now, float seeing) {
+    struct Option { uint32_t p; float score; } best[4]{};
+    int n = 0;
+    objects([&](uint32_t p, int type) {
+        if (side(p) == side(me)) return;
+        const float dist = length(gap(me, p));
+        if (dist < 15 || dist > seeing) return;
+        const auto id = mem<uint32_t>(p);
+        float score = want(mem<int>(p + 0x74), type, dist, mem<uint32_t>(p + 0x88) == mem<uint32_t>(me), id == gun.target);
+        if (score <= 0) return;
+        if (const auto* fort = bunker::sites.empty() ? nullptr : bunker::find(id)) {
+            if (fort->destroyed() || fort->suppressed(now)) return;
+            score *= 2; // he can only keep their heads down
+        }
+        int at = n < 4 ? n++ : 3;
+        if (at == 3 && best[3].p && best[3].score <= score) return;
+        for (; at > 0 && best[at - 1].score > score; --at) best[at] = best[at - 1];
+        best[at] = {p, score};
+    });
+    for (int i = 0; i < n; ++i) {
+        if (!sight(me, best[i].p)) continue;
+        const auto id = mem<uint32_t>(best[i].p);
+        if (id != gun.target) {
+            const auto* crew = crew::skills(mem<uint32_t>(me));
+            gun.target = id;
+            gun.readyAt = now + 40 + (crew ? crew->reaction() : 200) / 2;
+            gun.bursts = 0;
+            ++gun.engaged;
+            LogPrintf("[TC GUN] Engaging %s %08X at %.0f m\n", mem<int>(best[i].p + 0x38) == 13 ? "infantry" :
+                      tc_spotter::classLabel(tc_spotter::classifyUnit(mem<int>(best[i].p + 0x74), mem<int>(best[i].p + 0x38))),
+                      id, length(gap(me, best[i].p)));
+        }
+        gun.visible = true;
+        gun.seenAt = now;
+        return;
+    }
+    gun.visible = false;
+    if (now - gun.seenAt > 300) gun.target = 0;
+}
+uint32_t random() { static uint32_t s = 0x9e3779b9; s ^= s << 13; s ^= s >> 17; return s ^= s << 5; }
+double spread() { return (int(random() % 2001) + int(random() % 2001) - 2000) / 2000.; } // -1..1, most near 0
+
+bool working(uint32_t me, uint32_t td) {
+    return td && mem<int>(me + 0x38) == 1 && alive(me) && mem<int>(td + crew::seat(crew::Commander)) != -1;
+}
+const Rifle* armed(uint32_t p) {
+    const auto td = data(p);
+    const Rifle* best = nullptr;
+    for (int i = 0; i < 6; ++i) {
+        const int weapon = mem<int>(td + 0x34 + 4 * i);
+        if (weapon == -1) break;
+        const auto* r = mem<int>(td + 0x4c + 4 * i) > 0 ? rifle(weapon) : nullptr;
+        if (r && (!best || r->reach > best->reach)) best = r;
+    }
+    return best;
+}
+void spend(uint32_t p, const Rifle& r) {
+    const auto td = data(p);
+    for (int i = 0; i < 6; ++i) if (mem<int>(td + 0x34 + 4 * i) == r.weapon) { --mem<int>(td + 0x4c + 4 * i); return; }
+}
+void underFire(uint32_t me, uint32_t now, const Rifle& r, float dist, float speed) {
+    ++bursts;
+    if (random() % 100000 < unsigned(100000 * risk(r, dist, speed)) && !range::protectedVehicle(mem<uint32_t>(me))) {
+        mem<int>(data(me) + crew::seat(crew::Commander)) = -1;
+        mem<int>(me + 0x14c) = 0; // the other PCs hear of it now
+        out = false;
+        LogPrintf("[TC GUN] The commander was hit by small arms at %.0f m\n", dist);
+        OverlayShowToast("Small arms fire has hit your commander.", 6000);
+        return;
+    }
+    if (hatch != Hatch::Auto || mem<int>(addr::g_CurrentView) == 6) {
+        if (!warned) OverlayShowToast("Small arms fire at the hatch. Press J to choose when the commander comes up.", 5000);
+        warned = true;
+        return;
+    }
+    if (int32_t(duckUntil - now) > 0) return;
+    ++ducks;
+    duckFrom = now + 50; // he needs a moment to get down
+    duckUntil = now + 800 + random() % 700;
+    if (!warned) OverlayShowToast("Small arms fire, your commander is down. J: automatic, up or down.", 5000);
+    warned = true;
+}
+// Infantry has no use for rifles against a tank, but a man in the hatch is worth shooting at. The tank's own PC
+// fires these rounds, and the game sends them to the others.
+void smallArms(uint32_t me, uint32_t now, float lowVis) {
+    const float own = std::hypot(mem<int>(me + 0x58) / 256.f, mem<int>(me + 0x60) / 256.f);
+    if (out) objects([&](uint32_t p, int type) {
+        if (type != 13 || side(p) == side(me) || shooters.size() >= 32) return;
+        const auto id = mem<uint32_t>(p);
+        for (const auto& s : shooters) if (s.id == id) return;
+        if (length(gap(me, p)) > 500 || (!bunker::sites.empty() && bunker::find(id))) return;
+        shooters.push_back({id, now + 150 + random() % 250, 0, 0, nullptr}); // they have to notice him
+    });
+    for (auto& s : shooters) {
+        const auto p = find(s.id);
+        if (!p || !alive(p)) { s.id = 0; continue; }
+        const V to = gap(p, me);
+        const float dist = length(to);
+        if (!s.left) {
+            if (int32_t(now - s.next) < 0) continue;
+            s.next = now + 250 + random() % 300;
+            if (!out) { s.id = 0; continue; }
+            s.rifle = armed(p);
+            if (!s.rifle || dist > s.rifle->reach * (1 - .4f * lowVis) || range::holdFire(reinterpret_cast<const void*>(p), false) ||
+                !sight(me, p)) continue;
+            s.left = s.rifle->shots;
+            s.shotAt = now;
+            // One recording is a whole burst.
+            const int sound = mem<int>(0x46ae38 + s.rifle->weapon * 0x70 + 26 * 4);
+            const int at[] = {mem<int>(p + 0x40), mem<int>(p + 0x44) + 256, mem<int>(p + 0x48)};
+            SpatialAudioPlayOneShot(sound, at[0], at[1], at[2]);
+            reinterpret_cast<void(__cdecl*)(int, int, int, int)>(0x458900)(sound, at[0], at[1], at[2]);
+            underFire(me, now, *s.rifle, dist, own);
+        }
+        if (int32_t(now - s.shotAt) < 0) continue;
+        s.shotAt = now + s.rifle->gap;
+        --s.left;
+        spend(p, *s.rifle);
+        const V aim{to.x, to.y + 1.6f, to.z}; // from 1 m up to a head 2.6 m up
+        const double wide = s.rifle->spread * degree;
+        RadioSpawnShell(yaw(aim) + uint32_t(int(spread() * wide)), pitch(aim) + uint32_t(int(spread() * wide)),
+                        mem<uint32_t>(p + 0x40), mem<uint32_t>(p + 0x44) + 256, mem<uint32_t>(p + 0x48),
+                        uint32_t(int(dist * 256)), p, uint32_t(s.rifle->weapon), 0);
+    }
+    std::erase_if(shooters, [](const Shooter& s) { return !s.id; });
+}
+} // namespace
+
+void nextHatch() {
+    if (!mem<uint32_t>(addr::g_PlayerVehicleId)) return;
+    hatch = hatch == Hatch::Auto ? Hatch::Up : hatch == Hatch::Up ? Hatch::Down : Hatch::Auto;
+    LogPrintf("[TC GUN] Hatch setting %d\n", int(hatch));
+    OverlayShowToast(hatch == Hatch::Auto ? "Commander: automatic. Comes up for targets, ducks under fire." :
+                     hatch == Hatch::Up ? "Commander: up. He keeps firing and may be hit." : "Commander: down. The .50 cal stays silent.", 3500);
+}
+void reset() {
+    if (bursts) LogPrintf("[TC GUN] %d burst(s) of small arms at the commander, he ducked %d time(s)\n", bursts, ducks);
+    shooters.clear();
+    hatch = g_cfg.commanderGun ? Hatch::Auto : Hatch::Down;
+    setting = g_cfg.commanderGun;
+    out = warned = false;
+    outAt = duckFrom = duckUntil = usedAt = 0;
+    bursts = ducks = 0;
+    if (gun.engaged) LogPrintf("[TC GUN] The commander took on %d target(s) and fired %d round(s), %d hit(s), %d kill(s)\n", gun.engaged, gun.fired, gun.hits, gun.kills);
+    gun = {};
+}
+void hit(uint32_t shooter, bool killed) {
+    if (!shooter || shooter != gun.tank) return;
+    ++gun.hits;
+    gun.kills += killed;
+}
+int range(uint32_t shooter, int stock) {
+    const int view = mem<int>(addr::g_CurrentView);
+    if (!gun.dist || (view != 3 && view != 4) || mem<uint32_t>(shooter) != gun.tank) return stock;
+    ++gun.fired;
+    return gun.dist;
+}
+void frame() {
+    const int view = mem<int>(addr::g_CurrentView);
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks), id = mem<uint32_t>(addr::g_PlayerVehicleId);
+    if (now < gun.last) reset();
+    const uint32_t dt = std::min(now - gun.last, 20u);
+    gun.last = now;
+    if (!dt || mem<int>(addr::g_GamePaused)) return;
+    const auto me = find(id);
+    const auto td = me ? data(me) : 0;
+    if (setting != g_cfg.commanderGun) hatch = (setting = g_cfg.commanderGun) ? Hatch::Auto : Hatch::Down;
+    if (gun.tank != id) { gun.tank = id; gun.target = 0; shooters.clear(); out = false; duckUntil = 0; }
+    const float lowVis = combat_ai::OpforLowVisFactor(mem<int>(addr::g_SkyPreset), mem<int>(addr::g_WorldNight) != 0,
+                                                     mem<float>(addr::g_SkyFogStart));
+    // In the hatch view the player is the man in the hatch.
+    const bool inSight = view == 3 || view == 4, able = td && working(me, td);
+    const bool wasOut = out;
+    out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && gun.target &&
+                                                                    now - usedAt < 500 && (int32_t(duckUntil - now) <= 0 ||
+                                                                    (out && int32_t(duckFrom - now) > 0))))));
+    if (out && !wasOut) outAt = now;
+    if (able) smallArms(me, now, lowVis);
+    // A tank without a commander has nobody to fire the gun.
+    if (!able || !inSight || hatch == Hatch::Down || mem<int>(td + kRounds) <= keep) {
+        gun.target = 0;
+        gun.dist = 0;
+        return;
+    }
+    if (now >= gun.scanAt) {
+        gun.scanAt = now + 25;
+        pick(me, now, sees(lowVis, std::hypot(mem<int>(me + 0x58) / 256.f, mem<int>(me + 0x60) / 256.f)));
+    }
+    const auto target = find(gun.target);
+    if (!target || !alive(target)) { gun.target = 0; return; }
+
+    auto speed = [](uint32_t p) { return V{mem<int>(p + 0x58) / 256.f, 0, mem<int>(p + 0x60) / 256.f}; };
+    V to = gap(me, target);
+    to.y += (mem<int>(target + 0x38) == 9 ? 0.f : mem<int>(target + 0x38) == 13 ? .8f : 1.3f) - 1.83f; // the gun is 1.83 m up
+    const V own = speed(me), aim = lead(to, speed(target), own, 1200);
+    gun.dist = int(length(aim) * 256);
+    if (now >= gun.jitterAt) {
+        const auto* crew = crew::skills(id);
+        const double wide = error(crew ? crew->aim() : .6f, length(own), length(speed(target))) * degree;
+        gun.jitterAt = now + 16;
+        gun.yaw = spread() * wide;
+        gun.pitch = spread() * wide * .6;
+    }
+    // He swings the gun at 80 degrees a second.
+    const int step = int(.8 * degree * dt);
+    auto swing = [&](int field, uint32_t goal) {
+        const int left = int(goal - mem<uint32_t>(td + field));
+        mem<uint32_t>(td + field) += uint32_t(std::clamp(left, -step, step));
+        return std::abs(double(left)) <= step;
+    };
+    const bool laidYaw = swing(kYaw, yaw(aim) + uint32_t(int(gun.yaw)));
+    const bool laidPitch = swing(kPitch, uint32_t(std::clamp(int(pitch(aim)), int(-10 * degree), int(35 * degree))) + uint32_t(int(gun.pitch)));
+    if (gun.visible) usedAt = now;
+    if (!out || now - outAt < 80 || !laidYaw || !laidPitch || !gun.visible || now < gun.readyAt || mem<int>(td + kBurst) > 0) return;
+    if (friendInWay(me, aim) || hidden(me, now)) return;
+    reinterpret_cast<void(__cdecl*)(uint32_t)>(burstRequest)(me);
+    // Six or nine rounds, then he looks where they went.
+    if (++gun.bursts >= 2 + int(random() % 2)) {
+        gun.bursts = 0;
+        gun.readyAt = now + 90 + random() % 110;
+    }
+}
+} // namespace m1::tc_gun

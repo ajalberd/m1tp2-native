@@ -78,6 +78,8 @@ def launch(folder, role, port, args, tank, rejoin=False):
         env["M1TP2_LAN_RANGE"] = str(args.ranges)
         if tank == 1:
             env["M1TP2_RANGE"] = args.range
+    if args.gun:
+        env["M1TP2_LAN_GUNS"] = "1"
     if args.orders:
         env["M1TP2_LAN_ORDERS"] = "1"
         if tank == 1:  # Tank 2 has a player, so it goes along although it is not asked for
@@ -126,7 +128,11 @@ def main():
     parser.add_argument("--ranges", type=int, choices=(1, 2), default=1, help="with --range: how many of the two battles are practice")
     parser.add_argument("--come-back", action="store_true",
                         help="the client of --leave-tank asks for its tank again and plays the first battle to the end")
+    parser.add_argument("--gun", action="store_true",
+                        help="a practice range where the commander's .50 cal deals with infantry and scouts (--seconds 50)")
     args = parser.parse_args()
+    if args.gun:
+        args.range = args.range or "16,1,0,0,5,0,0,0,1,0;11,2,7,15,0"
     if args.come_back and not args.leave_tank:
         parser.error("--come-back needs --leave-tank")
     if args.drop_tank and args.drop_tank > args.players:
@@ -246,7 +252,7 @@ def main():
                 lines = dest.read_text(encoding="cp1252", errors="replace")
                 print(f"{role} exit {procs[role].returncode}  {dest}")
                 for line in lines.splitlines():
-                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[RANGE]", "[SPOTTER]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[GUNNERY] Mouse", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[RANGE]", "[SPOTTER]", "[TC GUN]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[GUNNERY] Mouse", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
                         print(line)
                 if args.drop_tank and tank == args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
@@ -290,12 +296,16 @@ def main():
                                   f"Confirmed Tank {rejoined} status="],
                               rejoined: ["Asked to join the battle", "Received crews=1"]}.get(tank, [])
                 if args.range:
-                    if tank == 2 and not rejoined:  # it finishes a target that lives on the host's PC
+                    if tank == 2 and not rejoined and not args.gun:  # it finishes a target that lives on the host's PC
                         wants += ["[SPOTTER] TARGET, CEASE FIRE", "Voice line V3007+V4016C: loaded"]
                     wants += ["[RANGE] Co-op practice, " + ("host" if tank == 1 else "wingman")]
                     if tank == 1:
-                        wants += ["[COOP] Practice over, campaign", "Mouse step 1, turret control 1, locked 1", "Mouse step 2, turret control 0, locked 0"]
+                        wants += ["[COOP] Practice over, campaign"]
+                        if not args.gun:
+                            wants += ["Mouse step 1, turret control 1, locked 1", "Mouse step 2, turret control 0, locked 0"]
                         passed &= lines.count("Practice left the save files alone") == args.ranges
+                    if args.gun:
+                        wants += ["[TC GUN] Engaging infantry", "The commander took on"] + (["of small arms at the commander"] if args.range.split(";")[0].endswith("1") else []) if tank == 1 else ["Commanders' guns of other tanks: ", "Hatch setting 1", "The commander took on"]
                     if tank != rejoined:
                         over = re.search(r"practice over, (\d+) impacts, (\d+) damaged, (\d+) destroyed", lines)
                         seen = re.findall(rf"Tank {tank} sees (.*)", lines)
@@ -385,7 +395,7 @@ def main():
         print("Range as each PC saw it:", *feeds.items(), sep="\n  ")
         first = feeds.get("host")
         for role, seen in feeds.items():
-            if not first or not seen or abs(seen[0] - first[0]) > 3 or seen[2:] != first[2:] or not seen[2]:
+            if not first or not seen or abs(seen[0] - first[0]) > 3 or seen[2:] != first[2:] or not (seen[2] or args.gun):
                 print(f"{role} differs from the host, or nothing was destroyed")
                 passed = False
     print("LAN campaign smoke test", "PASS" if passed else "FAIL")

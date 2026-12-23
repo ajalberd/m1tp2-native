@@ -70,6 +70,7 @@ struct LauncherCfg {
     int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct
     float gunnerMouseSens       = 1.0f;
     bool  lockMouse             = true;
+    bool  commanderGun          = true;
     bool  commanderVoice        = true;
     bool  radioSubtitles        = true;
     bool  disableJoystick       = true;
@@ -1337,6 +1338,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::EndDisabled();
                         ImGui::Checkbox("Commander's gunnery calls", &cfg.commanderVoice);
                         tip("Your commander calls targets and turret corrections, and where your misses land.");
+                        ImGui::Checkbox("Commander fires the .50 cal", &cfg.commanderGun);
+                        tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,100 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nInfantry shoots at him while he is up. J switches between automatic, up and down.");
                         ImGui::Checkbox("Radio subtitles", &cfg.radioSubtitles);
                         tip("Shows the last five radio calls in the top left corner.");
                         ImGui::EndGroup();

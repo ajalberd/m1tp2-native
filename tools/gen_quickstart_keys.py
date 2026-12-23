@@ -186,7 +186,7 @@ def build_image(out_path):
         ("F",   "Fire Will\nPlt","S:All",     "drive", 1.0),
         ("G",   "Gun to\nHull","S:Hull->Gun", "drive", 1.0),
         ("H",   "Hold Fire\nPlt","S:All",     "drive", 1.0),
-        ("J",   "",            "",            "dim",   1.0),
+        ("J",   "TC Up /\nDown/Auto","",      "gun",   1.0),
         ("K",   ".50 Cal\nStab","",           "gun",   1.0),
         ("L",   "Map\nContours","S:Line Fm",  "sys",   1.0),
         (";",   "",            "",            "dim",   1.0),

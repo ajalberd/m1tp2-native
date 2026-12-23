@@ -2,6 +2,7 @@
 #include "../src/campaign_director.cpp"
 #include "../src/deployment.h"
 #include "../src/bunker.h"
+#include "../src/tc_gun.h"
 #include "../src/coop_field.h"
 #include "../src/net_lan_proto.h"
 #include "../src/dynamic_campaign_state.h"
@@ -385,6 +386,20 @@ static void checkStrongpoints() {
     using namespace m1::bunker;
     assert(effect(22,false)==Effect::Stun && effect(23,false)==Effect::Breach && effect(2,false)==Effect::Breach);
     assert(effect(38,true)==Effect::Stun && effect(40,true)==Effect::Breach && effect(11,true)==Effect::Breach);
+    { // the commander's machine gun
+        using namespace m1::tc_gun;
+        assert(want(35,13,500,false,false)>0 && want(29,1,100,false,false)==0 && want(33,1,100,false,false)==0); // infantry, not tanks or BMPs
+        assert(want(0,13,500,false,false)<want(39,1,500,false,false) && want(0,13,500,true,false)<want(0,13,500,false,false));
+        assert(!rifle(36) && !rifle(11) && rifle(66)->reach<rifle(67)->reach); // no rifles among AT weapons
+        assert(risk(*rifle(67),100,0)>risk(*rifle(67),400,0) && risk(*rifle(67),200,10)<risk(*rifle(67),200,0) && risk(*rifle(67),20,0)<=.051f);
+        assert(sees(0)==reach && sees(1)<700 && sees(0,10)==reach/2 && sees(0,30)==reach/2);
+        assert(error(.7f,5,0)>3.9f*error(.7f,0,0) && error(.7f,10,0)>6.9f*error(.7f,0,0) && error(.1f,0,0)<error(1,0,0) && error(.7f,0,10)>error(.7f,0,0));
+        auto about=[](uint32_t a,uint32_t b) { return std::abs(int(a-b))<1000; };
+        assert(about(yaw({0,0,-100}),0) && about(pitch({0,0,-100}),0) && about(yaw({-100,0,0}),0x40000000u) && about(pitch({0,100,-100}),0x20000000u));
+        auto still=lead({0,0,-600},{},{},1200), across=lead({0,0,-600},{10,0,0},{},1200), own=lead({0,0,-600},{10,0,0},{10,0,0},1200);
+        assert(still.x==0 && across.x>4.9f && across.x<5.1f && own.x==0);
+    }
+    assert(effect(36,false)==Effect::Suppress && effect(36,true)==Effect::None);
     assert(effect(49,false)==Effect::Suppress && effect(49,true)==Effect::None && effect(65,true)==Effect::None);
     {
         // Machine guns hold a crew down for four seconds and never cut a sabot stun short.
@@ -1238,6 +1253,7 @@ static void checkSettings(const std::filesystem::path& work) {
     assert(again.msaaSamples==2 && again.campaignMode==2 && again.gamma==1.6f && !std::strcmp(again.netPlayerName,"Red One"));
 
     for (auto old:{"CampaignMode = 1","CampaignMode = 2"}) { m1::Config u{}; u.campaignMode=0; feed(u,old); assert(u.campaignMode==m1::CAMPAIGN_DYNAMIC); }
+    assert(fresh.commanderGun && again.commanderGun);
     assert(fresh.commanderVoice && again.commanderVoice); // on unless the player turns it off
     again.commanderVoice=false;
     f=std::fopen(ini.c_str(),"w"); assert(f); m1::settings::write(f,again); std::fclose(f);

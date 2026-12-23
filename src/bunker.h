@@ -16,7 +16,7 @@ inline Effect effect(int weapon,bool friendly) {
         if (weapon==38 || weapon==39) return Effect::Stun;                     // 125 mm sabot
         return (weapon>=9 && weapon<=18) || (weapon>=40 && weapon<=43) ? Effect::Breach : Effect::None;
     }
-    if (weapon==48 || weapon==49) return Effect::Suppress;
+    if (weapon==36 || weapon==48 || weapon==49) return Effect::Suppress;
     if (weapon==22 || weapon==26) return Effect::Stun;                         // 120 mm sabot
     return (weapon>=1 && weapon<=7) || (weapon>=23 && weapon<=27) ? Effect::Breach : Effect::None;
 }

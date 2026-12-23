@@ -55,6 +55,9 @@ void shareOrder() {
         NetLanSendBattle(&t, sizeof t);
     }
 }
+struct Muzzle { uint32_t until = 0, changed = 0; int burst = 0; };
+std::unordered_map<uint32_t, Muzzle> muzzles; // machine guns of vehicles that other PCs run
+unsigned gunShots = 0, gunLit = 0;
 resupply::Status truck, supply; // as last sent, and as last heard
 bool haveSupply = false;
 
@@ -317,7 +320,29 @@ bool installSupport() {
     const auto hook = reinterpret_cast<uint32_t>(&orderSupport);
     return WriteBytes(flyMissileRef, &fly, sizeof fly) && WriteBytes(supportOrderRef, &hook, sizeof hook);
 }
+// A vehicle's record carries the rounds left in its machine gun burst, and the model shows a flash while there
+// are any. Only the owner's PC counts them down, so here a gun caught in a burst would flash until the next record.
+void darkenGuns() {
+    const int n = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks), here = mem<uint32_t>(addr::g_LocalMachineId) & 0xff;
+    for (int i = 0; i < n; ++i) {
+        const auto p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (p < 0x10000 || p >= 0x80000000 || mem<int32_t>(p + 0x38) != 1 || mem<uint32_t>(p) >> 24 == here) continue;
+        const auto td = mem<uint32_t>(p + 0x288);
+        if (td < 0x10000 || td >= 0x80000000) continue;
+        auto& m = muzzles[mem<uint32_t>(p)];
+        const bool lit = int32_t(m.until - now) > 0 && mem<uint8_t>(td + 0x30);
+        mem<int32_t>(td + 0x134) = lit; // the commander's .50 cal
+        gunLit += lit;
+        auto& burst = mem<int32_t>(td + 0x74); // the vehicle's own gun
+        if (burst > 0 && burst != m.burst) { m.burst = burst; m.changed = now; }
+        else if (burst > 0 && now - m.changed > 100) burst = 0; // m.burst stays, so the same record does not light it again
+    }
+}
 void fieldReset() {
+    if (gunShots) LogPrintf("[FIELD] Commanders' guns of other tanks: %u rounds, flash in %u frames\n", gunShots, gunLit);
+    gunShots = gunLit = 0;
+    muzzles.clear();
     if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, %u pushes, "
                                   "largest jump %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
                                   motion.steps, motion.pushes, motion.step, motion.turret);
@@ -336,6 +361,7 @@ void fieldReset() {
 void fieldTick() {
     if (!NetLanSessionActive() || !inBattle()) return;
     glide();
+    darkenGuns();
     if (hosting()) host();
     else if (!NetLanIsHost()) wingman();
 }
@@ -366,6 +392,13 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         // The gun's reload clock is not part of the stock update. Night spotting reads the flash from it.
         if (theirs(flash.id, from) && p >= 0x10000 && p < 0x80000000 && mem<uint32_t>(p) == flash.id && mem<int32_t>(p + 0x38) == 1)
             mem<uint32_t>(p + 0x144) = mem<uint32_t>(addr::g_GameTicks) + 700;
+    } else if (note == Note::HeavyGun && len == sizeof(HeavyGun) && inBattle()) {
+        HeavyGun in;
+        std::memcpy(&in, data, sizeof in);
+        if (hosting() && !theirs(in.id, from)) return;
+        muzzles[in.id].until = mem<uint32_t>(addr::g_GameTicks) + 20; // the next round follows after 16
+        ++gunShots;
+        if (hosting()) NetLanSendBattle(&in, sizeof in, from);
     } else if (note == Note::Damage && len == sizeof(Damage) && inBattle()) {
         Damage in;
         std::memcpy(&in, data, sizeof in);
@@ -482,6 +515,11 @@ void shareFlash(uint32_t shooter) {
     if (!NetLanSessionActive() || NetLanIsHost()) return;
     const Flash flash{Note::Flash, shooter};
     NetLanSendBattle(&flash, sizeof flash);
+}
+void shareHeavyGun(uint32_t shooter) {
+    if (!NetLanSessionActive()) return;
+    const HeavyGun out{Note::HeavyGun, shooter};
+    NetLanSendBattle(&out, sizeof out);
 }
 void shareDamage(const damage::Report& r) {
     const Damage out{Note::Damage, r};

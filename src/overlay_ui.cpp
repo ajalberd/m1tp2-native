@@ -853,6 +853,8 @@ static void DrawSettingsWindow() {
             changed |= ImGui::Combo("Gunner mouse", &g_cfg.gunnerMouseMode, "Smooth stick\0Direct\0");
             tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
             changed |= ImGui::SliderFloat("Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            changed |= ImGui::Checkbox("Commander fires the .50 cal", &g_cfg.commanderGun);
+            tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,100 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nInfantry shoots at him while he is up. J switches between automatic, up and down.");
             changed |= ImGui::Checkbox("(Multi-monitor) Lock mouse to the game while aiming", &g_cfg.lockMouse);
             tip("Click into the gunner's sight to take the turret. The mouse then stays in the game window.\nRight-click lets go of both. So do Alt+Tab, F12, pausing and leaving the sight.\nDirect mouse is always locked while aiming.");
             bool stick = !g_cfg.disableJoystick;

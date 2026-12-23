@@ -46,6 +46,7 @@ int players=2, tank=1;
 bool casualty, field, hurts;       // field: play an attack, let Tank 2 break a bunker and take the objective
 int fieldStep, damageStep, supportStep;
 bool supports, ordered, rejoin, comeback, drives;
+bool guns; // practice against infantry with the commander's gun
 int practice, practised, rangeStep; // practice ranges played before the campaign battles
 uint32_t savedFiles;
 int leaveAfter; // seconds until this wingman leaves, once it has come back
@@ -506,8 +507,34 @@ void checkMouse(unsigned ticks) {
                    (SDL_GetWindowFlags(win)&SDL_WINDOW_MOUSE_GRABBED)!=0,mem<int>(addr::g_CurrentView),mem<int>(addr::g_AppActive));
     ++step;
 }
+// Infantry and scouts in the open. The players stay in the gunner's sight and their commanders have to deal with them.
+void checkGun(unsigned ticks) {
+    if (ticks<50) { rangeStep=0; return; }
+    if (!combatSeen || ticks<unsigned(400+800*rangeStep) || rangeStep>=6) return;
+    reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(3);
+    if (tank==2 && !rangeStep) { // its commander stays up
+        SDL_Event key{};
+        key.type=SDL_EVENT_KEY_DOWN;
+        key.key.scancode=SDL_SCANCODE_J; key.key.key=SDLK_J; key.key.down=true;
+        SDL_PushEvent(&key);
+    }
+    int foot=0,cars=0;
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (p<0x10000 || p>=0x80000000 || (mem<int>(p+0x38)!=1 && mem<int>(p+0x38)!=13)) continue;
+        const auto td=mem<uint32_t>(p+0x288);
+        if (td>=0x10000 && td<0x80000000 && (mem<uint32_t>(td+0x30)&0xc000)==0x4000 && mem<uint8_t>(td+0x30))
+            ++(mem<int>(p+0x38)==13 ? foot : cars);
+    }
+    blueSlots([&](uint32_t,uint32_t td,int slot) {
+        if (!slot) LogPrintf("[AUTOPILOT] Gun check %d, on Tank %d: %d man/men, %d scout(s), Tank 1 has %d rounds\n",rangeStep+1,tank,foot,cars,mem<int>(td+0x130));
+    });
+    ++rangeStep;
+}
 void checkRange(unsigned ticks) {
     if (!range::lan()) return;
+    if (guns) { checkGun(ticks); return; }
     if (ticks<50) { rangeStep=0; checkMouse(ticks); return; }
     if (combatSeen && tank==1) checkMouse(ticks);
     if (!combatSeen) return;
@@ -638,6 +665,7 @@ void install() {
         ordered=GetEnvironmentVariableA("M1TP2_LAN_ORDERS",text,sizeof text)!=0;
         practice=GetEnvironmentVariableA("M1TP2_LAN_RANGE",text,sizeof text) ? std::atoi(text) : 0;
         field|=ordered;
+        guns=GetEnvironmentVariableA("M1TP2_LAN_GUNS",text,sizeof text)!=0;
         supports=GetEnvironmentVariableA("M1TP2_LAN_SUPPORT",text,sizeof text)!=0;
         for (int i=0;i<3;++i) for (int k=0;k<players-1;++k) {
             std::snprintf(text,sizeof text,"Local\\M1TP2-%s-%d-%d",session,i,k);

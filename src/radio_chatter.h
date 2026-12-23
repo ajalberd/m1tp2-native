@@ -13,6 +13,8 @@ void RadioOnMissionStart();
 void RadioOnDelayedLoss(unsigned id,unsigned priorDamage,unsigned projectile);
 void RadioOnMissionEnd();
 void RadioOnFrame();                   // game thread (grBufferSwap)
+void RadioSpawnShell(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_t y, uint32_t z, uint32_t range,
+                     uint32_t shooterVeh, uint32_t weapon, uint32_t moving); // a round with a known shooter
 void RadioNoteProjectile(void* obj);   // from the SpawnObject hook, for shell/missile objects
 
 // F12 debug requests; executed on the next RadioOnFrame().
