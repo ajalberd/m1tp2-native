@@ -300,8 +300,30 @@ Outcome predict(int score, uint32_t mask, int killChance, int crewChance, Roll r
     return out;
 }
 
+// The last setup, next to the settings file. The launcher and the F12 panel both start from it.
+inline constexpr const char* setupFile = "m1tp2_range.txt";
+inline bool load(Setup& s, const std::string& folder = "") {
+    char text[512]{};
+    FILE* f = std::fopen((folder+setupFile).c_str(),"rb");
+    if (!f) return false;
+    const auto size = std::fread(text,1,sizeof text-1,f);
+    std::fclose(f);
+    text[size] = 0;
+    text[std::strcspn(text,"\r\n")] = 0;
+    return s.decode(text);
+}
+inline void save(const Setup& s, const std::string& folder = "") {
+    if (!s.valid()) return;
+    if (FILE* f = std::fopen((folder+setupFile).c_str(),"wb")) {
+        std::fprintf(f,"%s\n",s.encode().c_str());
+        std::fclose(f);
+    }
+}
+
 void install();
 bool active();
+bool loading();        // walking the stock menus into or out of the range
+uint32_t menuTarget(); // what the main menu's dialog call goes to
 // Co-op practice. The host picks the setup, every PC runs with it and all of them share one hit feed.
 bool lan();
 const Setup& next(); // the setup on the panel

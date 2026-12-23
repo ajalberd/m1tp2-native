@@ -311,7 +311,7 @@ static int __cdecl autoMenuDialog(void* arg) {
             LogPrintf("[COOP] Auto-join did not find target host after %d scans\n", g_autoJoinRefreshCount);
         }
     }
-    return reinterpret_cast<int(__cdecl*)(void*)>(0x418430)(arg);
+    return reinterpret_cast<int(__cdecl*)(void*)>(site == 0x4571a0 ? range::menuTarget() : 0x418430)(arg);
 }
 
 bool receive(const void* data,uint32_t len) {
@@ -1105,7 +1105,7 @@ void install() {
         }
         if (g_autoHostActive || g_autoJoinActive) {
             for (uint32_t site : {0x4571a0u, 0x414eb4u, 0x4154d8u})
-                InstallCallVerified(site, 0x418430, reinterpret_cast<void*>(&autoMenuDialog));
+                InstallCallVerified(site, site == 0x4571a0 ? range::menuTarget() : 0x418430, reinterpret_cast<void*>(&autoMenuDialog));
         }
     }
     bool claimOk = InstallCallVerified(0x41E49E, 0x40FE20, reinterpret_cast<void*>(&claimTank));

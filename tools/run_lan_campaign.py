@@ -305,7 +305,7 @@ def main():
                             wants += ["Mouse step 1, turret control 1, locked 1", "Mouse step 2, turret control 0, locked 0"]
                         passed &= lines.count("Practice left the save files alone") == args.ranges
                     if args.gun:
-                        wants += ["[TC GUN] Engaging infantry", "The commander took on"] + (["of small arms at the commander"] if args.range.split(";")[0].endswith("1") else []) if tank == 1 else ["Commanders' guns of other tanks: ", "Hatch setting 1", "The commander took on"]
+                        wants += ["[TC GUN] Engaging infantry", "The commander took on"] + (["of small arms at the commander"] if args.range.split(";")[0].endswith("1") else []) if tank == 1 else ["Commanders' guns of other tanks: ", "Hatch setting 1", "Voice line V4022: loaded", "Voice line V4021: loaded", "Voice line my_call.wav: loaded", "The commander took on"]
                     if tank != rejoined:
                         over = re.search(r"practice over, (\d+) impacts, (\d+) damaged, (\d+) destroyed", lines)
                         seen = re.findall(rf"Tank {tank} sees (.*)", lines)

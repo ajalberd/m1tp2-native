@@ -25,7 +25,8 @@ clips with `+` and skip to step 4. The player trims the silence between them and
 3. Each take gets the intercom sound: 300 Hz to 3.4 kHz, soft clipping, peak at 0.85.
 4. Whisper (`openai/whisper-small.en`) writes down what it hears. The model's own speaker encoder scores how close the
    voice is to the reference.
-5. Takes with the right words come first, then the closest voice.
+5. Takes with the right words come first, then the closest voice. Whisper writes numbers as digits, so a line with
+   "fifty" is marked WRONG even when it is right: read what it heard.
 
 It needs an NVIDIA card with about 8 GB free, a dots.tts checkout with its Python environment (plus `librosa`,
 `soundfile`, `scipy` and `transformers`), the model weights and an installed game.
@@ -50,7 +51,8 @@ One or two words with an exclamation mark work best. A voice score of 0.3 to 0.5
 1. `src/tc_spotter.h`: add a `Cue`, its text in `cueLabel()` and its clip in `cueClip()`.
 2. `src/realistic_sight.cpp`: decide when it is said. Wait for `Voice::Idle` so that it does not talk over the crew,
    and call `noteSpoken()` afterwards.
-3. `package_release.ps1`: add the name to `$voices`. That puts it in the installer and the portable ZIP.
+3. `package_release.ps1`: add the name to `$voices`. That puts it in the installer and the portable ZIP. Add it to
+   `removeFiles` in `src/installer_gui.c` too, so that it is uninstalled.
 4. To try it at once, copy the file to `<game>\Sound\tc_spotter\`. The log shows
    `[SPOTTER] Voice line <name>: loaded`. A missing file is silent.
 
@@ -60,3 +62,5 @@ One or two words with an exclamation mark work best. A voice score of 0.3 to 0.5
 |---|---|---|
 | `steady.wav`, `on.wav`, `over.wav`, `short.wav` | commander | Steady! On! Over! Short! |
 | `burning.wav` | gunner | He's burning! |
+| `my_call.wav` | commander | My call on the fifty! (`J`, automatic) |
+| `tc_hit.wav` | gunner | Commander's hit! |

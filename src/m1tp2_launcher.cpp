@@ -785,6 +785,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     float keysZoom      = 0.0f; // 0.0 = Fit to Window, >0 = manual scale factor (1.0 = native 1920x1080)
     m1::range::Setup rangeSetup;
     rangeSetup.maneuver = true;
+    m1::range::load(rangeSetup, dir + "\\");
     bool rangeModal = false;
     int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin, 6=LanRange
     std::string statusNote = settingsReplaced ? "Settings reset for v2.0. Check sound and controls." : "";
@@ -1883,7 +1884,19 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 if (!canLaunch) ImGui::EndDisabled();
 
                 ImGui::SameLine();
-                if (ImGui::Button("PROVING GROUNDS", {S(192), S(46)})) {
+                ImGui::BeginDisabled(!hasGame);
+                if (ImGui::Button("PROVING GROUNDS", {S(176), S(46)})) {
+                    launchChoice = 3;
+                    running = false;
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Straight into the practice range: %d x %s at %d m%s, %s, %s.\nF12 changes the setup while you are there.",
+                                      rangeSetup.count,m1::range::enemies[rangeSetup.enemy].name,rangeSetup.distance*100,
+                                      rangeSetup.groups.empty() ? "" : " and more",m1::range::sites[rangeSetup.site].name,
+                                      m1::range::skies[rangeSetup.sky].name);
+                ImGui::SameLine();
+                if (ImGui::Button("Range setup", {S(108), S(46)})) {
                     rangeModal = true;
                     ImGui::OpenPopup("Proving Grounds");
                 }
@@ -1892,15 +1905,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::SetNextWindowPos({space.x*.5f,space.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
                 if (ImGui::BeginPopupModal("Proving Grounds",&rangeModal,ImGuiWindowFlags_NoSavedSettings)) {
                     ImGui::TextColored(launcher::sand,"GUNNERY RANGE    /    ALONE OR ON A LAN");
-                    ImGui::TextWrapped("Alone: choose Training, then Proving Grounds. On a LAN: pick a platoon with a campaign under way, wait for the others, then press START. Your campaign is not touched.");
+                    ImGui::TextWrapped("Start puts you straight in the gunner's seat. On a LAN: pick a platoon with a campaign under way, wait for the others, then press START. Your campaign is not touched.");
                     // The launch buttons stay visible while the setup scrolls.
                     ImGui::BeginChild("##rangeSetup",{0,-(S(38)+ImGui::GetTextLineHeight()*2+ImGui::GetStyle().ItemSpacing.y*5)});
                     m1::range::controls(rangeSetup);
                     ImGui::EndChild();
-                    ImGui::TextWrapped("Protected hits show predicted damage. Press F12 in the range to change settings, reset or review impacts.");
+                    ImGui::TextWrapped("Protected hits show predicted damage. Press F12 in the range to change settings, restart or review impacts.");
                     ImGui::Spacing();
                     ImGui::BeginDisabled(!hasGame);
-                    if (ImGui::Button("Launch with range enabled",{S(256),S(38)})) {
+                    if (ImGui::Button("Start",{S(200),S(38)})) {
                         launchChoice = 3;
                         running = false;
                     }
@@ -1911,7 +1924,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     }
                     ImGui::EndDisabled();
                     ImGui::SameLine();
-                    if (ImGui::Button("Cancel",{S(104),S(38)})) {
+                    if (ImGui::Button("Close",{S(104),S(38)})) {
                         rangeModal = false;
                         ImGui::CloseCurrentPopup();
                     }
@@ -1958,6 +1971,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     // Always save updated INI & stock game.cfg settings on exit or launch
     SaveIni(iniPath, cfg);
     SaveStockGameCfg(stockCfgPath, stockCfg);
+    m1::range::save(rangeSetup, dir + "\\");
 
     if (activeJoy) SDL_CloseJoystick(activeJoy);
     desk.shutdown();

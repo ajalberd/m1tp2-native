@@ -1,6 +1,7 @@
 #include "bunker.h"
 #include "strongpoint.h"
 #include "coop_field.h"
+#include "campaign_worker.h"
 #include "campaign_coop.h"
 #include "fieldworks.h"
 #include "spatial_audio.h"
@@ -193,18 +194,57 @@ void endBattle() {
     mem<int>(endDeadline) = -1;
 }
 
-// Only the scratch worker substitutes menu responses. Let the game initialize,
-// parse and tear down a real training exercise in the usual order.
-bool selected;
-int __cdecl mainMenu(void*) { return selected ? 99 : 2; }
-int __cdecl trainingMenu(void*) { return selected ? 99 : 1; }
-int __cdecl exerciseMenu(void*) {
-    if (selected) return 99;
-    selected = true;
+// The range runs as the first training exercise, so that the game initializes, parses and tears
+// down in its usual order. These answers walk its menus, briefing and debrief without a click.
+constexpr uint32_t dialogVA = 0x418430, mainMenuSite = 0x4571a0;
+enum class Walk { Off, In, Out }; // to the exercise, and back to the main menu
+Walk walk;
+bool walks;                       // hooks installed
+uint32_t menuSeen, coverUntil;
+int again;                        // test worker: 2 resets on the spot, then 1 starts again from the main menu
+int ask(void* dialog) { return reinterpret_cast<int(__cdecl*)(void*)>(dialogVA)(dialog); }
+void enter() {
+    walk = Walk::In;
+    armed = true;
+    coverUntil = GetTickCount()+20000;
+}
+int __cdecl mainMenu(void* dialog) {
+    menuSeen = GetTickCount();
+    if (walk == Walk::Out) {
+        walk = Walk::Off;
+        armed = false;
+        if (automated()) {
+            if (again != 1) return 99;
+            again = 0;
+            LogPrintf("[RANGE] Starting again from the main menu\n");
+            enter();
+        }
+    }
+    return walk == Walk::In ? 2 : ask(dialog);
+}
+int __cdecl trainingMenu(void* dialog) { return walk == Walk::In ? 1 : walk == Walk::Out ? 99 : ask(dialog); }
+int __cdecl exerciseMenu(void* dialog) {
+    if (walk == Walk::Off) return ask(dialog);
+    if (walk == Walk::Out) return 99;
+    walk = Walk::Out;
     return 1;
 }
-int __cdecl proceed(void*) { return 1; }
-void __cdecl skipMovie(const char*,int,int,int) {}
+bool alone() { return inTraining && offline(); }
+int __cdecl proceed(void* dialog) { return alone() ? 1 : ask(dialog); }
+void __cdecl movie(const char* path,int x,int y,int flags) {
+    if (!alone()) reinterpret_cast<void(__cdecl*)(const char*,int,int,int)>(addr::PlaySmacker)(path,x,y,flags);
+}
+bool installWalk() {
+    auto menu = [](uint32_t site, int (__cdecl* fn)(void*)) {
+        return InstallCallVerified(site,dialogVA,reinterpret_cast<void*>(fn));
+    };
+    bool ok = menu(mainMenuSite,mainMenu) && menu(0x452151,trainingMenu) && menu(0x4526e5,exerciseMenu) &&
+              menu(0x427918,proceed) && menu(0x40363c,proceed);
+    for (uint32_t site : {0x4277e4,0x427978,0x40351f,0x40370a})
+        ok &= InstallCallVerified(site,addr::PlaySmacker,reinterpret_cast<void*>(&movie));
+    return ok;
+}
+void remember() { if (!automated() && !campaign_worker::active()) save(setup); }
 void initWorker() {
     char value[16]{};
     auto n = GetEnvironmentVariableA("M1TP2_RANGE_AUTO_SECONDS",value,sizeof value);
@@ -212,18 +252,12 @@ void initWorker() {
     if (!armed || n >= sizeof value) ExitProcess(2);
     int seconds = std::atoi(value);
     if (seconds<5 || seconds>300) ExitProcess(2);
-    auto menu = [](uint32_t site, int (__cdecl* fn)(void*)) {
-        return InstallCallVerified(site,0x418430,reinterpret_cast<void*>(fn));
-    };
-    bool ok = menu(0x4571a0,mainMenu) && menu(0x452151,trainingMenu) && menu(0x4526e5,exerciseMenu) &&
-              menu(0x427918,proceed) && menu(0x40363c,proceed);
-    for (uint32_t site : {0x4277e4,0x427978,0x40351f,0x40370a})
-        ok &= InstallCallVerified(site,addr::PlaySmacker,reinterpret_cast<void*>(&skipMovie));
-    if (!ok) {
+    if (!walks) {
         LogPrintf("[RANGE] Incompatible worker menu sites\n");
         ExitProcess(2);
     }
     autoSeconds = seconds;
+    if (GetEnvironmentVariableA("M1TP2_RANGE_AGAIN",value,sizeof value)) again=std::clamp(std::atoi(value),0,2);
     testBattle=GetFileAttributesA(".range-battle")!=INVALID_FILE_ATTRIBUTES;
     testCampaign=GetEnvironmentVariableA("M1TP2_RANGE_CAMPAIGN_AI",nullptr,0)!=0;
     if (testCampaign) tactics::enableWorker();
@@ -248,14 +282,6 @@ void initWorker() {
     g_cfg.windowHeight = 720;
     g_cfg.msaaSamples = 0;
     LogPrintf("[RANGE] Automated training for %u seconds\n",autoSeconds);
-}
-
-int __cdecl trainingListHook(int category) {
-    int n = reinterpret_cast<int(__cdecl*)(int)>(0x422ac0)(category);
-    auto list = mem<uint32_t>(trainingList);
-    if (available && armed && offline() && n > 0 && category == 5 && valid(list))
-        std::snprintf(reinterpret_cast<char*>(list), 32, "PROVING GROUNDS");
-    return n;
 }
 
 void prepareSpawns() {
@@ -285,7 +311,7 @@ bool supportedTable() {
 }
 
 // The stock training dispatcher synchronously loads the briefing, runs the
-// simulation and debriefs. Only the first range entry is ever substituted.
+// simulation and debriefs. The first exercise is substituted only on the way in from enter().
 void __cdecl train(int index) {
     auto original = reinterpret_cast<void(__cdecl*)(int)>(0x452240);
     if (!available || !armed || index != 0 || !offline() || inTraining) {
@@ -302,6 +328,8 @@ void __cdecl train(int index) {
     do {
         restart = false;
         running = setup;
+        coverUntil = GetTickCount()+20000;
+        remember();
         std::string text = running.battle(automated() && !testFires && !testAlly && !holdBlue,testAlly);
         if (testBattle) {
             FILE* battle=std::fopen(".range-battle","rb");
@@ -349,6 +377,7 @@ void __cdecl train(int index) {
         if (!missiles) LogPrintf("[RANGE] Missile launches unavailable in telemetry\n");
         startLog();
         original(index);
+        coverUntil = GetTickCount()+5000;
         m1::bunker::sites.clear();
         if (missiles && !RadioRangeMissileHook(false)) LogPrintf("[RANGE] Cannot restore missile hook\n");
         if (csv) {
@@ -387,6 +416,11 @@ void rearm() {
 } // namespace
 
 bool automated() { return autoSeconds != 0; }
+uint32_t menuTarget() { return walks ? uint32_t(reinterpret_cast<uintptr_t>(&mainMenu)) : dialogVA; }
+// The stock menus still run underneath. A picture that stays this long means that one wants an answer.
+bool loading() {
+    return (walk != Walk::Off || alone()) && !g_stats.inGlide3D && int32_t(coverUntil-GetTickCount()) > 0;
+}
 bool captureFrame() {
     static bool captured = false;
     if (!automated() || captured || !started || !live()) return false;
@@ -423,7 +457,8 @@ bool beginLan(const Setup& s, bool host) {
     running = s;
     if (host && !supportedTable()) return false;
     kept = setup;
-    if (!host) setup = s;
+    if (host) remember();
+    else setup = s;
     lanOn = true;
     lanHost = host;
     if (host) prepareSpawns();
@@ -699,7 +734,7 @@ void onFrame() {
     // Planner START at 0x456c04. The clock runs while the vehicle AI is frozen.
     auto& planner = mem<int>(0x4810f8);
     if (planner) {
-        if (automated() && planner == 1 && object(mem<unsigned>(addr::g_PlayerVehicleId))) {
+        if (!lanOn && planner == 1 && object(mem<unsigned>(addr::g_PlayerVehicleId))) {
             reinterpret_cast<void(__cdecl*)()>(0x431140)(); // release planner buttons
             char seed[16]{};
             auto n = GetEnvironmentVariableA("M1TP2_RANGE_SEED",seed,sizeof seed);
@@ -712,7 +747,7 @@ void onFrame() {
             mem<int>(0x46ee34) = planner = 0;
             bool inside=GetEnvironmentVariableA("M1TP2_RANGE_INTERIOR",nullptr,0)!=0;
             bool sight=GetEnvironmentVariableA("M1TP2_RANGE_SIGHT",nullptr,0)!=0;
-            reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(sight?3:inside?1:8);
+            reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(sight||!automated()?3:inside?1:8);
         }
         return;
     }
@@ -808,6 +843,7 @@ void onFrame() {
         leaving = true;
         deploy::fixture();
         endBattle();
+        if (again == 2) { again = 1; restart = true; }
     }
 }
 
@@ -1051,6 +1087,13 @@ void menuItem() {
 }
 
 void draw(bool menu, int width, int height) {
+    if (loading()) {
+        const char* text = "Practice range";
+        auto* over = ImGui::GetBackgroundDrawList();
+        const float size = std::max(20.f,height*.03f), wide = ImGui::GetFont()->CalcTextSizeA(size,1e6f,0,text).x;
+        over->AddRectFilled({0,0},{float(width),float(height)},IM_COL32(10,14,16,255));
+        over->AddText(nullptr,size,{(width-wide)*.5f,height*.47f},IM_COL32(205,190,150,255),text);
+    }
     if (!available || (!offline() && !NetLanSessionActive()) || (g_stats.inGlide3D && !active())) return;
     if (!menu) drawLabels(height);
     else tagCount = 0;
@@ -1088,8 +1131,15 @@ void draw(bool menu, int width, int height) {
                 ImGui::TextWrapped("Close this and press START in the Waiting Room. The campaign is not touched.");
             }
         } else if (!active()) {
-            ImGui::Checkbox("Use Proving Grounds for the first Training mission",&armed);
-            ImGui::TextWrapped("Choose Training, then the first gunnery range. This setting lasts until you close the game.");
+            const bool ready = walks && GetTickCount()-menuSeen < 500;
+            ImGui::BeginDisabled(!ready);
+            if (ImGui::Button("Start the range")) {
+                enter();
+                OverlayToggle();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextDisabled(ready ? "Your campaign is not touched." : "Go back to the main menu to start.");
         } else {
             ImGui::TextColored({.56f,.92f,.7f,1},"ON RANGE    %d x %s    %d m    %s",
                 running.count,enemies[running.enemy].name,running.distance*100,skies[running.sky].name);
@@ -1098,7 +1148,7 @@ void draw(bool menu, int width, int height) {
                 ImGui::Text("+ %d group%s",int(running.groups.size()),running.groups.size()>1?"s":"");
             }
             ImGui::TextDisabled(guest ? "The host sets up the range." : session ? "Terrain, time, orders and placement take effect in the next battle."
-                                                                              : "Terrain, time, orders and placement take effect on reset.");
+                                                                              : "Terrain, time, orders and placement take effect on restart.");
         }
         ImGui::BeginDisabled(guest);
         controls(setup);
@@ -1123,20 +1173,23 @@ void draw(bool menu, int width, int height) {
                     finish();
                     OverlayToggle();
                 }
-            } else if (ImGui::Button("Reset range and apply setup")) {
+            } else {
                 // Let the original loop perform its full teardown before re-entering training.
                 // Stock "end battle" computes the debrief data and schedules exit.
                 // Skip its ten-second countdown in this single-player exercise.
-                endBattle();
-                restart = true;
-                OverlayToggle();
+                const bool reset = ImGui::Button("Restart with this setup");
+                ImGui::SameLine();
+                if (ImGui::Button("Main menu") || reset) {
+                    endBattle();
+                    restart = reset;
+                    OverlayToggle();
+                }
             }
             if (!guest) ImGui::SameLine();
             if (ImGui::Button("Rearm")) { rearm(); record("rearm"); }
             ImGui::SameLine();
             if (ImGui::Button("Clear feed")) clearHistory();
-            ImGui::TextDisabled(!session ? "Continue through the debrief and briefing when resetting." :
-                                guest ? "You can leave and come back while the range is open." : "Everyone returns to the Waiting Room. Press START for the next setup.");
+            if (session) ImGui::TextDisabled(guest ? "You can leave and come back while the range is open." : "Everyone returns to the Waiting Room. Press START for the next setup.");
         }
         ImGui::SeparatorText("Impact history");
         ImGui::Text("%u impacts   /   %u damaged   /   %u lethal",hits,damaged,lethal);
@@ -1152,12 +1205,17 @@ void install() {
     bool resolver = compatible() && InstallJump(0x4092dc,reinterpret_cast<void*>(&resolveThunk));
     if (resolver) damage::install();
     available = resolver &&
-                InstallCallVerified(0x452717,0x452240,reinterpret_cast<void*>(&train)) &&
-                InstallCallVerified(0x4523f8,0x422ac0,reinterpret_cast<void*>(&trainingListHook));
+                InstallCallVerified(0x452717,0x452240,reinterpret_cast<void*>(&train));
     char options[512]{};
     auto n = GetEnvironmentVariableA("M1TP2_RANGE",options,sizeof options);
-    armed = available && n && n < sizeof options && setup.decode(options);
+    load(setup);
+    const bool chosen = available && n && n < sizeof options && setup.decode(options);
+    auto given = [](const char* name) { return GetEnvironmentVariableA(name,nullptr,0) != 0; };
+    // The campaign worker answers these menus itself.
+    if (available && !campaign_worker::wanted()) walks = installWalk();
+    if (walks && chosen && !given("M1TP2_LAN_HOST") && !given("M1TP2_LAN_JOIN")) enter();
     initWorker();
-    LogPrintf("[RANGE] Hooks %s, training override %s\n",available?"ready":"unavailable",armed?"on":"off");
+    LogPrintf("[RANGE] Hooks %s, menus %s, %s\n",available?"ready":"unavailable",walks?"ready":"unavailable",
+              walk==Walk::In?"starting the range":"not started");
 }
 } // namespace m1::range

@@ -512,7 +512,7 @@ void checkGun(unsigned ticks) {
     if (ticks<50) { rangeStep=0; return; }
     if (!combatSeen || ticks<unsigned(400+800*rangeStep) || rangeStep>=6) return;
     reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(3);
-    if (tank==2 && !rangeStep) { // its commander stays up
+    if (tank==2 && rangeStep<3) { // its commander stays up, then goes down, then decides for himself
         SDL_Event key{};
         key.type=SDL_EVENT_KEY_DOWN;
         key.key.scancode=SDL_SCANCODE_J; key.key.key=SDLK_J; key.key.down=true;
@@ -613,10 +613,14 @@ void checkField(unsigned ticks) {
     else if (!std::exchange(told,true)) LogPrintf("[AUTOPILOT] Tank %d sees the main objective taken\n",tank);
 }
 
+bool wanted() {
+    return GetFileAttributesA(".campaign-worker")!=INVALID_FILE_ATTRIBUTES &&
+           GetEnvironmentVariableA("M1TP2_CAMPAIGN_SCRIPT",nullptr,0);
+}
+
 void install() {
     char text[1024]{};
-    if (GetFileAttributesA(".campaign-worker")==INVALID_FILE_ATTRIBUTES ||
-        !GetEnvironmentVariableA("M1TP2_CAMPAIGN_SCRIPT",text,sizeof text)) return;
+    if (!wanted() || !GetEnvironmentVariableA("M1TP2_CAMPAIGN_SCRIPT",text,sizeof text)) return;
     for (const char* c=text;*c;) {
         char* end;
         uint32_t site=std::strtoul(c,&end,16);

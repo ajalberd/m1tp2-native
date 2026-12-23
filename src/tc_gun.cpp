@@ -26,10 +26,24 @@ struct Gun {
 } gun;
 
 Hatch hatch = Hatch::Auto;
-bool setting = true, warned = false; // the switch in the settings as last seen
+bool setting = true;                 // the switch in the settings as last seen
 bool out = false;                    // his head is above the hatch
 uint32_t outAt = 0, duckFrom = 0, duckUntil = 0, usedAt = 0;
 int bursts = 0, ducks = 0;
+// What the crew says about the hatch. It waits for a gap in the radio traffic and is dropped if it comes too late.
+struct Call { const char* clip = nullptr; uint32_t until = 0; } call;
+bool toldDown = false;               // he said that he is ducking, so he also says when he is back
+uint32_t toldAt = 0;
+constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * down = "tc_hit.wav";
+void say(const char* clip, uint32_t now) { call = {clip, now + 300}; }
+void speak(uint32_t now) {
+    if (!call.clip) return;
+    if (int32_t(call.until - now) < 0) { call = {}; return; }
+    if (SpeechCrewTalking(30) || SpatialAudioVoiceTicksLeft() > 0) return;
+    LogPrintf("[TC GUN] Says %s\n", call.clip);
+    SpatialAudioPlayVoiceFile(call.clip);
+    call = {};
+}
 struct Shooter { uint32_t id, next, shotAt; int left; const Rifle* rifle; };
 std::vector<Shooter> shooters;
 
@@ -148,19 +162,20 @@ void underFire(uint32_t me, uint32_t now, const Rifle& r, float dist, float spee
         out = false;
         LogPrintf("[TC GUN] The commander was hit by small arms at %.0f m\n", dist);
         OverlayShowToast("Small arms fire has hit your commander.", 6000);
+        if (g_cfg.commanderVoice) say(down, now);
         return;
     }
-    if (hatch != Hatch::Auto || mem<int>(addr::g_CurrentView) == 6) {
-        if (!warned) OverlayShowToast("Small arms fire at the hatch. Press J to choose when the commander comes up.", 5000);
-        warned = true;
-        return;
-    }
+    if (hatch != Hatch::Auto || mem<int>(addr::g_CurrentView) == 6) return;
     if (int32_t(duckUntil - now) > 0) return;
     ++ducks;
     duckFrom = now + 50; // he needs a moment to get down
     duckUntil = now + 800 + random() % 700;
-    if (!warned) OverlayShowToast("Small arms fire, your commander is down. J: automatic, up or down.", 5000);
-    warned = true;
+    // Under steady fire he ducks again and again. Once in a while is enough.
+    if (g_cfg.commanderVoice && (!toldAt || now - toldAt > 3000)) {
+        say(buttoning, now);
+        toldAt = now;
+        toldDown = true;
+    }
 }
 // Infantry has no use for rifles against a tank, but a man in the hatch is worth shooting at. The tank's own PC
 // fires these rounds, and the game sends them to the others.
@@ -209,9 +224,16 @@ void smallArms(uint32_t me, uint32_t now, float lowVis) {
 } // namespace
 
 void nextHatch() {
-    if (!mem<uint32_t>(addr::g_PlayerVehicleId)) return;
+    const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (!me) return;
+    if (!working(me, data(me))) { OverlayShowToast("Your commander is out of action.", 2500); return; }
     hatch = hatch == Hatch::Auto ? Hatch::Up : hatch == Hatch::Up ? Hatch::Down : Hatch::Auto;
     LogPrintf("[TC GUN] Hatch setting %d\n", int(hatch));
+    toldDown = false;
+    if (g_cfg.commanderVoice && !g_cfg.audioMute) {
+        say(hatch == Hatch::Auto ? choosing : hatch == Hatch::Up ? popping : buttoning, mem<uint32_t>(addr::g_GameTicks));
+        return;
+    }
     OverlayShowToast(hatch == Hatch::Auto ? "Commander: automatic. Comes up for targets, ducks under fire." :
                      hatch == Hatch::Up ? "Commander: up. He keeps firing and may be hit." : "Commander: down. The .50 cal stays silent.", 3500);
 }
@@ -220,7 +242,9 @@ void reset() {
     shooters.clear();
     hatch = g_cfg.commanderGun ? Hatch::Auto : Hatch::Down;
     setting = g_cfg.commanderGun;
-    out = warned = false;
+    out = toldDown = false;
+    call = {};
+    toldAt = 0;
     outAt = duckFrom = duckUntil = usedAt = 0;
     bursts = ducks = 0;
     if (gun.engaged) LogPrintf("[TC GUN] The commander took on %d target(s) and fired %d round(s), %d hit(s), %d kill(s)\n", gun.engaged, gun.fired, gun.hits, gun.kills);
@@ -256,7 +280,12 @@ void frame() {
     out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && gun.target &&
                                                                     now - usedAt < 500 && (int32_t(duckUntil - now) <= 0 ||
                                                                     (out && int32_t(duckFrom - now) > 0))))));
-    if (out && !wasOut) outAt = now;
+    if (out && !wasOut) {
+        outAt = now;
+        if (toldDown && g_cfg.commanderVoice) say(popping, now);
+        toldDown = false;
+    }
+    speak(now);
     if (able) smallArms(me, now, lowVis);
     // A tank without a commander has nobody to fire the gun.
     if (!able || !inSight || hatch == Hatch::Down || mem<int>(td + kRounds) <= keep) {

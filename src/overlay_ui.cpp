@@ -1435,7 +1435,7 @@ void OverlayRender(int winW, int winH) {
     bool showCoopStrip = NetLanSessionActive() && !g_stats.inGlide3D && !showMissionModal &&
                          !showUpdateModal && !g_open && !campaign_worker::active();
 
-    if (!g_open && !damage::warning() && !range::active() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
+    if (!g_open && !damage::warning() && !range::active() && !range::loading() && !g_cfg.showStatsHud && !showCampHud && !showMissionModal && !showUpdateModal && !showSvcGuide && !showRadioSubs &&
         !showHvtPill && !showHitFx && !showSight && !showCoopStrip && !showCoopTags && opToastAlpha <= 0.01f && hvtToastAlpha <= 0.01f && quickToastAlpha <= 0.01f) {
         return;
     }
