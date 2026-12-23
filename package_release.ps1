@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "2.0.0-rc.6",
+    [string]$Version = "2.0.0-rc.7",
     [string]$ZigExe  = ""
 )
 
@@ -136,7 +136,7 @@ $h2 = (Get-FileHash $portZip  -Algorithm SHA256).Hash.ToLower()
 @(
     "$h1  M1TP2-Native-Setup-v$Version.exe"
     "$h2  M1TP2-Native-v$Version-portable.zip"
-) | Set-Content -Encoding ASCII $sumsPath
+) -join "`n" | ForEach-Object { [IO.File]::WriteAllText($sumsPath, "$_`n") } # LF, for sha256sum -c
 
 Write-Host "`nRelease artifacts ready in $dist :"
 Get-Item $setupExe, $portZip, $sumsPath | Format-Table Name, Length, LastWriteTime -AutoSize
