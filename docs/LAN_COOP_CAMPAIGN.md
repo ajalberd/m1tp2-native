@@ -268,8 +268,8 @@ killed client, which must get its tank back. `--leave-tank 3 --come-back` leaves
 `--range --seconds 20` makes the first battle a practice range, checks that every PC saw the same hits and that no save file
 changed, then plays a campaign battle. `--ranges 2` makes both of them practice.
 `--drive --seconds 28` drives every player's tank with the keyboard and checks that no other PC sees it jump. `--rough` turns
-smooth movement off to compare. On one PC the largest jump in a frame was 1.1 to 3.8 m with a 20 to 24 degree turret snap,
-and is now 0.05 to 0.22 m and under 0.6 degrees. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
+smooth movement off to compare. A jump is movement in one frame that the tank's own speed does not explain. With two copies
+on one PC it was 0.5 to 2.2 m, with turret snaps of 20 to 24 degrees, and is now 0.03 m or less. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
 
 ## Roadmap
 

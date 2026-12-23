@@ -276,10 +276,17 @@ void glide() {
             const auto data = mem<uint32_t>(p + 0x288);
             const bool playing = data >= 0x10000 && data < 0x80000000 && mem<int32_t>(data + 0xe8) == int(id >> 24);
             if (playing) {
-                // This movement belongs to the frame before. A PC that stalls there moves everything further, solo too.
-                if (m.id == id && m.tick == now - dt && m.before <= 5) {
+                if (m.id == id && m.tick == now - dt) {
+                    // Only what the tank's own speed does not explain is a jump. After a slow frame the clock and the
+                    // movement can be one frame apart.
+                    const float went = std::hypot(float(x - m.x), float(z - m.z)) / 256;
+                    const float speed = std::hypot(float(mem<int32_t>(p + 0x58)), float(mem<int32_t>(p + 0x60))) / 25600; // a tick
+                    const float jump = std::min(std::abs(went - speed * m.before), std::abs(went - speed * dt));
                     ++m.steps;
-                    m.step = std::max(m.step, std::hypot(float(x - m.x), float(z - m.z)) / 256);
+                    if (jump > .3f)
+                        LogPrintf("[FIELD] Tank %u jumped: %.2f m in %u or %u ticks at %.1f m/s, tick %u\n", id >> 24, went, m.before,
+                                  dt, speed * 100, now);
+                    m.step = std::max(m.step, jump);
                     m.turret = std::max(m.turret, std::abs(float(int32_t(uint32_t(yaw) - uint32_t(m.yaw)))) * (360.f / 4294967296.f));
                 }
                 m.id = id; m.x = x; m.z = z; m.yaw = yaw; m.tick = now; m.before = dt;
@@ -309,7 +316,7 @@ bool installSupport() {
 }
 void fieldReset() {
     if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, "
-                                  "largest %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
+                                  "largest jump %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
                                   motion.steps, motion.step, motion.turret);
     motion = {};
     glides.clear();

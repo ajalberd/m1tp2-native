@@ -309,9 +309,9 @@ def main():
                     drove = find(r"drove (\d+) m, state 22, throttle (-?\d+)")
                     slowed = [float(n) for n in re.findall(rf"Tank {tank} slowed to throttle (-?\d+)", lines)]
                     rest = find(r"stopped, ([\d.]+) m in 1 s, throttle (-?\d+)")
-                    steps = [float(n) for n in re.findall(r"largest ([\d.]+) m and turret", lines)]
-                    print(f"{role} saw another player's tank move at most {steps} m in one frame")
-                    if tank <= 2 and not args.rough and (len(steps) < 2 or max(steps) > .5):
+                    steps = [float(n) for n in re.findall(r"largest jump ([\d.]+) m and turret", lines)]
+                    print(f"{role} saw another player's tank jump at most {steps} m")
+                    if tank <= 2 and not args.rough and (len(steps) < 2 or max(steps) > .3):
                         passed = False
                     # Three times W gives at least 3/4 throttle, one S takes one step off, N stops.
                     # The distance depends on the ground and on the tanks alongside.
