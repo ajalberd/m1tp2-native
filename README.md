@@ -4,6 +4,10 @@
 
 MicroProse's 1998 tank sim, rebuilt for modern Windows. **Fight a living campaign, crew one platoon with up to three friends on your LAN, and take on dug-in armor, bunkers and burning oilfields in HD widescreen.**
 
+[![Watch the 2.0 clip (MP4, 34 s, 720p, with sound)](docs/previews/v2_demo_poster.jpg)](docs/previews/v2_demo.mp4)
+
+*Click to watch: 34 seconds of 2.0 with the game's own sound.*
+
 - **LAN co-op campaign** for up to 4 players, each in their own Abrams
 - **Dynamic campaign** in Iraq and Poland, where losses, ground and fuel carry over from battle to battle
 - **Bunkers, trenches and dug-in tanks** that make every attack a problem to solve
@@ -115,10 +119,6 @@ More in the [campaign guide](docs/CAMPAIGN_GUIDE.md).
 - **Light and weather.** Cast shadows, haze, dusk, night and sandstorms. Muzzle flashes and burning wrecks light the ground around them.
 - **3D sound.** Shots arrive late from far away, sound is muffled when you are buttoned up, and ricochets ring on your own armor.
 
-[![Watch the gameplay demo (MP4, 41 s, 720p)](docs/previews/example_gameplay_poster.jpg)](docs/previews/m1tp2_native_demo.mp4)
-
-*Click to watch 41 seconds of thermal gunnery from an earlier build.*
-
 ## Straight to the range
 
 Click **PROVING GROUNDS** in the launcher and you are in the gunner's sight. No menus, no briefing.
@@ -203,4 +203,4 @@ See the [source file list](docs/FEATURES.md#source-files) for where to start.
 - It uses [SDL3](https://libsdl.org/) (zlib), [Dear ImGui](https://github.com/ocornut/imgui) (MIT) and [stb_image](https://github.com/nothings/stb) (MIT / public domain). See `THIRD_PARTY_LICENSES.txt`.
 - *M1 Tank Platoon II* is © MicroProse / Atari. No game assets are distributed here.
 
-*The 3D pictures were staged on the practice range and taken in the game at 1920 x 1080, with a free camera and the on-screen labels hidden. Some are cropped. The campaign pages show test data.*
+*The clip and the 3D pictures were staged on the practice range and taken in the game at 1920 x 1080, with a free camera and the on-screen labels hidden. Some are cropped. The campaign pages show test data.*
