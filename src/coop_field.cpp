@@ -206,7 +206,7 @@ struct Glide {
     uint32_t end = 0;   // tick at which the gap is closed
 };
 std::unordered_map<uint32_t, Glide> glides;
-struct { uint32_t updates, snaps, steps; float jump, step, turret; int32_t x, z, yaw; uint32_t tick, id; } motion{};
+struct { uint32_t updates, snaps, steps; float jump, step, turret; int32_t x, z, yaw; uint32_t tick, id, before; } motion{};
 uint32_t glideTick;
 bool rough() { static const bool off = GetEnvironmentVariableA("M1TP2_LAN_ROUGH", nullptr, 0) != 0; return off; }
 bool remote(uint32_t p) { return mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff); }
@@ -276,12 +276,13 @@ void glide() {
             const auto data = mem<uint32_t>(p + 0x288);
             const bool playing = data >= 0x10000 && data < 0x80000000 && mem<int32_t>(data + 0xe8) == int(id >> 24);
             if (playing) {
-                if (m.id == id && m.tick == now - dt) {
+                // This movement belongs to the frame before. A PC that stalls there moves everything further, solo too.
+                if (m.id == id && m.tick == now - dt && m.before <= 5) {
                     ++m.steps;
                     m.step = std::max(m.step, std::hypot(float(x - m.x), float(z - m.z)) / 256);
                     m.turret = std::max(m.turret, std::abs(float(int32_t(uint32_t(yaw) - uint32_t(m.yaw)))) * (360.f / 4294967296.f));
                 }
-                m.id = id; m.x = x; m.z = z; m.yaw = yaw; m.tick = now;
+                m.id = id; m.x = x; m.z = z; m.yaw = yaw; m.tick = now; m.before = dt;
             }
         }
     }
