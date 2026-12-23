@@ -68,7 +68,7 @@ New file `src/radio_chatter.cpp/.h`, following the same pattern as `diagnostics.
    - **Delay:** a short, realistic delay of 1–3 s after the event.
 3. **Who talks:** only friendly units (your side), never your own tank, because its crew already has intercom lines. The reporter must be alive.
 4. **Custom phrases** (optional, rows 70+): CASREP and heavy fire have only 2-vehicle and 3-vehicle versions. Single-loss versions would be built from the same clips. An example is "Red six, White two, CASREP, White one destroyed, grid reference updated on IVIS, out". These rows would be written into the phrase table after it loads.
-5. **Settings:** INI key `RadioChatter=1` (also saved by the launcher's INI code), an F12 checkbox, and `[RADIO]` log lines for every call sent or dropped. Single-player only: off when a network game is running.
+5. **Settings:** INI key `RadioChatter=1` (also saved by the launcher's INI code), an F12 checkbox, and `[RADIO]` log lines for every call sent or dropped. In LAN co-op the host makes the calls of AI platoons and sends them to the wingmen.
 
 ## Probe results (2026-11-29, two missions)
 

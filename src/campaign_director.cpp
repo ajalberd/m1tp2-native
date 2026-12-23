@@ -12,6 +12,7 @@
 #include "vfs_mod.h"
 #include "patch.h"
 #include "resupply.h"
+#include "campaign_worker.h"
 #include "common.h"
 #include <windows.h>
 #include <algorithm>
@@ -1900,6 +1901,9 @@ static objectives::Plan PlanObjectives(const ParsedBattle& pb, const BattleLayou
         for (const auto& k : kinds) if (!std::strcmp(m.kind, k.kind)) type = k.type;
         consider(type, m.gx, m.gz, m.name);
     }
+    // The LAN orders check needs a battle with an ammunition truck.
+    if (campaign_worker::orders()) for (int k = 0; k < 16; ++k)
+        consider(Position, r.objX + int(25 * std::cos(k * .3927f)), r.objZ + int(25 * std::sin(k * .3927f)), "");
     for (const auto& t : LoadWorldTowns(gameRoot, pb.world)) {
         bool named = false;
         for (const auto& m : marks) named |= std::hypot(float(m.gx - t.gx), float(m.gz - t.gz)) < 8;
@@ -2269,7 +2273,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     }
 
     // ---- Inject Operation-Specific Forces ----
-    const int support = hasDynMission && !NetLanSessionActive() ? g_board.support : 0;
+    const int support = hasDynMission ? g_board.support : 0;
     const bool airCover = support & dynamic::spending::AirCover;
     const auto flight = g_board.air.plan(sel.difficulty, hasDynMission ? dynMission.sectorIdx : sel.opKind,
                                          hasDynMission && defending, airCover);
@@ -2416,7 +2420,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         }
     }
     // An ammunition truck waits in the rear for the push past the main objective.
-    if (hasDynMission && layout.goals.sites() && !NetLanSessionActive()) {
+    if (hasDynMission && layout.goals.sites()) {
         const int x = clampInMapX(finalBlueX - int(std::lround(dirX * resupply::rearGrid)));
         const int z = clampInMapZ(finalBlueZ - int(std::lround(dirZ * resupply::rearGrid)));
         addPlt(resupply::platoon, x, z, blueHeading, 9, x, z, 1, allocBlueSlot(), "ORDER_HALT:");
@@ -2516,8 +2520,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     strongpoint::planned = layout.line;
     if (defending) {
         auto& guns = strongpoint::planned.guns;
-        // Shells are not shared in co-op yet.
-        guns = NetLanSessionActive() ? strongpoint::Barrage{} : strongpoint::barrage(sel.difficulty, artyDisrupted);
+        guns = strongpoint::barrage(sel.difficulty, artyDisrupted);
         guns.x = finalBlueX * 100.f; guns.z = finalBlueZ * 100.f;
         guns.fx = dirX; guns.fz = dirZ;
         strongpoint::planned.assault = sel.difficulty >= OP_DIFF_MEDIUM;
@@ -3874,7 +3877,6 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         flight.pid ? "Expect enemy aircraft. Keep air defense close."
             : isDefenseOrder ? (th.artyDisruptedTurns > 0 || sel.difficulty == OP_DIFF_EASY
                 ? "Keep the enemy out of the objective. A second wave will follow."
-                : NetLanSessionActive() ? "Expect fast BTRs on a flank and then a second wave. Fire, then move to another position."
                 : "Expect shelling and smoke, fast BTRs on a flank and then a second wave. Fire, then move before the shells land.")
             : "Suppress with artillery, screen with smoke, then clear the objective.",
         rewardClean.c_str());

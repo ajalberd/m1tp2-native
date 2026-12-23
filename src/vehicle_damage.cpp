@@ -862,9 +862,22 @@ void hear(const Report& r) {
               r.abandoned ? "abandoned" : r.lost ? "lost" : r.kind ? "burning" : burning ? "fire out" : "damaged",
               hullDamage(s->wear),s->strikes);
 }
+void resend() {
+    if (!enabled()) return;
+    for (unsigned i=0;i<used;i++) {
+        const auto& s=fleet[i];
+        if (s.strikes || s.lost || s.burn.active() || hullDamage(s.wear)) share(s);
+    }
+}
+void remember(int slot,uint32_t id) { if (slot>=0 && slot<4 && !platoon[slot]) platoon[slot]=id; }
 bool platoonWear(Wear out[4]) {
     if (selected && before.valid && !linked) return false;
-    for (int i=0;i<4;i++) out[i]=havePrior ? prior.tank[i] : Wear{};
+    for (int i=0;i<4;i++) {
+        out[i]=havePrior ? prior.tank[i] : Wear{};
+        // A player who joins later needs the tank as it is now.
+        for (unsigned j=0;platoon[i] && j<used;j++) if (fleet[j].id==platoon[i])
+            for (int c=0;c<3;c++) out[i].heat[c]=std::max(out[i].heat[c],fleet[j].wear.heat[c]);
+    }
     return true;
 }
 

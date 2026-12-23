@@ -6,7 +6,9 @@
 namespace m1::campaign_worker {
 void install();
 bool active();
-int attack(int from); // LAN field check: next attack on the list, -1 for the usual choice
+int attack(int from); // LAN field and support checks: next mission on the list, -1 for the usual choice
+int support(); // what the LAN support check buys
+bool orders(); // LAN check of loads, extra points, rush repairs, reserves and the ammo truck
 void frame();
 void afterPostBattle(const uint8_t* campaign);
 } // namespace m1::campaign_worker

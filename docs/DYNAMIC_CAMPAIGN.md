@@ -288,7 +288,7 @@ Phase 0 goes first because the readiness decision depends on it and it's the ris
 
 ## 8. Out of scope for the first playable
 
-LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), desert theaters, and replacing the native campaign map screen.
+LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), desert theaters, and replacing the native campaign map screen. Since then all three have been built. See `LAN_COOP_CAMPAIGN.md` for co-op.
 
 ## 9. Known issues to resolve
 

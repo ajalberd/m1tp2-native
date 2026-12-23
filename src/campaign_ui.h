@@ -68,7 +68,7 @@ struct Input {
     loadout::Load load;         // main gun rounds of each own tank
     bool showMoves = false; // arrows for units that changed place in that report
     std::string (*resolveWorldFile)(const char* dir, const char* world, const char* name) = nullptr;
-    bool coopLan = false;   // native LAN co-op host planning restrictions
+    bool coopLan = false;   // host planning in LAN co-op, coopSeats says who is in which tank
     bool coopAllowDamaged = false;
     CoopSeatView coopSeats[4]{};
 };

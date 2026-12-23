@@ -1,27 +1,36 @@
 # LAN Co-op Campaign (native LAN transport)
 
 M1TP2 v1.2 already contains a complete co-op campaign: the host owns the campaign save (`pltrcd.dat`),
-up to three more players crew **Tanks 2–4** of the host's platoon, and an optional fifth player can take
-the OPFOR slot. On modern Windows it was unusable because it ran on DirectPlay 3A (an optional legacy
+up to three more players crew **Tanks 2–4** of the host's platoon. On modern Windows it was unusable because it ran on DirectPlay 3A (an optional legacy
 Windows feature, menu-index bugs, Win32 pop-up dialogs over a fullscreen game).
 
 `m1tp2-native` replaces the whole DirectPlay layer with a Winsock2 LAN transport (`src/net_lan.cpp`).
-The game's own lobby, briefing, battle and debrief code is unchanged.
+The game's own lobby and briefing are still used. The Dynamic campaign adds its own screens around them.
 
 ## How to play
 
 1. **Host**: Main Menu → **Multiplayer** → pick *any* connection type (IPX / TCP/IP / Modem / Serial all
    map to LAN now) → **HOST GAME** → in Platoon Records pick an **active campaign platoon** (or start a
    new one) → the Waiting Room opens.
-2. **Wingmen** (up to 3, plus 1 OPFOR): Multiplayer → any connection type → **JOIN GAME**. Hosts on the
+2. **Wingmen** (up to 3): Multiplayer → any connection type → **JOIN GAME**. Hosts on the
    LAN appear as `NAME (players/5)`; click one. Use **REFRESH** if the host started after you opened the
    list.
 3. In the Waiting Room the host drags players into the U.S. Forces slots: slot 1 = host's Tank 1,
-   slots 2–4 = Tanks 2–4, OPFOR slot = machine 5. **F12** opens lobby chat (the settings overlay moves to
+   slots 2–4 = Tanks 2–4. Leave the OPFOR slot empty. A wingman can also take a tank with **Take** on the
+   *Co-op Platoon* panel, or pick one in the launcher before joining. **F12** opens lobby chat (the settings overlay moves to
    **Insert** while you are in a session; in the 3D sim F12 opens the overlay as usual).
-4. The host presses **START**: everyone gets the briefing, then the battle. Each player simulates their
-   own tank locally. After the debrief the host's campaign save is updated (damage, crew KIA, medals)
-   and everyone returns to the Waiting Room for the next battle.
+4. The host presses **START** and plans the operation: mission, objectives, ammo loads, support, reserves and
+   rush repairs. Everyone gets the briefing, then the battle. Each player simulates their own tank.
+5. When the host ends the battle it ends for everyone. After the debrief the host's campaign is updated and
+   every player sees the same campaign report. **Last battle report** on the panel opens it again.
+
+### Joining a battle under way
+
+A wingman who dropped out, left early or comes late does not have to wait. The launcher shows such a game as
+`IN BATTLE, TANK FREE`, with **JOIN THE BATTLE**. From the Waiting Room, **Join** on the *Co-op Platoon* panel
+does the same. The player takes over a living tank of the platoon from its AI crew, as it stands: position,
+ammo, damage and casualties. A player who comes back under the same name gets the old tank if it is alive.
+Whoever leaves on purpose stays in the Waiting Room until they press **Join**.
 
 Only the host needs the campaign save. Co-op plays the **Dynamic** campaign; a host set to Original 1998
 is sent back to the Waiting Room.
@@ -36,7 +45,7 @@ data are checked again by checksum before each operation.
 |---|---|---|
 | TCP session port | `47710` | Host only. Windows Firewall asks once when you first host; allow **Private networks**. |
 | UDP discovery port | `47710` | Host answers broadcasts on the same port number. |
-| Max players | 5 | Host + 3 wingmen + 1 OPFOR (same as the 1998 session limit). |
+| Max players | 4 | Host + 3 wingmen. |
 
 Discovery probes the limited broadcast address, every adapter's subnet broadcast, `127.0.0.1` (two copies
 on one PC), and any addresses in `NetJoinAddress`. For VPNs such as Tailscale/ZeroTier, or for routed
@@ -63,11 +72,11 @@ checked. If any prologue differs, nothing is patched.
 | Wrapper | Replacement |
 |---|---|
 | `DP_Init` `0x419B00`, `EnumConnections` `0x419FC0`, `InitConnection` `0x41A200` | WSAStartup; every connection type maps to LAN (fixes the IPX/TCP index shift) |
-| `EnumSessions` `0x41A340` | ~1.2 s UDP discovery; lists joinable (unlocked, not full) sessions like `DPENUMSESSIONS_AVAILABLE` |
+| `EnumSessions` `0x41A340` | ~1.2 s UDP discovery; lists joinable sessions (in the lobby, or in a battle with a free tank) like `DPENUMSESSIONS_AVAILABLE` |
 | `HostSession` `0x41A900` / `JoinSession` `0x41A9E0` | TCP listen + UDP responder / connect + HELLO→WELCOME handshake |
 | `EnumPlayers` `0x41A660`, `GetPlayerName` `0x41A5E0`, `GetPlayerIndex` `0x41A620` | Publish the player snapshot in the game's own arrays (`0x51A778`/`0x51A77C`/`0x51A790`, local DPID `0x51A794`) |
 | `Send` `0x41AB30` | Player index → DPID; `-1` = all others; send-to-self loops back (DirectPlay semantics) |
-| `Lock`/`UnlockSession` `0x41AA50`/`0x41AAC0` | Host refuses joins during a battle |
+| `Lock`/`UnlockSession` `0x41AA50`/`0x41AAC0` | Host refuses joins during a battle, unless the AI drives a tank that a player can take |
 | `StartRecvThread` `0x419F10`, `Leave`/`Shutdown` | No background thread; graceful close |
 
 **Main-thread dispatch.** Stock DirectPlay ran the game's message handlers on a background receive
@@ -103,7 +112,7 @@ TCP frames: `{ u32 len, u32 kind }` + payload.
 | 11 MISSION_REPLY | C→H | `u32 transaction, u32 accepted` |
 | 12 MISSION_CANCEL | H→C | `u32 transaction` |
 | 13 FINAL_TANK | C→H | `u32 transaction, u32 status \| (crewDeadMask << 2)` (authoritative wingman debrief & KIA report) |
-| 17 BATTLE | both | `u32 transaction`, then a battle note up to 8 KB (`src/coop_field.h`). A wingman's note goes to the host only |
+| 17 BATTLE | both | `u32 transaction`, then a battle note up to 8 KB (`src/coop_field.h`). A wingman's note goes to the host only. Transaction 0 is from the host to the whole session (the campaign report) |
 
 ## Dynamic Campaign co-op (`src/campaign_coop.cpp`)
 
@@ -132,6 +141,14 @@ menus and while loading the limit is 60 s, since the game may not pump the netwo
   `0x41` state resend) so the AI takes over immediately instead of the tank freezing, and remaining
   players keep fighting through debrief and campaign save. If the drop happens during the debrief
   wait, the host keeps its last recorded state for that tank.
+- **The host leaves.** `Over` ends the battle for every wingman at once, so their reports arrive while the
+  host waits for them.
+- **Joining a battle** (`joinBattle`). The host writes the seat into the stock table (`0x88D1B0`), sends the
+  `Mission` and then the stock launch messages 5, 6 and 2, which skip the briefing. The player claims the tank
+  as at a normal start. `Mission.firstId` moves its id counter past ids already used, since a tank's old id is
+  ignored by the other PCs. The host counts the player in once the tank has changed owner.
+- **Missiles.** The stock remote update of a wire-guided missile (`0x408090`) reads its launcher without
+  checking for it. `followMissile` waits until the launcher is known.
 - **Immediate claim sync (`0x41E49E → 0x40FE20`).** Fixes a stock 1998 bug where a client claimed
   its tank, deferred `0x51` until the next frame, and left `obj+0x150` set so the host dropped
   `0x48` deltas for up to 12 s. `claimTank()` sends `0x51` and a full `0x41` packet immediately.
@@ -143,7 +160,8 @@ and the target's owner applies the damage. The host owns every AI unit, so it al
 for the operation.
 
 - **Ground.** Relief, forest clearings, roads and added buildings are built on every PC by the same code
-  from the same files and battle box. A checksum goes out with the field note. If a wingman's differs, the
+  from the same files and battle box. The game leaves the outer row and column of heights as the previous map
+  had them, so they are filled first. Otherwise the ground depends on what a PC has played before. A checksum goes out with the field note. If a wingman's differs, the
   log says so and the player gets a message.
 - **Placed works.** The host sends every trench, revetment, net and bunker of the operation, and the
   numbered objectives, whole and only after a change (`Field`). A wingman keeps the last one and applies
@@ -160,7 +178,7 @@ for the operation.
 
 - **AI.** Platoon tactics run on the host only, since it owns every AI vehicle. Weapon tables and driving
   are the same on every PC, because each PC moves every vehicle between updates. Another player's tank
-  follows stock movement. A hold gets the same extra platoons as solo, without the shelling.
+  follows stock movement. A hold gets the same extra platoons and shelling as solo.
 - **Night spotting.** A wingman's main gun shot goes to the host (`Flash`), so enemy crews notice it as
   they notice the host's.
 - **Damage.** The target's owner resolves each hit with the enhanced model. A hit from another PC arrives
@@ -171,7 +189,34 @@ for the operation.
   its crew has done (`Crew`). The host saves wear and crew practice. Everyone keeps the tank picked in the
   lobby, so the host's crew does not swap into a healthier one.
 
-Not in co-op yet: artillery and air support, loadouts and the ammo truck.
+## Artillery and air support
+
+- **Who owns it.** The host owns every battery and flight, plans the barrages and flies the shells. Stock
+  messages already carry the damage, the burst sprites, smoke and aircraft to the other PCs.
+- **Calling.** Any player can call a battery or flight from the map. The call goes to the host, and only
+  the host acts on it. Stock also ran it on the caller's PC, which fired the mission twice. The answers on
+  the radio come back to everyone (`Call`), since stock plays them on the host only.
+- **Ready or not.** The host sends a battery as soon as its state changes. Stock waits 30 to 40 seconds.
+- **Impacts.** The PC that flies a heavy round tells the others where it landed (`Burst`). They draw the large
+  burst and get the shake, the "Incoming" call and the shell report. This covers tank rounds and missiles too.
+- **Buying.** The host buys the barrage and air cover with the campaign's CP and pays after the battle. A
+  barrage keeps 450 m from every friendly tank, players included.
+
+## Orders, supply and what a wingman sees
+
+- **Orders.** The host picks ammo loads, extra objectives, reserves and rush repairs as in solo and pays the CP.
+  One load applies to the whole platoon. Fewer than four tanks can go, but a player's tank always does.
+- **Ammo truck.** Any player can call it (Ctrl+A). The host pays and drives it (`SupplyCall`, `Supply`). Each PC
+  reloads the tanks it owns.
+- **Banner and targets.** The host sends the operation banner (`Order`), the count of special targets
+  (`Targets`) and short messages (`Word`).
+- **Radio.** Contact reports, casualties and other calls of AI platoons are made on the host and sent on
+  (`Call`).
+- **Campaign report.** After the battle the host sends the campaign and the result (`War`, 8 KB at most). It is
+  shown and then dropped. A wingman's own campaign is never touched.
+
+Different from solo by design: no pause, no switching to another tank, and crews stay in the tank picked in the
+lobby.
 
 ## Testing
 
@@ -187,7 +232,7 @@ transport touches and stands in for the stock dispatchers. It checks:
 - chat relayed between clients
 - send-to-self
 - 4,500 sim packets with no loss
-- a late joiner can't see a locked session
+- a late joiner can't see a locked session (the game runs below cover joining a battle)
 - leave notifications
 - host-loss signalling (`0x47950C`)
 - a different build is not listed, is refused on a direct join, and both sides are told why
@@ -199,11 +244,13 @@ and verifies debrief confirmation, crew replacement, host save reload, and uncha
 `--drop-tank 2` kills a client mid-battle to verify disconnect → AI handoff and debrief completion; add
 `--freeze --seconds 35` to hang it instead. `--mute-tank 3` withholds that client's debrief report.
 `--field` plays attacks: Tank 2 breaks a bunker and every PC must see the main objective taken. Every run
-also checks that the ground matches and that only the host runs tactics. `--damage` burns, wears and shoots
-vehicles across PCs, then checks what each PC shows and what the campaign keeps.
+also checks that the ground matches and that only the host runs tactics. `--support --seconds 75` buys
+support, has Tank 2 call every battery and flight, then plays a hold under enemy guns. `--damage` burns, wears and shoots
+vehicles across PCs, then checks what each PC shows and what the campaign keeps. `--orders --seconds 75`
+covers loads, extra points, reserves, rush repairs and the ammo truck. `--drop-tank 2 --rejoin` restarts the
+killed client, which must get its tank back. `--leave-tank 3 --come-back` leaves early and returns from the lobby.
+`--drive --seconds 28` drives every player's tank with the keyboard. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
 
 ## Roadmap
 
-- Optional direct-IP entry, lobby ping display, and self-service healthy-tank seat selection inside the
-  Join / Waiting Room screens.
-- Artillery and air support, loadouts, the ammo truck and short-handed deployment.
+- A long game between two or more real PCs. Every test so far runs copies of the game on one PC.

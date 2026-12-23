@@ -45,6 +45,8 @@ void testKill(unsigned vehicle);
 void finish(bool won,bool kia);
 bool enabled();
 void hear(const Report& r);        // from the PC that owns the vehicle
+void resend();                     // a player has joined and knows of no hits, fires or wrecks yet
+void remember(int slot, uint32_t id); // the id a tank had before this PC took it over
 bool platoonWear(Wear out[4]);     // host: false until the repair record is loaded
 float fireIntensity(const void* vehicle);
 bool warning();

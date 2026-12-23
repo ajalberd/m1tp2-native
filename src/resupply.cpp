@@ -1,6 +1,8 @@
 #include "resupply.h"
 #include "campaign_hud.h"
+#include "campaign_coop.h"
 #include "campaign_spending.h"
+#include "coop_field.h"
 #include "common.h"
 #include "dynamic_campaign.h"
 #include "net_lan.h"
@@ -23,6 +25,7 @@ unsigned truck = 0, last = 0;
 int full[4][6]{}, given[4]{}, waited[4]{};
 bool known[4]{}, parked = false;
 int saved[3]{};
+unsigned caller = 0, refused = 0, refusals = 0;
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 uint32_t find(unsigned id) {
@@ -48,6 +51,27 @@ template <class F> void ownTanks(F f) {
         if (slot >= 0 && slot < 4) f(p, slot);
     }
 }
+bool runs() { return !NetLanSessionActive() || coop::hosting(); } // this PC drives the truck
+bool ours(uint32_t p) {
+    return !NetLanSessionActive() || mem<unsigned>(p) >> 24 == (mem<unsigned>(addr::g_LocalMachineId) & 0xff);
+}
+// The tank that called. If it is gone the truck goes on to the platoon leader.
+uint32_t leader() {
+    uint32_t at = 0;
+    if (caller) ownTanks([&](uint32_t p, int slot) { if (slot + 1 == int(caller)) at = p; });
+    return at ? at : find(mem<unsigned>(addr::g_PlayerVehicleId));
+}
+void announce(float away) {
+    char text[160], who[24] = "";
+    if (caller && NetLanSessionActive()) std::snprintf(who, sizeof who, " to Tank %u", caller);
+    std::snprintf(text, sizeof text, "Ammo truck on its way%s, %.1f km out.\nStop within 150 m of it for a minute to reload.", who, away / 1000);
+    OverlayShowToast(text, 7000);
+}
+void tooExpensive() {
+    char text[64];
+    std::snprintf(text, sizeof text, "The ammo truck costs %d CP", dynamic::spending::kResupplyCp);
+    OverlayShowToast(text, 3000);
+}
 // Skip the empty rear area: the truck followed the advance while nobody needed it.
 void closeUp(uint32_t p, uint32_t me) {
     const float d = apart(p, me);
@@ -69,7 +93,7 @@ int keepGoal[3]{};
 
 void newBattle() {
     state = State::None;
-    truck = last = 0;
+    truck = last = caller = refused = refusals = 0;
     parked = false;
     std::fill_n(&full[0][0], 24, 0);
     std::fill_n(given, 4, 0);
@@ -90,35 +114,74 @@ void endSpawn(int group) {
     LogPrintf("[RESUPPLY] Ammunition truck %x waits in the rear\n", truck);
 }
 
+static void dispatch(uint32_t p, uint32_t me, unsigned tank) {
+    caller = tank;
+    closeUp(p, me);
+    state = State::Coming;
+    announce(apart(p, me));
+    LogPrintf("[RESUPPLY] Called at t=%u, %.0f m away\n", mem<unsigned>(addr::g_GameTicks), apart(p, me));
+}
+
 void request() {
-    if (range::active() || !CampaignIsActive() || NetLanSessionActive() || mem<int>(addr::g_GamePaused)) return;
+    const bool wingman = NetLanSessionActive() && !coop::hosting();
+    if (range::active() || (!wingman && !CampaignIsActive()) || mem<int>(addr::g_GamePaused)) return;
+    if (wingman && NetLanIsHost()) return; // a classic network game
     if (state == State::None) return OverlayShowToast("No ammo truck in this battle", 2500);
     if (state == State::Coming || state == State::Here) return OverlayShowToast("The ammo truck was already called", 2500);
     const auto p = find(truck), me = find(mem<unsigned>(addr::g_PlayerVehicleId));
-    if (state == State::Lost || !canDrive(p)) return OverlayShowToast("The ammo truck is lost", 2500);
+    if (state == State::Lost || (!wingman && !canDrive(p))) return OverlayShowToast("The ammo truck is lost", 2500);
     if (!alive(me)) return;
     if (!objectives::banked()) return OverlayShowToast("The ammo truck comes up once the main objective is taken", 3500);
+    if (wingman) return coop::shareSupplyCall(); // the host pays and sends it
     switch (dynamic::buyResupply()) {
-        case dynamic::Purchase::TooExpensive: {
-            char text[64];
-            std::snprintf(text, sizeof text, "The ammo truck costs %d CP", dynamic::spending::kResupplyCp);
-            return OverlayShowToast(text, 3000);
-        }
+        case dynamic::Purchase::TooExpensive: return tooExpensive();
         case dynamic::Purchase::Unavailable: return OverlayShowToast("No ammo truck in this battle", 2500);
         default: break;
     }
-    closeUp(p, me);
-    state = State::Coming;
-    char text[160];
-    std::snprintf(text, sizeof text, "Ammo truck on its way, %.1f km out.\nStop within 150 m of it for a minute to reload.", apart(p, me) / 1000);
-    OverlayShowToast(text, 7000);
-    LogPrintf("[RESUPPLY] Called at t=%u, %.0f m away\n", mem<unsigned>(addr::g_GameTicks), apart(p, me));
+    dispatch(p, me, NetLanSessionActive() ? 1 : 0);
+}
+void requestFrom(int tank) {
+    if (!coop::hosting() || state != State::Waiting || !objectives::banked()) return;
+    const auto p = find(truck);
+    uint32_t me = 0;
+    ownTanks([&](uint32_t q, int slot) { if (slot + 1 == tank) me = q; });
+    if (!canDrive(p) || !me) return;
+    const auto bought = dynamic::buyResupply();
+    if (bought == dynamic::Purchase::Ok) return dispatch(p, me, unsigned(tank));
+    LogPrintf("[RESUPPLY] Tank %d asked for the truck, not enough CP\n", tank);
+    refused = unsigned(tank);
+    ++refusals;
+}
+
+Status status() {
+    Status s{uint32_t(state), truck, caller, refused, refusals};
+    for (int i = 0; i < 4; ++i) if (known[i]) std::copy_n(full[i], 6, s.full[i]);
+    return s;
+}
+void follow(const Status& s) {
+    const auto before = state;
+    state = State(s.state);
+    truck = s.truck;
+    caller = s.caller;
+    for (int i = 0; i < 4; ++i) {
+        std::copy_n(s.full[i], 6, full[i]);
+        known[i] = std::any_of(full[i], full[i] + 6, [](int n) { return n > 0; });
+    }
+    if (s.refusals != refusals && s.refused == (mem<unsigned>(addr::g_LocalMachineId) & 0xff)) tooExpensive();
+    refused = s.refused;
+    refusals = s.refusals;
+    if (state == before) return;
+    LogPrintf("[RESUPPLY] From the host: truck %x, state %u\n", truck, s.state);
+    const auto p = find(truck), at = leader();
+    if (state == State::Coming && valid(p) && valid(at)) announce(apart(p, at));
+    if (state == State::Here) OverlayShowToast("Ammo truck is here. Stay put to reload.", 5000);
+    if (state == State::Lost && (before == State::Coming || before == State::Here)) OverlayShowToast("The ammo truck is lost", 5000);
 }
 
 // The formation logic keeps its own goal. Only this movement step sees ours.
 bool drive(uint32_t p) {
-    if (state == State::None || state == State::Lost || mem<unsigned>(p) != truck || !canDrive(p)) return false;
-    const auto me = find(mem<unsigned>(addr::g_PlayerVehicleId));
+    if (state == State::None || state == State::Lost || mem<unsigned>(p) != truck || !runs() || !canDrive(p)) return false;
+    const auto me = leader();
     if (!valid(me)) return false;
     auto &gx = mem<int>(p + 0x8c), &gz = mem<int>(p + 0x94), &mode = mem<int>(data(p) + 0x14);
     keepGoal[0] = gx; keepGoal[1] = gz; keepGoal[2] = mode;
@@ -140,10 +203,12 @@ void endDrive(uint32_t p) {
 }
 
 void frame() {
-    if (state == State::None || !g_stats.inGlide3D || range::active() || !CampaignIsActive()) return;
+    if (state == State::None || !g_stats.inGlide3D || range::active()) return;
+    const bool host = runs();
+    if (host && !CampaignIsActive()) return;
     const unsigned t = mem<unsigned>(addr::g_GameTicks);
     // Remember the load each tank went in with, before anyone fires.
-    if (t >= 20) ownTanks([](uint32_t p, int slot) {
+    if (host && t >= 20) ownTanks([](uint32_t p, int slot) {
         if (known[slot]) return;
         for (int k = 0; k < 6; ++k) full[slot][k] = mem<int>(data(p) + 0x4c + 4 * k);
         known[slot] = true;
@@ -153,7 +218,8 @@ void frame() {
     const int dt = int(std::min(t - last, 100u));
     last = t;
     if (state == State::Lost) return;
-    const auto p = find(truck), me = find(mem<unsigned>(addr::g_PlayerVehicleId));
+    const auto p = find(truck), me = leader();
+    if (!host && !canDrive(p)) return; // the host reports how it ended
     if (!canDrive(p)) {
         const bool called = state != State::Waiting;
         state = State::Lost;
@@ -163,14 +229,14 @@ void frame() {
     }
     if (state == State::Waiting || !valid(me)) return;
     const float d = apart(p, me);
-    if (state == State::Coming && d < 90) {
+    if (host && state == State::Coming && d < 90) {
         state = State::Here;
         OverlayShowToast("Ammo truck is here. Stay put to reload.", 5000);
         LogPrintf("[RESUPPLY] Truck arrived at t=%u\n", t);
     }
     if (std::abs(mem<int>(p + 0x70)) > 256) return;
     ownTanks([&](uint32_t q, int slot) {
-        if (!known[slot] || given[slot] >= steps || apart(p, q) > reach || std::abs(mem<int>(q + 0x70)) > 256) return;
+        if (!ours(q) || !known[slot] || given[slot] >= steps || apart(p, q) > reach || std::abs(mem<int>(q + 0x70)) > 256) return;
         if ((waited[slot] += dt) < stepTicks) return;
         waited[slot] = 0;
         int added = 0, missing = 0;

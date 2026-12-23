@@ -56,6 +56,10 @@ void NetLanUnlock(); // Does not end a campaign transaction.
 // Mark active battle state: pre-battle drops abort mission launch back to the Waiting Room;
 // in-battle drops let the host reclaim the tank to AI and continue the battle.
 void NetLanSetBattleActive(bool active);
+// Joining a battle that is under way. State of a player's mission: 0 none or refused, 1 no answer yet, 2 accepted.
+int NetLanMissionState(uint32_t dpid);
+void NetLanReleaseMission(uint32_t dpid);                       // the player has left the battle, not the session
+bool NetLanSendApp(uint32_t dpid, const void* data, uint32_t size); // a stock message to one player
 
 // Host: send once per remote DPID (1..65536 bytes), then pump until ready or timeout.
 // 1 = all accepted, 0 = pending or inactive, -1 = rejection or loss until cancel.
@@ -66,6 +70,7 @@ void NetLanCancelMission();
 // Opaque battle notes inside an accepted mission, at most 8 KB. A client sends to the host only.
 // The host sends to every accepted client but one. The callback runs during NetLanPump.
 void NetLanSendBattle(const void* bytes, uint32_t size, uint32_t except = 0);
+void NetLanSendAll(const void* bytes, uint32_t size); // host: a battle note for the whole session
 void NetLanSetBattleCallback(void (*receive)(uint32_t from, const void* bytes, uint32_t size));
 // One final tank status and four crew flags per accepted client, scoped to this mission.
 void NetLanSubmitTank(uint32_t result);

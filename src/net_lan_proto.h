@@ -55,7 +55,7 @@ struct CampaignAdvert {
     uint8_t    campaignMode; // 0=Classic, 2=Dynamic
     uint8_t    theater;      // 0=unknown, 1=Poland, ...
     uint8_t    allowDamaged; // 0=healthy only, 1=damaged allowed
-    uint8_t    inBattle;     // 0=lobby/menu, 1=in battle
+    uint8_t    inBattle;     // 0=lobby/menu, 1=in battle, 2=in battle and a player can take over a tank
     uint16_t   day;
     uint8_t    hour;
     uint8_t    hasCampaign;  // 1 once a campaign is loaded
@@ -98,6 +98,12 @@ inline bool SeatSelectable(const SeatAdvert& s, bool allowDamaged) {
     if (s.occupied != OCC_OPEN) return false;
     if (s.status == SEAT_OK) return true;
     return allowDamaged && s.status == SEAT_DAMAGED;
+}
+
+// A battle is under way and the AI drives a tank that a player can take over.
+inline bool CanJoinBattle(const CampaignAdvert& a) {
+    for (int i = 1; a.inBattle == 2 && i < 4; ++i) if (SeatSelectable(a.seats[i], true)) return true;
+    return false;
 }
 
 inline const char* SeatStatusLabel(uint8_t st) {

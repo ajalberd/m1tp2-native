@@ -32,6 +32,12 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
 void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId);
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery);
 
+// Co-op: a round that another PC flew has landed. Draws it and gives the crew the same warning.
+void HitFeedbackRemoteImpact(int32_t weapon, uint32_t shooter, uint32_t struck, int32_t x, int32_t y, int32_t z,
+                             bool artillery);
+// Co-op: tell the other PCs where this round landed. Call it after the impact.
+void HitFeedbackShareImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery);
+
 // Once per presented frame: speaks a queued crew callout as soon as the intercom/radio is quiet.
 void HitFeedbackOnFrame();
 

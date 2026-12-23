@@ -270,10 +270,7 @@ struct Screen {
     void resourceLine(Box b, Color color, float scale, float align) {
         label(b, resources(), color, scale, false, align);
         hit(b, "resources");
-        tooltip(in.coopLan
-                    ? "Host co-op planning: CP pays for Recon (2 CP). Extra requisition, battle support, rush repairs and custom ammo are disabled in LAN co-op.\n"
-                      "Intel sharpens enemy estimates.\nThreat is how hard the enemy is pushing."
-                    : "CP buys extra allied platoons, artillery, air cover and recon.\nSalvage pays for rushed tank repairs.\n"
+        tooltip("CP buys extra allied platoons, artillery, air cover and recon.\nSalvage pays for rushed tank repairs.\n"
                       "Intel sharpens enemy estimates and reveals strongpoints.\nThreat is how hard the enemy is pushing.");
     }
     void lastBattle(Box b, int rows) {
@@ -700,26 +697,20 @@ void Screen::crew(Box b) {
     label({b.x, b.y, left, 1.92f * e}, "Platoon", p.ink, 1.2f, true);
     int cnt = 0;
     for (int i = 0; i < 4; i++)
-        if (in.coopLan || (in.crews & (1u << i))) ++cnt;
+        if (in.crews & (1u << i)) ++cnt;
     label({b.x + left * .45f, b.y, left * .55f, 1.92f * e},
-          in.coopLan ? "4 / 4 deploying (co-op)" : fmt("%d / 4 deploying", cnt),
-          in.coopLan ? p.accent : p.muted, .98f, false, 1);
+          fmt("%d / 4 deploying", cnt), p.muted, .98f, false, 1);
     for (int i = 0; i < 4; ++i) {
         unsigned bit = 1u << i;
-        bool on = in.coopLan || (in.crews & bit) != 0;
+        bool on = (in.crews & bit) != 0;
+        const bool held = !i || (in.coopLan && in.coopSeats[i].occupied); // a player's tank always goes
         ImGui::PushID(i);
         Box card{b.x + (w + gap) * i, b.y + 2.04f * e, w, 3.82f * e};
         bool hover = false;
-        if (in.coopLan) {
-            ImGui::SetCursorScreenPos(card.pos());
-            ImGui::InvisibleButton("crew", {card.w, card.h});
-            hover = ImGui::IsItemHovered();
-        } else {
-            if (hit(card, "crew") && i) act.crews = in.crews ^ bit;
-            hover = ImGui::IsItemHovered();
-        }
+        if (hit(card, "crew") && !held) act.crews = in.crews ^ bit;
+        hover = ImGui::IsItemHovered();
         fill(card, on ? p.raised : p.panel, .16f);
-        outline(card, (!in.coopLan && hover) ? p.accent : p.line);
+        outline(card, hover ? p.accent : p.line);
         auto col = on ? p.ink : p.muted;
         if (w > 6 * e)
             tank({card.x + .45f * e, card.y + .72f * e}, 1.85f * e, on ? p.accent : p.muted, on ? p.raised : p.panel);
@@ -734,13 +725,13 @@ void Screen::crew(Box b) {
                               : std::string("OK");
             std::string occLbl = occ
                                ? (cs.pingMs >= 0 ? fmt("%s %dms", cs.occupant, cs.pingMs) : std::string(cs.occupant))
-                               : std::string("OPEN (AI)");
+                               : std::string(on ? "OPEN (AI)" : "Reserve");
             Color subCol = cs.status == 2 || cs.status == 1 ? p.gold : (occ ? p.accent : p.muted);
             label({card.x + .24f * e, card.y + 1.93f * e, w - .48f * e, 1.38f * e},
                   occ ? occLbl : stLbl, subCol, .92f, false, .5f);
             tooltip(fmt("Tank %d   /   %s   /   Crew %d/4\nOccupant: %s\n%s",
                         i + 1, stLbl.c_str(), int(cs.crewAlive), occ ? occLbl.c_str() : "AI (open for guest)",
-                        "All 4 tanks deploy in LAN co-op. Guests pick healthy open tanks."));
+                        held ? "A player's tank always deploys." : on ? "Click to hold in reserve." : "Click to deploy."));
         } else {
             int hours = in.repairHours[i];
             int hullIdx = in.hull[i];
@@ -801,11 +792,7 @@ void Screen::details(Box b) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(c), "%s", str.c_str());
     };
     auto ammo = [&] {
-        if (in.coopLan) {
-            text(p.muted, "Main gun ammo: stock 40-round load (custom loadout disabled in LAN co-op).");
-            return;
-        }
-        text(p.accent, fmt("Main gun ammo   %d rounds per tank", loadout::racks));
+        text(p.accent, fmt(in.coopLan ? "Main gun ammo   %d rounds per tank, all players" : "Main gun ammo   %d rounds per tank", loadout::racks));
         // Suggest only from what this page already shows about the enemy.
         int tanks = 0, vehicles = 0;
         if (selected >= 0 && s->missions[selected].redFormation < kMaxFormations) {
@@ -869,20 +856,13 @@ void Screen::details(Box b) {
         }
     };
     auto requisition = [&] {
-        const int supportCp = in.coopLan ? 0 : spending::supportCost(board.support);
-        const int extra = !in.coopLan ? spending::extraBudget(s->economy.commandPoints - supportCp) : 0;
-        const int used = !in.coopLan ? std::max(0, board.reqSpent - board.reqBudget) : 0;
+        const int supportCp = spending::supportCost(board.support);
+        const int extra = spending::extraBudget(s->economy.commandPoints - supportCp);
+        const int used = std::max(0, board.reqSpent - board.reqBudget);
         if (board.useStockAllies) text(p.accent, "Random attachments");
-        else if (!in.coopLan)
+        else
             text(p.accent, fmt("Task force   %d / %d pts (%d free)   %d / 3 platoons",
                                board.reqSpent, board.reqBudget + extra, board.reqBudget, board.reqCount));
-        else
-            text(p.accent, fmt("Task force     %d / %d %s     %d / 3 platoons", board.reqSpent,
-                               board.reqBudget, board.reqBudget == 1 ? "point" : "points", board.reqCount));
-        if (in.coopLan) {
-            text(p.gold, "LAN co-op host: included task force budget, all 4 tanks, stock ammo, host recon & rest.");
-            text(p.muted, "Disabled in co-op: extra CP requisition, barrage, air cover, ammo truck, rush repairs, short-handed platoon.");
-        }
         const char* presets[] = {"Balanced", "Armor", "AA / AT", "Random"};
         for (int i = 0; i < 4; ++i) {
             if (i && ImGui::GetContentRegionAvail().x > 0 &&
@@ -892,7 +872,7 @@ void Screen::details(Box b) {
             if (ImGui::Button(presets[i], {5.4f * em, 1.9f * em})) act.preset = i;
             ImGui::PopStyleColor();
         }
-        if (in.damaged && !in.coopLan) {
+        if (in.damaged) {
             bool rush = in.rushRepairs;
             ImGui::BeginDisabled(s->economy.salvage < spending::kRepairCost);
             if (ImGui::Checkbox(fmt("Rush repairs   /   %d salvage", spending::kRepairCost).c_str(), &rush))
@@ -903,8 +883,7 @@ void Screen::details(Box b) {
         if (board.useStockAllies)
             text(p.muted, "The game assigns up to two supporting platoons from your service branch.");
         else {
-            text(p.muted, in.coopLan ? "Included budget only in LAN co-op. Click to add, right-click to remove."
-                            : fmt("Up to %d extra points at %d CP each. Right-click to remove.",
+            text(p.muted, fmt("Up to %d extra points at %d CP each. Right-click to remove.",
                                   spending::kMaxExtra, spending::kCpPerPoint));
             int cols = std::max(1, int(ImGui::GetContentRegionAvail().x / (15.5f * em)));
             if (ImGui::BeginTable("catalog", cols, ImGuiTableFlags_SizingStretchSame)) {
@@ -912,7 +891,7 @@ void Screen::details(Box b) {
                     const auto& unit = in.catalog[i];
                     int n = std::count(board.reqPids, board.reqPids + board.reqCount, unit.pid);
                     const int over = std::max(0, board.reqSpent + unit.cost - board.reqBudget);
-                    const int cp = in.coopLan ? 0 : (over - used) * spending::kCpPerPoint;
+                    const int cp = (over - used) * spending::kCpPerPoint;
                     bool add = board.reqCount < 3 && over <= extra;
                     ImGui::TableNextColumn();
                     ImGui::PushID(unit.pid);
@@ -936,9 +915,7 @@ void Screen::details(Box b) {
                     }
                     auto tip = fmt("%s   /   %s\n%d %s, %d attached", unit.label, unit.role, unit.cost,
                                    unit.cost == 1 ? "point" : "points", n);
-                    if (in.coopLan && board.reqCount < 3 && over > 0)
-                        tip += "\nExceeds included budget (extra CP requisition disabled in LAN co-op).";
-                    else if (!in.coopLan && board.reqCount < 3 && cp)
+                    if (board.reqCount < 3 && cp)
                         tip += over > spending::kMaxExtra ? "\nExceeds the extra budget limit."
                              : fmt("\nAdding costs %d CP (%d CP total).", cp, over * spending::kCpPerPoint);
                     tooltip(tip);
@@ -968,44 +945,30 @@ void Screen::details(Box b) {
                 text(on ? p.ink : p.muted, blocked && !on ? blocked : !can ? "Not enough CP" : note);
                 return hit && can;
             };
-            if (in.coopLan) {
-                text(p.accent, "Host recon");
-                const bool known = m.intelConfidence >= spending::kReconIntel;
-                if (offer("Recon", spending::kReconCp, known, nullptr,
-                          known ? "Exact enemy numbers, UAV over the battle"
-                                : "Exact enemy numbers and a UAV. Paid now (host)") && !known)
-                    act.recon = true;
-                text(p.muted, "Barrage, air cover and ammo truck are disabled in LAN co-op.");
-            } else {
-                text(p.accent, "Battle support");
-                if (offer("Barrage", spending::kBarrageCp, board.support & spending::Barrage, nullptr,
-                          board.support & spending::Barrage ? "Guns fire early on. Hold until they lift"
-                                                           : "155 mm guns shell the enemy early on"))
-                    act.support = spending::Barrage;
-                const int adds = board.coverAdds(o.difficulty);
-                const auto threat = board.air.plan(o.difficulty, m.sectorIdx, m.opKind == 2);
-                std::string cover = threat.pid ? fmt("Keeps %s away", threat.name()) : "";
-                if (adds) cover += fmt(threat.pid ? ", %s join you" : "Attack %s join you", adds == 1 ? "helicopters" : "jets");
-                if (offer("Air cover", spending::kAirCoverCp, board.support & spending::AirCover,
-                          cover.empty() ? board.air.weather == FlightWeather::Storm ? "Storm. Nothing can fly"
-                                        : o.difficulty >= OP_DIFF_HARD ? "No enemy air here. SAMs decide if NATO air can fly"
-                                                                       : "No enemy air here, and NATO air is already coming"
-                                        : nullptr, cover))
-                    act.support = spending::AirCover;
-                const bool known = m.intelConfidence >= spending::kReconIntel;
-                if (offer("Recon", spending::kReconCp, known, nullptr,
-                          known ? "Exact enemy numbers, UAV over the battle" : "Exact enemy numbers and a UAV. Paid now") && !known)
-                    act.recon = true;
-            }
+            text(p.accent, "Battle support");
+            if (offer("Barrage", spending::kBarrageCp, board.support & spending::Barrage, nullptr,
+                      board.support & spending::Barrage ? "Guns fire early on. Hold until they lift"
+                                                       : "155 mm guns shell the enemy early on"))
+                act.support = spending::Barrage;
+            const int adds = board.coverAdds(o.difficulty);
+            const auto threat = board.air.plan(o.difficulty, m.sectorIdx, m.opKind == 2);
+            std::string cover = threat.pid ? fmt("Keeps %s away", threat.name()) : "";
+            if (adds) cover += fmt(threat.pid ? ", %s join you" : "Attack %s join you", adds == 1 ? "helicopters" : "jets");
+            if (offer("Air cover", spending::kAirCoverCp, board.support & spending::AirCover,
+                      cover.empty() ? board.air.weather == FlightWeather::Storm ? "Storm. Nothing can fly"
+                                    : o.difficulty >= OP_DIFF_HARD ? "No enemy air here. SAMs decide if NATO air can fly"
+                                                                   : "No enemy air here, and NATO air is already coming"
+                                    : nullptr, cover))
+                act.support = spending::AirCover;
+            const bool known = m.intelConfidence >= spending::kReconIntel;
+            if (offer("Recon", spending::kReconCp, known, nullptr,
+                      known ? "Exact enemy numbers, UAV over the battle" : "Exact enemy numbers and a UAV. Paid now") && !known)
+                act.recon = true;
         }
-        if (in.coopLan) {
-            text(p.gold, fmt("Command points   %d CP (Host recon: %d CP)", int(s->economy.commandPoints), spending::kReconCp));
-        } else {
-            if (!in.damaged)
-                text(p.muted, fmt("Rush repairs cost %d salvage when tanks need work.", spending::kRepairCost));
-            text(p.gold, fmt("Cost after battle   %d of %d CP   /   %d salvage",
-                             used * spending::kCpPerPoint + supportCp, int(s->economy.commandPoints), in.rushRepairs ? spending::kRepairCost : 0));
-        }
+        if (!in.damaged)
+            text(p.muted, fmt("Rush repairs cost %d salvage when tanks need work.", spending::kRepairCost));
+        text(p.gold, fmt("Cost after battle   %d of %d CP   /   %d salvage",
+                         used * spending::kCpPerPoint + supportCp, int(s->economy.commandPoints), in.rushRepairs ? spending::kRepairCost : 0));
         auto plural = [](int n, const char* one, const char* many) { return n == 1 ? one : many; };
         auto tb = computeTheaterBonuses(s->sectors, Side::Blue);
         if (!briefing) text(p.gold, fmt("Held assets: %d %s (+%d req %s, +%d CP/d)  |  %d %s (+%d%% intel)  |  %d %s",
@@ -1284,12 +1247,12 @@ void Screen::details(Box b) {
                                                                                                 : p.ink;
         add(Support, supCol, supTxt);
         const auto& air = board.air;
-        const bool cover = !in.coopLan && (board.support & spending::AirCover);
+        const bool cover = board.support & spending::AirCover;
         const auto flight = air.plan(o.difficulty, selected >= 0 ? s->missions[selected].sectorIdx : o.opKind,
                                      selected >= 0 && s->missions[selected].opKind == 2, cover);
         // The Task force buttons show what is bought. Extra lines here would move them on every click.
-        if (!briefing && !in.coopLan && board.support & spending::Barrage) add(Support, p.blue, "Opening barrage. Hold until it lifts");
-        if (!briefing && !in.coopLan && cover && board.coverAdds(o.difficulty))
+        if (!briefing && board.support & spending::Barrage) add(Support, p.blue, "Opening barrage. Hold until it lifts");
+        if (!briefing && cover && board.coverAdds(o.difficulty))
             add(Support, p.blue, board.coverAdds(o.difficulty) == 1 ? "Attack helicopters" : "Attack jets");
         if (!briefing && selected >= 0 && s->missions[selected].intelConfidence >= spending::kReconIntel)
             add(Support, p.blue, "Recon UAV overhead");
@@ -1312,7 +1275,7 @@ void Screen::details(Box b) {
                         add(Goals, p.gold, fmt("Objective %d (optional): Bunkers", i + 1), sec.fortified ? "weakens sector" : "");
                     else add(Goals, p.gold, fmt("Objective %d (optional): %s", i + 1, g.name), more[0] ? ground + ", " + more : ground);
                 }
-                if (!in.coopLan && plan->goals.sites())
+                if (plan->goals.sites())
                     add(Support, p.blue, fmt("Ammo truck after objective %d", plan->goals.main() + 1), fmt("Ctrl+A, %d CP", spending::kResupplyCp));
                 if (!plan->goals.count) add(Goals, p.gold, fmt("Objective: %s", sec.name));
                 plan->line.describe(line, sizeof line, plan->intel());
@@ -1741,7 +1704,7 @@ void Screen::body(Box b) {
         label({x, y, b.x + left - x, 2.17f * e},
               board.useStockAllies ? "Random allies"
                                    : fmt("%d / %d pts    %d platoon%s", board.reqSpent,
-                                         board.reqBudget + (!in.coopLan ? spending::extraBudget(s->economy.commandPoints - spending::supportCost(board.support)) : 0),
+                                         board.reqBudget + spending::extraBudget(s->economy.commandPoints - spending::supportCost(board.support)),
                                          board.reqCount, board.reqCount == 1 ? "" : "s"),
               p.muted, 1, false, 1);
     Box main{b.x, y + 2.7f * e, left, height - 2.7f * e};
@@ -1801,7 +1764,7 @@ void Screen::footer(Box b) {
     }
     if (selected < 0) return;
     std::string acceptText = nextText;
-    if (!in.coopLan && (!stepFlow || page == TaskForce)) {
+    if (!stepFlow || page == TaskForce) {
         const int cp = std::max(0, board.reqSpent - board.reqBudget) * spending::kCpPerPoint +
                        spending::supportCost(board.support);
         if (cp || in.rushRepairs) {

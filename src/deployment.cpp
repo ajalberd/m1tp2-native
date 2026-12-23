@@ -64,7 +64,7 @@ bool slotTaken() {
 }
 // Swap the stock racks of the platoon that just spawned for the load picked on the Task force page.
 void loadAmmo(int platoon) {
-    if (!CampaignIsActive() || NetLanSessionActive() || range::active()) return;
+    if (!CampaignIsActive() || (NetLanSessionActive() && !coop::hosting()) || range::active()) return;
     loadout::Load load;
     std::copy_n(g_cfg.ammoLoad, 4, load.n);
     auto group=find(platoon);
@@ -86,7 +86,7 @@ void loadAmmo(int platoon) {
     LogPrintf("[LOADOUT] %d tank(s): %d sabot, %d HEAT, %d MPAT, %d STAFF\n",tanks,load.n[0],load.n[1],load.n[2],load.n[3]);
 }
 bool eligible() {
-    return !NetLanSessionActive() && (CampaignIsActive() || range::automated());
+    return (!NetLanSessionActive() || coop::hosting()) && (CampaignIsActive() || range::automated());
 }
 
 using CreateFn=int(__cdecl*)(int,int,int,int,int,int,int,int,int,int,int);
@@ -103,7 +103,8 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
         objectives::newBattle();
         resupply::newBattle();
     }
-    if (pid==resupply::platoon && objectives::planned.sites() && CampaignIsActive() && !NetLanSessionActive()) {
+    if (pid==resupply::platoon && objectives::planned.sites() && CampaignIsActive() &&
+        (!NetLanSessionActive() || coop::hosting())) {
         resupply::beginSpawn();
         int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
         resupply::endSpawn(id);

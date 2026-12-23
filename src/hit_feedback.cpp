@@ -1,6 +1,7 @@
 #include "hit_feedback.h"
 #include "overlay_ui.h"
 #include "common.h"
+#include "coop_field.h"
 #include "diagnostics.h"
 #include "impacts.h"
 #include "patch.h"
@@ -322,14 +323,19 @@ void Rock(const uint8_t* player, int32_t dx, int32_t dy, int32_t dz, int32_t mag
 }
 
 void __cdecl Hook_Impact(uint8_t* round, int32_t hitVehicleId) {
+    // Bomblets land here one by one, not at the artillery call.
+    const int32_t weapon = ValidPtr(round) ? Rd<int32_t>(round, 0x74) : -1;
+    const bool bomblet = weapon == 58 || weapon == 59;
     if (ValidPtr(round)) {
-        HitFeedbackOnImpact(round, hitVehicleId, false);
+        if (bomblet) RadioArtilleryImpact(round);
+        HitFeedbackOnImpact(round, hitVehicleId, bomblet);
         TcSpotterOnImpact(round, hitVehicleId);
     }
     g_diagImpact = true;
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
     g_diagImpact = false;
     HitFeedbackShowImpact(round, hitVehicleId);
+    HitFeedbackShareImpact(round, hitVehicleId, bomblet);
 }
 
 } // namespace
@@ -549,6 +555,35 @@ void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artill
         std::snprintf(msg, sizeof(msg), "[Near miss, %d o'clock]", dir.clock);
         RadioPushSubtitle(msg);
     }
+}
+
+void HitFeedbackShareImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery) {
+    if (!NetLanSessionActive() || !ValidPtr(round)) return;
+    coop::Burst b;
+    b.weapon = Rd<int32_t>(round, 0x74);
+    // The stock sprites do for small rounds, and those land many times a second.
+    if (impacts::size(b.weapon) < impacts::Size::Shot) return;
+    b.shooter = static_cast<uint32_t>(ShooterOfRound(Rd<int32_t>(round, 0x00), round));
+    b.struck = hitVehicleId > 0 ? static_cast<uint32_t>(hitVehicleId) : 0;
+    b.x = Rd<int32_t>(round, 0x40);
+    b.y = Rd<int32_t>(round, 0x44);
+    b.z = Rd<int32_t>(round, 0x48);
+    b.artillery = artillery;
+    coop::shareBurst(b);
+}
+
+void HitFeedbackRemoteImpact(int32_t weapon, uint32_t shooter, uint32_t struck, int32_t x, int32_t y, int32_t z,
+                             bool artillery) {
+    // The same fields a missile has, which keeps its shooter at +0x158. Id 0 matches no local round.
+    alignas(4) uint8_t round[0x290]{};
+    auto put = [&](int at, int32_t v) { std::memcpy(round + at, &v, sizeof v); };
+    put(0x38, 6);
+    put(0x40, x); put(0x44, y); put(0x48, z);
+    put(0x74, weapon);
+    put(0x158, static_cast<int32_t>(shooter));
+    if (artillery) RadioArtilleryImpact(round);
+    HitFeedbackOnImpact(round, static_cast<int32_t>(struck), artillery);
+    HitFeedbackShowImpact(round, static_cast<int32_t>(struck));
 }
 
 // ---- Per-frame / overlay ---------------------------------------------------------------------------

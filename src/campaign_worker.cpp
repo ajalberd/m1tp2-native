@@ -10,12 +10,14 @@
 #include "common.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "resupply.h"
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -39,7 +41,9 @@ char session[9];
 HANDLE ready[3][3], done;
 int players=2, tank=1;
 bool casualty, field, hurts;       // field: play an attack, let Tank 2 break a bunker and take the objective
-int fieldStep, damageStep;
+int fieldStep, damageStep, supportStep;
+bool supports, ordered, rejoin, comeback, drives;
+int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
@@ -134,16 +138,26 @@ int waitingRoom() {
         return 0;
     }
     if (!host) {
+        if (comeback && debriefs==1) {
+            progress=LONG(GetTickCount());
+            if (!netproto::CanJoinBattle(NetLanGetAdvert())) return 0;
+            LogPrintf("[AUTOPILOT] Tank %d asks to come back to the battle\n",tank);
+            NetLanRequestSeat(tank);
+            comeback=combatSeen=false;
+            battle=debriefs=0; // the same battle once more, to the end this time
+            leaveAfter=std::exchange(seconds,100000);
+            return 0;
+        }
         if (WaitForSingleObject(ready[debriefs][tank-2],0)!=WAIT_OBJECT_0) {
             LogPrintf("[AUTOPILOT] Client ready after %d debriefs\n",debriefs);
             SetEvent(ready[debriefs][tank-2]);
             if (debriefs==2) {
                 // Stay connected until the host has finished its report.
-                while (WaitForSingleObject(done,10)==WAIT_TIMEOUT) NetLanPump();
+                while (WaitForSingleObject(done,10)==WAIT_TIMEOUT) { NetLanPump(); progress=LONG(GetTickCount()); }
                 LogPrintf("[AUTOPILOT] LAN complete (2 debriefs)\n");
                 ExitProcess(0);
             }
-        }
+        } else progress=LONG(GetTickCount()); // the others may still be fighting
         return 0;
     }
     if (WaitForMultipleObjects(players-1,ready[debriefs],TRUE,0)!=WAIT_OBJECT_0) return 0;
@@ -183,6 +197,7 @@ int answer(uint32_t site,const char* kind) {
             if (!combatSeen || launches!=debriefs+1) fail("Debrief without combat",site);
             ++debriefs;
             if (!host) battle=debriefs;
+            if (leaveAfter) seconds=std::exchange(leaveAfter,0);
         } else if (site==0x401344 || site==0x42a9b1 || site==0x44ae69 || site==0x44a1fc) {
             return site==0x44ae69 ? 22 : 1;
         }
@@ -269,11 +284,55 @@ bool hit(const std::string& spec,int slot) { return spec.find(char('1'+slot))!=s
 } // namespace
 
 bool active() { return on; }
+bool orders() { return ordered; }
 int attack(int from) {
     dynamic::DynamicCampaignSlot s{};
-    if (!field || !dynamic::current(s)) return -1;
-    for (int i=from;i<dynamic::kMaxMissions;++i) if (s.missions[i].valid && s.missions[i].opKind!=2) return i;
+    if ((!field && !supports) || !dynamic::current(s)) return -1;
+    // The support check plays an attack, then a hold for the enemy's guns.
+    const bool hold=supports && battle==1;
+    for (int i=from;i<dynamic::kMaxMissions;++i) if (s.missions[i].valid && (s.missions[i].opKind==2)==hold) return i;
     return -1;
+}
+int support() {
+    if (!supports) return 0;
+    dynamic::DynamicCampaignSlot s{};
+    if (!dynamic::current(s)) return 0;
+    using namespace dynamic::spending;
+    return s.economy.commandPoints>=kBarrageCp+kAirCoverCp ? Barrage|AirCover : s.economy.commandPoints>=kBarrageCp ? Barrage : 0;
+}
+// Artillery and air support across PCs. Every PC lists the batteries and flights it knows and each change of
+// their state. In the first battle Tank 2 calls all of them onto an enemy vehicle.
+void checkSupport(unsigned ticks) {
+    static std::map<uint32_t,int> known;
+    static bool aircraft;
+    if (ticks<50) { known.clear(); aircraft=false; return; }
+    uint32_t target=0;
+    std::vector<uint32_t> ready;
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (p<0x10000 || p>=0x80000000) continue;
+        const int type=mem<int>(p+0x38);
+        const auto d=mem<uint32_t>(p+0x288);
+        if (d<0x10000 || d>=0x80000000) continue;
+        if (type==1 && !target && (mem<uint32_t>(d+0x30)&0xc000)==0x4000 && mem<uint8_t>(d+0x30)) target=p;
+        if ((type==9 || type==14) && (mem<uint32_t>(d+0x30)&0xc000)==0x8000 && !std::exchange(aircraft,true))
+            LogPrintf("[AUTOPILOT] t=%u Tank %d sees a friendly aircraft\n",ticks,tank);
+        if (type!=10 || !(mem<uint32_t>(d+0xc)&0x8000)) continue;
+        const int state=mem<int>(d+0x58), kind=mem<int>(d+0x28);
+        const auto [it,fresh]=known.try_emplace(mem<uint32_t>(p),state);
+        if (fresh || it->second!=state)
+            LogPrintf("[AUTOPILOT] t=%u Tank %d knows %s %08X, state %d\n",ticks,tank,kind==1?"battery":"flight",mem<uint32_t>(p),state);
+        it->second=state;
+        if (state==1) ready.push_back(p);
+    }
+    if (tank!=2 || battle || supportStep || ticks<600 || !target || ready.empty()) return;
+    supportStep=1;
+    using Post=void(__cdecl*)(uint32_t,int,int,int,int,int,int,int);
+    for (auto p:ready) {
+        LogPrintf("[AUTOPILOT] t=%u Tank 2 calls %08X\n",ticks,mem<uint32_t>(p));
+        reinterpret_cast<Post>(0x457740)(mem<uint32_t>(p),0x39,1,mem<int>(target+0x40),mem<int>(target+0x48),0,0,0);
+    }
 }
 // Fires, wear and hits across PCs. Tank 2 is worn and on fire, a red vehicle on the host burns until
 // its crew leaves, and each side puts one round into a vehicle the other owns. In the second battle the
@@ -319,6 +378,91 @@ void checkDamage(unsigned ticks) {
         if (host) blueSlots([&](uint32_t p,uint32_t,int slot) { if (slot==players-1) shoot(p,43); });
         else if (tank==2) for (int i=1;i<6;++i) if (auto p=red(i)) shoot(p,22);
     }
+}
+// W three times, S once, then N to halt. The tank must leave its waypoints, move off and stop again.
+void checkDrive(unsigned ticks) {
+    static int step;
+    static int x,z;
+    if (ticks<50) { step=0; return; }
+    const auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (!p || (lan && !combatSeen) || step>=8) return;
+    auto press=[](SDL_Scancode code,SDL_Keycode sym) {
+        SDL_Event key{};
+        key.type=SDL_EVENT_KEY_DOWN;
+        key.key.scancode=code; key.key.key=sym; key.key.down=true;
+        SDL_PushEvent(&key);
+        key.type=SDL_EVENT_KEY_UP; key.key.down=false;
+        SDL_PushEvent(&key);
+    };
+    auto moved=[&] { return std::hypot(float(mem<int>(p+0x40)-x),float(mem<int>(p+0x48)-z))/256; };
+    auto throttle=[&] { return mem<int>(mem<uint32_t>(p+0x288)+0x14); }; // 0 stop, 1 to 3 forward, 4 reverse
+    auto mark=[&] { x=mem<int>(p+0x40); z=mem<int>(p+0x48); };
+    if (step<3 && ticks>=300u+40*step) {
+        if (!step) { mark(); reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(0); } // from the map to the tank
+        ++step;
+        press(SDL_SCANCODE_W,SDLK_W);
+    }
+    else if (step==3 && ticks>=1300) {
+        LogPrintf("[AUTOPILOT] Tank %d drove %.0f m, state %02X, throttle %d\n",tank,moved(),mem<int>(p+0x294),throttle());
+        ++step;
+    } else if (step>=4 && step<7 && ticks>=1300u+40*(step-3)) {
+        if (step==4) press(SDL_SCANCODE_S,SDLK_S);
+        if (step==6) {
+            LogPrintf("[AUTOPILOT] Tank %d slowed to throttle %d\n",tank,throttle());
+            press(SDL_SCANCODE_N,SDLK_N);
+        }
+        ++step;
+    }
+    else if (step==7) {
+        if (ticks<2650) { mark(); return; } // full speed needs 11 s to brake
+        if (ticks<2750) return;
+        LogPrintf("[AUTOPILOT] Tank %d stopped, %.1f m in 1 s, throttle %d\n",tank,moved(),throttle());
+        ++step;
+    }
+}
+// The ammunition truck across PCs. Tank 2 has fired everything and calls it once the main objective is taken.
+// The truck starts close by, so that it arrives within the test.
+int mainGun(uint32_t td) {
+    int sum=0;
+    for (int i=0;i<6;++i) if (const int kind=mem<int>(td+0x34+4*i); kind>=22 && kind<=25) sum+=std::max(0,mem<int>(td+0x4c+4*i));
+    return sum;
+}
+void checkOrders(unsigned ticks) {
+    static int step,shown;
+    if (ticks<50) { step=shown=0; return; }
+    if (!combatSeen) return;
+    if (!step && ticks>=100) {
+        step=1;
+        blueSlots([](uint32_t p,uint32_t td,int slot) {
+            int n[4]{};
+            for (int i=0;i<6;++i) if (const int kind=mem<int>(td+0x34+4*i)-22; kind>=0 && kind<4) n[kind]=mem<int>(td+0x4c+4*i);
+            LogPrintf("[AUTOPILOT] Tank %d knows tank %d with %d %d %d %d\n",tank,slot+1,n[0],n[1],n[2],n[3]);
+            if (tank==2 && slot==1) for (int i=0;i<6;++i)
+                if (const int kind=mem<int>(td+0x34+4*i); kind>=22 && kind<=25) mem<int>(td+0x4c+4*i)=0;
+        });
+    }
+    const auto truck=resupply::status();
+    if (tank==2 && step==1 && ticks>=300 && objectives::now.banked && truck.state==1) {
+        step=2;
+        LogPrintf("[AUTOPILOT] Tank 2 calls the ammo truck\n");
+        resupply::request();
+    }
+    if (host && step==1 && truck.state==2) {
+        step=2;
+        const auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(truck.truck);
+        blueSlots([&](uint32_t q,uint32_t,int slot) {
+            if (slot!=1 || !p) return;
+            for (int k:{0x40,0x48}) {
+                const int gap=mem<int>(p+k)-mem<int>(q+k);
+                mem<int>(p+k)=mem<int>(p+k+0x4c)=mem<int>(q+k)+gap/10;
+            }
+        });
+    }
+    blueSlots([&](uint32_t,uint32_t td,int slot) {
+        if (slot!=1 || step<2) return;
+        const int n=mainGun(td);
+        if (n!=std::exchange(shown,n)) LogPrintf("[AUTOPILOT] t=%u Tank %d sees Tank 2 with %d rounds\n",ticks,tank,n);
+    });
 }
 void checkField(unsigned ticks) {
     if (!host && tank==2 && fieldStep<8 && ticks>=300u+100*fieldStep) {
@@ -378,6 +522,7 @@ void install() {
     wear=list("M1TP2_CAMPAIGN_WEAR");
     killRed=list("M1TP2_CAMPAIGN_KILL_RED");
     pickFront=list("M1TP2_CAMPAIGN_PICK_FRONT");
+    drives=GetEnvironmentVariableA("M1TP2_CAMPAIGN_DRIVE",text,sizeof text)!=0;
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_LAN",text,sizeof text)) {
         lan=true;
         host=std::strcmp(text,"host")==0;
@@ -395,6 +540,11 @@ void install() {
         casualty=GetEnvironmentVariableA("M1TP2_LAN_CASUALTY",text,sizeof text)!=0;
         hurts=GetEnvironmentVariableA("M1TP2_LAN_DAMAGE",text,sizeof text)!=0;
         field=GetEnvironmentVariableA("M1TP2_LAN_FIELD",text,sizeof text)!=0;
+        comeback=GetEnvironmentVariableA("M1TP2_LAN_COMEBACK",text,sizeof text)!=0;
+        rejoin=GetEnvironmentVariableA("M1TP2_LAN_REJOIN",text,sizeof text)!=0;
+        ordered=GetEnvironmentVariableA("M1TP2_LAN_ORDERS",text,sizeof text)!=0;
+        field|=ordered;
+        supports=GetEnvironmentVariableA("M1TP2_LAN_SUPPORT",text,sizeof text)!=0;
         for (int i=0;i<3;++i) for (int k=0;k<players-1;++k) {
             std::snprintf(text,sizeof text,"Local\\M1TP2-%s-%d-%d",session,i,k);
             ready[i][k]=CreateEventA(nullptr,TRUE,FALSE,text);
@@ -441,7 +591,8 @@ void frame() {
     if (!started) {
         started=true;
         startTick=now;
-        fieldStep=damageStep=0;
+        if (rejoin && !launches) launches=1; // straight into the battle, no briefing
+        fieldStep=damageStep=supportStep=0;
         roster(CampaignRoster(),"Start");
         blueSlots([](uint32_t p,uint32_t,int slot) {
             LogPrintf("[AUTOPILOT] Battle %d spawned tank slot %d id=%u\n",battle+1,slot+1,mem<unsigned>(p));
@@ -487,7 +638,10 @@ void frame() {
         bailNext=now+(step==0 ? 100 : 300);
     }
     if (field) checkField(now-startTick);
+    if (ordered) checkOrders(now-startTick);
+    if (supports) checkSupport(now-startTick);
     if (hurts) checkDamage(now-startTick);
+    if (drives) checkDrive(now-startTick);
     if (now-startTick<unsigned(seconds)*100) return;
     ending=true;
     auto hurt=pick(casualties), worn=pick(wear);

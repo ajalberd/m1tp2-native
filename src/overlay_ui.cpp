@@ -25,6 +25,7 @@
 #include "realistic_sight.h"
 #include "net_lan.h"
 #include "campaign_coop.h"
+#include "coop_field.h"
 #include "common.h"
 #include "settings.h"
 
@@ -451,7 +452,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         }
     }
     campaign_ui::Input input{board, &slot, dir.c_str(), catalog, count,
-                             lanCoop ? 15u : deploy::requested()};
+                             deploy::requested()};
     input.coopLan = lanCoop;
     if (lanCoop) {
         auto adv = NetLanGetAdvert();
@@ -466,6 +467,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
             dst.crewAlive = src.crewAlive;
             dst.repairHours = src.repairHours;
             dst.pingMs = -1;
+            if (src.occupied) input.crews |= 1u << i; // every player's tank goes
             std::strncpy(dst.occupant, src.occupant, sizeof(dst.occupant) - 1);
             if (dst.occupant[0]) {
                 for (int p = 0; p < st.numPlayers; ++p) {
@@ -486,7 +488,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return std::string(dir) + name;
     };
     damage::Repairs rep{};
-    if (!lanCoop && damage::campaignRepairs(rep)) {
+    if (damage::campaignRepairs(rep)) {
         dynamic::spending::advanceTo(rep, slot.clock.nativeHours);
         input.damaged = g_cfg.enhancedDamage && std::any_of(rep.tank, rep.tank + 4,
                                                            [](const auto& w) { return w.pending(); });
@@ -496,19 +498,26 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         int worn[4];
         for (int c = 0; c < 4; ++c)
             worn[c] = damage::hullDamage(rep.tank[c]);
-        deploy::assignHulls(worn, input.crews, input.hull);
+        // In co-op everyone keeps the tank picked in the lobby.
+        if (!lanCoop) deploy::assignHulls(worn, input.crews, input.hull);
         for (int c = 0; c < 4; ++c) {
             int h = input.hull[c];
             const auto& w = rep.tank[h];
             input.repairHours[c] =
                 std::max(0, 12 * std::max({int(w.heat[0]), int(w.heat[1]), int(w.heat[2])}) - rep.rest[h]);
+            if (lanCoop && input.rushRepairs) { // the lobby shows the tanks before the rush
+                auto& seat = input.coopSeats[c];
+                seat.repairHours = uint8_t(std::min(255, input.repairHours[c]));
+                if (seat.status == netproto::SEAT_REPAIR && !seat.repairHours)
+                    seat.status = worn[c] ? netproto::SEAT_DAMAGED : netproto::SEAT_OK;
+            }
         }
     }
     std::copy_n(g_cfg.ammoLoad, 4, input.load.n);
     int style = g_cfg.campaignStyle, zoom = g_cfg.campaignZoom;
     auto action = campaign_ui::draw(input, g_cfg.campaignStyle, g_cfg.campaignZoom);
     if (style != g_cfg.campaignStyle || zoom != g_cfg.campaignZoom) SaveConfig();
-    if (!lanCoop && action.reload && action.load.valid()) {
+    if (action.reload && action.load.valid()) {
         std::copy_n(action.load.n, 4, g_cfg.ammoLoad);
         SaveConfig();
     }
@@ -530,11 +539,11 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         return;
     }
     if (action.support) {
-        if (!lanCoop) CampaignDirectorSetSupport(board.support ^ action.support);
+        CampaignDirectorSetSupport(board.support ^ action.support);
         return;
     }
     if (action.toggleRepairs) {
-        if (!lanCoop) g_rushRepairs = !input.rushRepairs;
+        g_rushRepairs = !input.rushRepairs;
         return;
     }
     if (action.mission >= 0) {
@@ -553,21 +562,9 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
     }
     if (action.preset >= 0) CampaignDirectorApplyRequisitionPreset(action.preset);
     if (action.delta) {
-        bool allowDelta = true;
-        if (lanCoop && action.delta > 0) {
-            int unitCost = -1;
-            for (int i = 0; i < count; ++i) {
-                if (catalog[i].pid == action.pid) {
-                    unitCost = catalog[i].cost;
-                    break;
-                }
-            }
-            allowDelta = (unitCost > 0) && (board.reqCount < 3) &&
-                         (board.reqSpent + unitCost <= board.reqBudget);
-        }
-        if (allowDelta) CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
+        CampaignDirectorAdjustRequisitionUnit(action.pid, action.delta);
     }
-    if (action.crews && !lanCoop) deploy::request(action.crews);
+    if (action.crews) deploy::request(action.crews);
     if (action.rest) {
         dynamic::restAndRefit(action.rest);
         g_rushRepairs = false;
@@ -583,12 +580,6 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
             g_missionModalState = 3;
             return;
         }
-        if (lanCoop && (board.reqSpent > board.reqBudget || board.support != 0)) {
-            CampaignDirectorSetSupport(0);
-            if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
-            OverlayShowToast("Task force clamped to included LAN co-op budget. Review and launch again.", 4500);
-            return;
-        }
         dynamic::ActiveMission am{};
         if (!dynamic::commitSelectedMission(&am)) {
             if (lanCoop) OverlayShowToast("Unable to commit selected operation.", 4500);
@@ -602,13 +593,13 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
                 OverlayShowToast("Unable to build operation for LAN co-op. Review selection or press Back.", 4500);
                 return;
             }
-        } else {
-            const int extra = std::max(0, board.reqSpent - board.reqBudget);
-            if ((extra || input.rushRepairs || board.support) &&
-                (!built || !dynamic::stageMissionSpending(slot, extra, input.rushRepairs, board.support))) {
-                OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
-                return;
-            }
+        }
+        const int extra = std::max(0, board.reqSpent - board.reqBudget);
+        const bool rush = input.rushRepairs;
+        if ((extra || rush || board.support) &&
+            (!built || !dynamic::stageMissionSpending(slot, extra, rush, board.support))) {
+            OverlayShowToast("Unable to confirm task force costs. Review your order.", 4500);
+            return;
         }
         g_missionModalState = 2;
     }
@@ -709,13 +700,15 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
         if (op.rewardNote[0]) {
             if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
                 dynamic::ActiveMission am{};
-                if (dynamic::activeMission(am))
+                if (coop::order())
+                    ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  %s", op.rewardNote);
+                else if (dynamic::activeMission(am))
                     ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  +%d CP (%s)", am.rewardCp, am.sectorName);
             } else {
                 ImGui::TextColored(ImVec4(0.74f, 0.94f, 0.76f, 1.0f), "Reward:  %s", op.rewardNote);
             }
         }
-        ImGui::TextDisabled("F12, Campaign shows this again");
+        if (!NetLanSessionActive()) ImGui::TextDisabled("F12, Campaign shows this again");
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
@@ -1037,7 +1030,13 @@ static void DrawCoopSeatBoard(const NetLanStatus& st, bool compact) {
             if (!compact) {
                 ImGui::TableNextColumn();
                 ImGui::PushID(i);
-                if (!st.isHost && i >= 1 && !st.locked) {
+                if (!st.isHost && i >= 1 && adv.inBattle) {
+                    if (netproto::CanJoinBattle(adv) && selectable) {
+                        if (ImGui::SmallButton("Join")) NetLanRequestSeat(i + 1);
+                    } else {
+                        ImGui::TextDisabled("-");
+                    }
+                } else if (!st.isHost && i >= 1 && !st.locked) {
                     if (isMine) {
                         if (ImGui::SmallButton("Leave")) NetLanRequestSeat(0);
                     } else if (selectable) {
@@ -1074,6 +1073,11 @@ static void DrawCoopLobbyStrip(int winW, int /*winH*/) {
                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
     if (ImGui::Begin("Co-op Platoon##lobbyStrip", nullptr, wf)) {
         DrawCoopSeatBoard(st, false);
+        const auto adv = NetLanGetAdvert();
+        if (!st.isHost && adv.inBattle)
+            ImGui::TextWrapped("%s", netproto::CanJoinBattle(adv) ? "The host is in battle. Join takes a tank over from its AI crew."
+                                                                   : "The host is in battle. No tank is free, wait for the next one.");
+        if (coop::war() && ImGui::SmallButton("Last battle report")) coop::openReport();
         ImGui::TextDisabled("F12 = chat  |  Insert = overlay");
     }
     ImGui::End();
@@ -1361,7 +1365,12 @@ void OverlayRender(int winW, int winH) {
         CampaignDirectorTick3D();
         CampaignDirectorGetOp(battleOp);
         CampaignDirectorGetHvtStatus(hvtStatus, true);
-        if (!g_prevInGlide3D && battleOp.active && battleOp.opKind > 0) {
+        if (const auto* o = coop::order()) battleOp = *o; // a moment after the start
+        if (const auto* t = coop::targets(true)) hvtStatus = *t;
+        static bool shown;
+        if (!g_prevInGlide3D) shown = false;
+        if (!shown && battleOp.active && battleOp.opKind > 0) {
+            shown = true;
             g_opToastUntilMs = SDL_GetTicks() + 14000;
         }
         if (hvtStatus.justMetThreshold && hvtStatus.bannerText[0]) {
@@ -1432,10 +1441,14 @@ void OverlayRender(int winW, int winH) {
     }
     if (showUpdateModal) {
         dynamic::DynamicCampaignSlot slot{};
-        if (dynamic::current(slot) && slot.worldInitialized) {
+        const bool local = dynamic::current(slot) && slot.worldInitialized;
+        const coop::War* war = local ? nullptr : coop::war();
+        if (war) slot = war->slot;
+        if (local || war) {
             dynamic::LastBattleReport rep{};
             bool hasRep = dynamic::lastReport(rep);
-            const char* wname = (board.world[0]) ? board.world : "poland";
+            if (war) { rep = war->report; hasRep = true; }
+            const char* wname = war && war->world[0] ? war->world : (board.world[0]) ? board.world : "poland";
             auto dir = damage::gameFile("World\\") + wname + "\\";
             campaign_ui::UpdateInput uin{slot, hasRep ? &rep : nullptr, wname, dir.c_str()};
             uin.resolveWorldFile = [](const char* d, const char* w, const char* n) {
@@ -1636,10 +1649,15 @@ bool OverlayRunMissionSelectModal() {
 bool OverlayRunCampaignUpdateModal() {
     if (!g_inited || !VideoGetWindow()) return false;
     const bool enteredLan = NetLanSessionActive();
-    if (enteredLan && !NetLanIsHost()) return false;
-    if (campaign_worker::active()) { dynamic::markReportShown(); return true; } // headless tests don't block on interactive update modal
+    const bool host = NetLanIsHost();
     dynamic::DynamicCampaignSlot slot{};
-    if (!dynamic::current(slot) || !slot.worldInitialized) return false;
+    const bool local = dynamic::current(slot) && slot.worldInitialized;
+    if (!local && !coop::war()) return false;
+    if (campaign_worker::active()) { // headless tests don't block on interactive update modal
+        LogPrintf("[AUTOPILOT] Campaign report opened (%s)\n", local ? "own campaign" : "from the host");
+        if (local) dynamic::markReportShown();
+        return true;
+    }
 
     campaign_ui::reset();
     g_updateModalState = 1;
@@ -1652,10 +1670,11 @@ bool OverlayRunCampaignUpdateModal() {
     bool sessionLost = false;
     while (g_updateModalState == 1) {
         NetLanPump();
-        if (enteredLan && (!NetLanSessionActive() || !NetLanIsHost())) {
+        if (enteredLan && (!NetLanSessionActive() || NetLanIsHost() != host)) {
             sessionLost = true;
             break;
         }
+        if (enteredLan && !host && coop::called()) break; // the host has started the next battle
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT) {
@@ -1688,7 +1707,7 @@ bool OverlayRunCampaignUpdateModal() {
     g_updateModalState = 0;
     ImGui::GetIO().MouseDrawCursor = g_open;
     if (sessionLost) return false;
-    dynamic::markReportShown();
+    if (local) dynamic::markReportShown();
     return true;
 }
 

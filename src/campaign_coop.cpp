@@ -7,6 +7,7 @@
 #include "crew.h"
 #include "dynamic_campaign.h"
 #include "deployment.h"
+#include "loadout.h"
 #include "net_lan.h"
 #include "net_lan_proto.h"
 #include "overlay_ui.h"
@@ -42,6 +43,24 @@ int g_autoHostStep=0;
 int g_autoJoinStep=0;
 int g_autoJoinRefreshCount=0;
 uint32_t g_lastBattlePlayers=0;
+// Players who take over a tank from the AI while the battle runs.
+struct Joiner { uint32_t dpid=0; bool launched=false; };
+Joiner joiners[5]{};
+Mission running{};            // host: what every wingman was sent
+int joinCount=0;
+bool reseated=false; // somebody has joined a battle in this session
+char crewName[5][16]{};       // who last had each tank in this battle
+DWORD leftAt[5]{};
+uint32_t playedAs=0;          // wingman: our id in the session whose battle we were in
+int lastTank=0;
+uint32_t firstId=0;
+bool wantReport=false, summoned=false, saidOver=false;
+bool orphan=false;            // wingman: still in 3D, but the host's battle is over
+DWORD lastJoinAsk=0;
+bool canJoinTank(int k);
+uint32_t tankObject(int k);
+bool inMpSim();
+void reclaimTank(int k, const char* name, const char* how);
 
 // A compatibility checksum, not an authentication mechanism. Compare resolved
 // theater data and effective unit values (the first word is a process pointer).
@@ -77,6 +96,7 @@ uint32_t contentId(const char* world) {
 }
 
 void reset() {
+    if (wingman && inMpSim()) orphan=true;
     if (owner) {
         if (rollback) std::memcpy(owner+0x460,savedFronts,sizeof savedFronts);
         owner=nullptr;
@@ -91,6 +111,12 @@ void reset() {
     fieldReset();
     wingman=generated=scored=inScoreWait=false;
     std::memset(peers,0,sizeof peers);
+    std::fill_n(joiners,5,Joiner{});
+    std::memset(crewName,0,sizeof crewName);
+    std::memset(leftAt,0,sizeof leftAt);
+    running={};
+    joinCount=0;
+    firstId=0;
     pendingReclaim=0;
     lastClaimedId=0;
     localResult=myTank=0;
@@ -111,7 +137,8 @@ static netproto::CampaignAdvert buildAdvert() {
     adv.allowDamaged = g_allowDamaged ? 1 : 0;
     NetLanStatus st{};
     NetLanGetStatus(st);
-    adv.inBattle = st.locked ? 1 : 0;
+    const bool fighting = hosting() && inMpSim();
+    adv.inBattle = fighting ? 2 : st.locked ? 1 : 0;
 
     dynamic::DynamicCampaignSlot slot{};
     const bool hasDyn = (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) && dynamic::current(slot) && slot.worldInitialized;
@@ -165,7 +192,14 @@ static netproto::CampaignAdvert buildAdvert() {
             }
             if (ok) sa.crewAlive = static_cast<uint8_t>(alive);
         }
+        if (fighting && i) { // only what a player could take over now
+            const uint32_t p = tankObject(i + 1);
+            sa.repairHours = 0;
+            sa.status = canJoinTank(i + 1) ? netproto::SEAT_OK : !p ? netproto::SEAT_RESERVE :
+                        mem<uint8_t>(mem<uint32_t>(p + 0x288) + 0x30) ? netproto::SEAT_OK : netproto::SEAT_DOWN;
+        }
         uint32_t occ = st.active ? ownerOf(10 + i, 0x88d1b0) : 0;
+        if (fighting && canJoinTank(i + 1)) occ = 0; // its player is back in the lobby
         if (occ) {
             for (int p = 0; p < st.numPlayers; ++p) {
                 if (st.players[p].dpid == occ) {
@@ -195,11 +229,12 @@ static bool assignSeatInternal(uint32_t dpid, int tank) {
     return true;
 }
 
+static bool joinBattle(uint32_t dpid, int want);
 static uint32_t onSeatRequest(uint32_t dpid, uint32_t tank) {
     if (!NetLanIsHost()) return netproto::DENY_INVALID;
     NetLanStatus st{};
     NetLanGetStatus(st);
-    if (st.locked) return netproto::DENY_LOCKED;
+    if (st.locked) return joinBattle(dpid, int(tank)) ? 0 : netproto::DENY_LOCKED;
     if (tank == 0) {
         assignSeatInternal(dpid, 0);
         LogPrintf("[COOP] Seat cleared for dpid %08X\n", dpid);
@@ -284,8 +319,10 @@ bool receive(const void* data,uint32_t len) {
     }
     if (!accept(m)) return false;
     fieldReset();
-    wingman=true;
-    myTank=m.machine;
+    wingman=summoned=true;
+    myTank=lastTank=m.machine;
+    playedAs=NetLanLocalDpid();
+    firstId=uint32_t(m.firstId);
     LogPrintf("[COOP] Wingman %d ready on %s %d %d, content %08X\n",m.machine,m.world,m.x,m.z,local);
     return true;
 }
@@ -314,16 +351,51 @@ bool planSelected() {
     if (!dynamic::current(slot) || op.missionIdx>=dynamic::kMaxMissions) return false;
     int idx=campaign_ui::matchDirectorOffer(board,slot.missions[op.missionIdx]);
     if (idx>=0) CampaignDirectorSelectOffer(idx);
+    const int support=campaign_worker::support();
+    if (support) CampaignDirectorSetSupport(support);
     CampaignSetPlayerFront(op.front);
     CampaignSyncNativeFronts();
-    return CampaignDirectorRebuildForSelectedMission();
+    int extra=0;
+    bool rush=false;
+    if (campaign_worker::orders()) {
+        loadout::Load load=loadout::presets[loadout::BunkerBuster].load;
+        std::copy_n(load.n,4,g_cfg.ammoLoad);
+        CampaignDirectorGetBoard(board);
+        RequisitionUnit units[20]{};
+        const auto& offer=board.offers[board.selectedIdx];
+        const int count=CampaignDirectorGetRequisitionCatalog(board.serviceBranch,board.world,offer.opKind==5,units,20);
+        CampaignDirectorApplyRequisitionPreset(0);
+        CampaignDirectorGetBoard(board);
+        while (board.reqCount) { // make room, then pick the dearest platoons
+            CampaignDirectorAdjustRequisitionUnit(board.reqPids[0],-1);
+            CampaignDirectorGetBoard(board);
+        }
+        std::sort(units,units+count,[](const auto& a,const auto& b) { return a.cost>b.cost; });
+        for (int i=0;i<count*3 && board.reqCount<3;++i) {
+            CampaignDirectorAdjustRequisitionUnit(units[i/3].pid,1);
+            CampaignDirectorGetBoard(board);
+            if (!slot.lastBattles && board.reqSpent>board.reqBudget+1) { // leave the CP for the ammunition truck
+                CampaignDirectorAdjustRequisitionUnit(units[i/3].pid,-1);
+                CampaignDirectorGetBoard(board);
+            }
+        }
+        extra=std::max(0,board.reqSpent-board.reqBudget);
+        damage::Repairs rep{};
+        rush=damage::campaignRepairs(rep) && slot.economy.salvage>=dynamic::spending::kRepairCost &&
+             std::any_of(rep.tank,rep.tank+4,[](const auto& w) { return w.pending(); });
+    }
+    if (!CampaignDirectorRebuildForSelectedMission()) return false;
+    if (campaign_worker::orders()) LogPrintf("[COOP] Bought %d extra point(s), rush=%d, ordered=%d\n",extra,rush,
+                                             dynamic::stageMissionSpending(slot,extra,rush,0));
+    if (support) LogPrintf("[COOP] Bought support %d, ordered=%d\n",support,dynamic::stageMissionSpending(slot,0,false,support));
+    return true;
 }
 bool autoplan() {
     // The field check wants an attack with numbered objectives.
     for (int i=campaign_worker::attack(0); i>=0; i=campaign_worker::attack(i+1)) {
         dynamic::selectMission(i);
         if (!planSelected()) return false;
-        if (objectives::planned.count) return true;
+        if (campaign_worker::orders() ? objectives::planned.sites()>0 : objectives::planned.count || campaign_worker::support()) return true;
     }
     return planSelected();
 }
@@ -337,30 +409,142 @@ static bool isReadable(uint32_t ptr, size_t bytes) {
     return static_cast<uintptr_t>(ptr) + bytes <= end;
 }
 
-static bool inMpSim() {
+bool inMpSim() {
     return g_stats.inGlide3D && mem<int32_t>(0x4891D0) != 0 && mem<int32_t>(0x4810C0) != 0;
+}
+
+uint32_t tankObject(int k) {
+    const uint32_t side = mem<uint32_t>(addr::g_PlayerSide) & 0xC000u;
+    const int count = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < count; ++i) {
+        const uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4u * i);
+        if (!isReadable(p, 0x290) || mem<int32_t>(p + 0x38) != 1) continue;
+        const uint32_t td = mem<uint32_t>(p + 0x288);
+        if (isReadable(td, 0xEC) && (mem<uint32_t>(td + 0x30) & 0xC000u) == side && mem<int32_t>(td + 0xE8) == k) return p;
+    }
+    return 0;
+}
+constexpr uint32_t endTimer = 0x4810EC; // set when the battle is about to close
+bool canJoinTank(int k) {
+    if (k < 2 || k > 4 || !hosting() || !inMpSim() || inScoreWait || scored || mem<int32_t>(endTimer) || !running.version ||
+        !running.world[0] || peers[k] || joiners[k].dpid) return false;
+    const uint32_t p = tankObject(k);
+    return p && mem<uint8_t>(mem<uint32_t>(p + 0x288) + 0x30) && mem<uint32_t>(p) >> 24 == (mem<uint32_t>(addr::g_LocalMachineId) & 0xFFu);
+}
+// The Waiting Room updates its seat table only while it runs. In battle the host writes the seat itself.
+static bool seatInBattle(uint32_t dpid, int k) {
+    struct Seat { uint32_t dpid, slot; };
+    auto* table = reinterpret_cast<Seat*>(0x88d1b0);
+    NetLanStatus st{};
+    NetLanGetStatus(st);
+    auto present = [&](uint32_t id) {
+        for (int i = 0; i < st.numPlayers; ++i) if (st.players[i].dpid == id) return true;
+        return false;
+    };
+    Seat* at = nullptr;
+    for (int i = 0; i < 5; ++i) if (table[i].dpid == dpid) at = &table[i];
+    for (int i = 0; i < 5; ++i) {
+        if (int(table[i].slot) == 9 + k && table[i].dpid != dpid) {
+            if (table[i].dpid && present(table[i].dpid)) table[i].slot = 0; // in the lobby, not in this tank
+            else table[i] = {};
+        }
+        if (!at && (!table[i].dpid || !present(table[i].dpid))) at = &table[i];
+    }
+    if (!at) return false;
+    *at = {dpid, uint32_t(9 + k)};
+    return true;
+}
+static const char* playerName(uint32_t dpid, NetLanStatus& st) {
+    NetLanGetStatus(st);
+    for (int i = 0; i < st.numPlayers; ++i) if (st.players[i].dpid == dpid) return st.players[i].name;
+    return "A player";
+}
+// The wingman in Tank k is back in the lobby.
+static void tankLeft(int k) {
+    const uint32_t dpid = std::exchange(peers[k], 0);
+    leftAt[k] = 0;
+    crew::handOver(unsigned(k - 1));
+    reclaimTank(k, crewName[k], "left the battle");
+    NetLanReleaseMission(dpid);
+    publishAdvertNow();
+}
+static bool joinBattle(uint32_t dpid, int want) {
+    if (!want) return false;
+    for (int k = 2; k <= 4; ++k) if (peers[k] == dpid && NetLanFinalTank(dpid) && inMpSim() && !inScoreWait && !mem<int32_t>(endTimer)) tankLeft(k);
+    for (int k = 2; k <= 4; ++k) if (peers[k] == dpid || joiners[k].dpid == dpid) return true; // under way
+    NetLanStatus st{};
+    const char* name = playerName(dpid, st);
+    int tank = canJoinTank(want) ? want : 0;
+    for (int k = 4; k >= 2; --k) if (!tank && canJoinTank(k)) tank = k;
+    for (int k = 2; k <= 4; ++k) if (!std::strncmp(crewName[k], name, 15) && canJoinTank(k)) tank = k; // back to the old crew
+    if (!tank || !seatInBattle(dpid, tank)) return false;
+    reinterpret_cast<void(__cdecl*)()>(0x40b1f0)(); // the seat table, then the battle
+    Mission m = running;
+    m.machine = tank;
+    m.firstId = 0x1000 * ++joinCount;
+    reseated = true;
+    if (!m.valid() || !NetLanSendMission(dpid, &m, sizeof m)) return false;
+    joiners[tank] = {dpid, false};
+    std::snprintf(crewName[tank], sizeof crewName[tank], "%.15s", name);
+    char text[96];
+    std::snprintf(text, sizeof text, "%s is joining as Tank %d", name, tank);
+    OverlayShowToast(text, 4500);
+    LogPrintf("[COOP] %s (%08X)\n", text, dpid);
+    return true;
+}
+// Host, every battle frame: start the players who are joining and notice the ones who went back to the lobby.
+static void watchCrews() {
+    for (int k = 2; k <= 4; ++k) {
+        auto& j = joiners[k];
+        if (!j.dpid) continue;
+        const int state = NetLanMissionState(j.dpid);
+        if (!state) {
+            LogPrintf("[COOP] The player for Tank %d could not join\n", k);
+            unseatDpid(j.dpid);
+            j = {};
+        } else if (state == 2 && !j.launched) {
+            // What the stock launch sends, then its order to start at once instead of the briefing.
+            static uint8_t msg[4 + 0x508 + 0x2100];
+            auto put = [&](uint32_t type) { std::memcpy(msg, &type, 4); };
+            put(5);
+            std::memcpy(msg + 4, reinterpret_cast<const void*>(0x88aae0), 0x2100);
+            NetLanSendApp(j.dpid, msg, 4 + 0x2100);
+            put(6);
+            std::memcpy(msg + 4, owner, 0x508);
+            std::memcpy(msg + 4 + 0x508, reinterpret_cast<const void*>(0x88aae0), 0x2100);
+            NetLanSendApp(j.dpid, msg, sizeof msg);
+            put(2);
+            NetLanSendApp(j.dpid, msg, 4);
+            j.launched = true;
+        }
+        const uint32_t p = j.launched ? tankObject(k) : 0;
+        if (!p || int(mem<uint32_t>(p) >> 24) != k) continue;
+        peers[k] = j.dpid;
+        j = {};
+        char text[96];
+        std::snprintf(text, sizeof text, "%s has taken over Tank %d", crewName[k], k);
+        OverlayShowToast(text, 5000);
+        LogPrintf("[COOP] %s (%08X)\n", text, mem<uint32_t>(p));
+        publishAdvertNow();
+    }
+    for (int k = 2; k <= 4; ++k) {
+        // The report comes when a wingman leaves the field. Every PC leaves within seconds when the battle ends.
+        if (!peers[k] || !NetLanFinalTank(peers[k]) || mem<int32_t>(endTimer)) { leftAt[k] = 0; continue; }
+        if (!leftAt[k]) leftAt[k] = GetTickCount() | 1;
+        if (GetTickCount() - leftAt[k] < 5000) continue;
+        tankLeft(k);
+    }
 }
 
 // Reclaim Tank k (2..4) back to the host (machine 1) so the AI drives it instead of freezing,
 // and broadcast ownership transfer (0x51) + full state (0x41) to remaining clients.
-static void reclaimTank(int k, const char* name) {
+void reclaimTank(int k, const char* name, const char* how) {
     if (k < 2 || k > 4 || !NetLanIsHost() || !inMpSim()) return;
     const uint32_t localMach = mem<uint32_t>(addr::g_LocalMachineId) & 0xFFu;
     const uint32_t side = mem<uint32_t>(addr::g_PlayerSide) & 0xC000u;
     if (localMach != 1u || (side != 0x8000u && side != 0x4000u)) return;
     const int count = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
-    uint32_t obj = 0;
-    for (int i = 0; i < count; ++i) {
-        const uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4u * i);
-        if (!isReadable(p, 0x290)) continue;
-        if (mem<int32_t>(p + 0x38) != 1) continue;
-        const uint32_t td = mem<uint32_t>(p + 0x288);
-        if (!isReadable(td, 0xEC)) continue;
-        if ((mem<uint32_t>(td + 0x30) & 0xC000u) == side && mem<int32_t>(td + 0xE8) == k) {
-            obj = p;
-            break;
-        }
-    }
+    const uint32_t obj = tankObject(k);
     const char* who = (name && name[0]) ? name : "Wingman";
     if (!obj) {
         LogPrintf("[COOP] %s left, but Tank %d object was not found (count=%d side=%04X)\n", who, k, count, side);
@@ -397,19 +581,28 @@ static void reclaimTank(int k, const char* name) {
     reinterpret_cast<void(__cdecl*)(void*)>(0x458150)(reinterpret_cast<void*>(static_cast<uintptr_t>(obj)));
 
     char toast[128];
-    std::snprintf(toast, sizeof toast, "%s disconnected - AI took over Tank %d", who, k);
+    std::snprintf(toast, sizeof toast, "%s %s - AI took over Tank %d", who, how, k);
     OverlayShowToast(toast, 5500);
-    LogPrintf("[COOP] %s left - AI took over Tank %d (%08X -> %08X)\n", who, k, oldId, newId);
+    LogPrintf("[COOP] %s %s - AI took over Tank %d (%08X -> %08X)\n", who, how, k, oldId, newId);
 }
 
 static void onClientLeft(uint32_t dpid, const char* name) {
     if (!NetLanIsHost()) return;
     int k = 0;
     for (int i = 2; i <= 4; ++i) {
-        if (peers[i] == dpid) { k = i; break; }
+        if (peers[i] == dpid || joiners[i].dpid == dpid) { k = i; break; }
     }
     if (!k) k = seat(dpid); // covers classic non-Dynamic MP too
     if (k < 2 || k > 4) return;
+    if (joiners[k].dpid == dpid) {
+        joiners[k] = {};
+        const uint32_t p = inMpSim() ? tankObject(k) : 0;
+        if (!p || int(mem<uint32_t>(p) >> 24) != k) { // never took the tank
+            LogPrintf("[COOP] %s left before taking over Tank %d\n", name && name[0] ? name : "Wingman", k);
+            return;
+        }
+        peers[k] = dpid;
+    } else if (inMpSim() && peers[k] != dpid) return; // was in the lobby
     // From leaving the 3D battle until the result is saved, losses are already counted.
     const bool duringScore = peers[k] == dpid && (inScoreWait || (!inMpSim() && dynamic::hasBattleResult()));
     if (duringScore) {
@@ -421,8 +614,9 @@ static void onClientLeft(uint32_t dpid, const char* name) {
     }
     peers[k] = 0;
     if (duringScore) return;
+    crew::handOver(unsigned(k - 1));
     if (inMpSim()) {
-        reclaimTank(k, name);
+        reclaimTank(k, name, "disconnected");
     } else if (owner) {
         // Dropped during briefing/load: wait until the 3D sim starts in case it was already claimed.
         pendingReclaim |= (1u << k);
@@ -461,7 +655,7 @@ int __cdecl start(void* camp,void* data) {
     owner=static_cast<uint8_t*>(camp);
     std::memcpy(savedFronts,owner+0x460,sizeof savedFronts);
     rollback=true;
-    deploy::request(15);
+    if (!campaign_worker::active()) deploy::request(15);
     CampaignBeginLanHost(camp);
     dynamic::DynamicCampaignSlot slot{};
     DirectorBoardState board{};
@@ -469,17 +663,22 @@ int __cdecl start(void* camp,void* data) {
     if (!board.ready || !dynamic::current(slot)) return cancel("Unable to prepare the Dynamic campaign.");
     bool ok=campaign_worker::active() ? autoplan() : OverlayRunMissionSelectModal();
     if (!ok || !hosting()) return cancel("Operation cancelled. Back to the Waiting Room.");
+    deploy::request(deploy::requested()|unsigned(mask>>1)); // every player's tank goes
 
     Mission m{};
     m.machine=2;
     if (!freeze(m) || !(m.content=contentId(m.world)))
         return cancel("Could not prepare the co-op battlefield. Check the host log.");
+    running=m;
     if (players.numPlayers >= 2) {
         for (int i=0;i<players.numPlayers;i++) {
             const auto& p=players.players[i];
             if (p.isLocal) continue;
             m.machine=seat(p.dpid);
-            if (m.valid()) peers[m.machine]=p.dpid;
+            if (m.valid()) {
+                peers[m.machine]=p.dpid;
+                std::snprintf(crewName[m.machine],sizeof crewName[m.machine],"%.15s",p.name);
+            }
             if (!m.valid() || !NetLanSendMission(p.dpid,&m,sizeof m))
                 return cancel("Wingman left during planning. Check tank assignments and retry.");
         }
@@ -557,6 +756,7 @@ int __cdecl finish(void* camp,void* data) {
     // Stock has unlocked the lobby already. Keep authority until after its
     // campaign update and platoon save have both returned.
     int again=resolve(camp,data);
+    shareWar();
     if (dynamic::hasUnshownReport()) OverlayRunCampaignUpdateModal();
     LogPrintf("[COOP] Host finished operation, return to lobby=%d\n",again);
     NetLanCancelMission();
@@ -676,20 +876,71 @@ void tick() {
         g_lastAdvertTick = now;
         NetLanSetAdvert(buildAdvert());
     }
-    if (!NetLanIsHost() && NetLanSessionActive() && g_autoJoinTankPending >= 2 && !g_autoJoinSeatSent) {
-        g_autoJoinSeatSent = true;
-        int want = g_autoJoinTankPending;
-        g_autoJoinTankPending = 0;
-        NetLanRequestSeat(want);
-        LogPrintf("[COOP] Auto-join requested Tank %d\n", want);
+    if (std::exchange(orphan, false) && !NetLanIsHost() && inMpSim() && !mem<int32_t>(endTimer)) {
+        LogPrintf("[COOP] The host's battle is over, leaving\n");
+        OverlayShowToast("The battle is over", 4000);
+        reinterpret_cast<void(__cdecl*)()>(0x40f230)();
+    }
+    if (hosting() && inMpSim()) {
+        watchCrews();
+        // Without the host there is no enemy left to fight. Everyone reports while the host waits for them.
+        if (!mem<int32_t>(endTimer)) saidOver = false;
+        else if (!std::exchange(saidOver, true)) shareOver();
     }
     if (!pendingReclaim || !NetLanIsHost() || !inMpSim()) return;
     unsigned mask = pendingReclaim;
     pendingReclaim = 0;
     for (int k = 2; k <= 4; ++k) {
-        if (mask & (1u << k)) reclaimTank(k, nullptr);
+        if (mask & (1u << k)) reclaimTank(k, nullptr, "disconnected");
     }
 }
+
+// Menus and the Waiting Room.
+void lobby() {
+    if (!installed || !NetLanSessionActive() || g_stats.inGlide3D) return;
+    orphan = false;
+    const DWORD now = GetTickCount();
+    // The Waiting Room must be up to show a report or to receive an answer.
+    const bool waiting = mem<uint32_t>(0x47951c) == 0x40af70 && mem<uint32_t>(0x479520) == 0x40ad70;
+    if (waiting && !std::exchange(summoned, false) && (takeWarNews() || wantReport)) {
+        wantReport = false;
+        OverlayRunCampaignUpdateModal();
+        return;
+    }
+    if (NetLanIsHost()) {
+        if (now - g_lastAdvertTick < 500) return;
+        g_lastAdvertTick = now;
+        NetLanSetAdvert(buildAdvert());
+        // The others were in battle when somebody joined it, and missed the new seat.
+        static DWORD lastSeats;
+        if (reseated && waiting && now - lastSeats > 3000) {
+            lastSeats = now;
+            reinterpret_cast<void(__cdecl*)()>(0x40b1f0)();
+        }
+        return;
+    }
+    if (wingman || !waiting) return;
+    const auto adv = NetLanGetAdvert();
+    if (!adv.inBattle) {
+        if (g_autoJoinTankPending < 2 || g_autoJoinSeatSent) return;
+        g_autoJoinSeatSent = true;
+        NetLanRequestSeat(g_autoJoinTankPending);
+        LogPrintf("[COOP] Auto-join requested Tank %d\n", g_autoJoinTankPending);
+        return;
+    }
+    // Someone who has just come in goes straight to the battle. Someone who left it stays until they ask.
+    if (playedAs == NetLanLocalDpid() || !netproto::CanJoinBattle(adv) || now - lastJoinAsk < 4000) return;
+    lastJoinAsk = now;
+    int want = g_autoJoinTankPending >= 2 ? g_autoJoinTankPending : lastTank;
+    for (int k = 2; k <= 4; ++k) if (want < 2 && netproto::SeatSelectable(adv.seats[k - 1], true)) want = k;
+    NetLanRequestSeat(std::max(2, want));
+    OverlayShowToast("Joining the battle...", 4000);
+    LogPrintf("[COOP] Asked to join the battle, Tank %d\n", want);
+}
+
+void hostLeft() { orphan = true; }
+void openReport() { wantReport = true; }
+bool called() { return summoned; }
 
 int playerTank(uint32_t dpid) {
     for (int i=2;i<=4;++i) if (dpid && peers[i]==dpid) return i;
@@ -711,6 +962,17 @@ void recordTank(int machine,int status,const int32_t dead[4]) {
 // 0x48 deltas for up to 12 seconds until a full 0x41 happens. Send 0x51 + full 0x41 immediately.
 void __cdecl claimTank() {
     const uint32_t prevId = mem<uint32_t>(addr::g_PlayerVehicleId);
+    if (wingman && firstId && mem<int32_t>(0x46EE00) == myTank) {
+        // Ids start at 1 in every new game. The other PCs ignore those this tank has already had.
+        auto& next = mem<uint32_t>(0x486E4C);
+        next = std::max(next, firstId);
+        const uint32_t p = tankObject(myTank);
+        if (p && !mem<uint8_t>(mem<uint32_t>(p + 0x288) + 0x30)) {
+            mem<int32_t>(0x46EE00) = 0;
+            OverlayShowToast("Your tank was destroyed before you reached it. You are back after the debrief.", 8000);
+            LogPrintf("[COOP] Tank %d was lost before we took it over\n", myTank);
+        }
+    }
     reinterpret_cast<void(__cdecl*)()>(0x40FE20)();
     if (NetLanIsHost() || !NetLanSessionActive() || mem<int32_t>(0x4891D0) == 0) return;
     const uint32_t newId = mem<uint32_t>(addr::g_PlayerVehicleId);
@@ -718,6 +980,7 @@ void __cdecl claimTank() {
     if (!newId || newId == prevId || newId == lastClaimedId || (newId >> 24) != localMach) return;
     lastClaimedId = newId;
     const uint32_t oldId = mem<uint32_t>(0x46EE04);
+    damage::remember(myTank - 1, oldId);
     if (mem<uint32_t>(0x46EE08) == newId && oldId != 0 && oldId != newId) {
         reinterpret_cast<void(__cdecl*)(uint32_t, uint32_t)>(0x4589B0)(oldId, newId);
         mem<int32_t>(0x46EE0C) = 0; // reliable TCP; skip redundant 10x retry loop
@@ -781,7 +1044,8 @@ void install() {
               InstallCallVerified(0x40a2db,0x43e140,reinterpret_cast<void*>(&score)) &&
               InstallCallVerified(0x40a322,finishVA,reinterpret_cast<void*>(&finish)) &&
               InstallCallVerified(0x40a1bd,distributeVA,reinterpret_cast<void*>(&start));
-    LogPrintf("[COOP] Dynamic campaign hooks %s (immediate claim sync %s)\n",
-              installed?"ready":"unavailable", claimOk?"OK":"SKIP");
+    const bool supportOk=installSupport();
+    LogPrintf("[COOP] Dynamic campaign hooks %s (immediate claim sync %s, support calls %s)\n",
+              installed?"ready":"unavailable", claimOk?"OK":"SKIP", supportOk?"OK":"SKIP");
 }
 } // namespace m1::coop

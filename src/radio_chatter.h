@@ -40,6 +40,9 @@ int32_t SpeechPlayQueued(uint32_t sender, int32_t phrase, const int32_t* args, i
 
 // Command congratulates the company on an objective; won: battalion, on the one that wins the mission.
 void RadioObjectiveComplete(bool won);
+// Co-op: the host's batteries and flights speak on every PC, and shells that land near our units are reported.
+void RadioHear(uint32_t side, uint32_t phrase, const int32_t args[8]);
+void RadioArtilleryImpact(const uint8_t* round);
 
 // True while the crew or radio is talking, or is about to within aheadTicks (1/100 s).
 bool SpeechCrewTalking(int32_t aheadTicks);

@@ -1059,6 +1059,10 @@ void WorldDynamicEnhanceRelief() {
     using namespace world_dyn;
     if (mem<int>(addr::g_WorldTileSize) != int(kTileM * kUnits)) return;
     int* heights = &mem<int>(addr::g_WorldHeights);
+    // The game loads 64 of the 65 rows and columns. The last ones kept the previous map, so the relief below
+    // came out differently on two PCs that had not played the same battles before.
+    for (int i = 0; i < kVerts; ++i) heights[i * kVerts + kGrid] = heights[i * kVerts + kGrid - 1];
+    std::memcpy(heights + kGrid * kVerts, heights + (kGrid - 1) * kVerts, kVerts * sizeof *heights);
     if (g_cfg.terrainRelief <= 0) {
         updateSectorElevationStats();
         return;

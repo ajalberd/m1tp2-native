@@ -14,6 +14,23 @@ constexpr int refill(int now, int full) {
     return now >= full ? 0 : full - now < step ? full - now : step;
 }
 
+// In co-op the host runs the truck. Every PC loads the tanks it owns.
+struct Status {
+    uint32_t state = 0, truck = 0;       // State in resupply.cpp
+    uint32_t caller = 0;                 // tank 1 to 4 the truck drives to
+    uint32_t refused = 0, refusals = 0;  // the last tank that could not pay, and how often that happened
+    int32_t full[4][6]{};                // what each tank took into the battle
+    bool operator==(const Status&) const = default;
+    bool valid() const {
+        if (state > 4 || caller > 4 || refused > 4 || (state && !truck)) return false;
+        for (const auto& tank : full) for (int n : tank) if (n < -1 || n > 100000) return false; // -1: no such rack
+        return true;
+    }
+};
+Status status();
+void follow(const Status& s);           // wingman: from the host
+void requestFrom(int tank);             // host: a wingman pressed Ctrl+A
+
 void newBattle();
 void beginSpawn();                      // trims the platoon to one truck
 void endSpawn(int group);

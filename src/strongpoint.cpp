@@ -3,6 +3,7 @@
 #include "fieldworks.h"
 #include "campaign_hud.h"
 #include "common.h"
+#include "coop_field.h"
 #include "net_lan.h"
 #include "overlay_ui.h"
 #include "proving_grounds.h"
@@ -241,14 +242,17 @@ void prepare(unsigned now) {
         const float lead=flight*100/float(look);
         at.x+=(at.x-old->at.x)*lead; at.z+=(at.z-old->at.z)*lead;
         if (std::any_of(ours.begin(),ours.end(),[&](const auto& o) { return std::hypot(o.x-at.x,o.z-at.z)<clear; })) continue;
-        int near=0;
-        for (const auto& s:current) near+=std::hypot(s.at.x-position(p,0).x,s.at.z-position(p,0).z)<150;
-        if (near>most) { most=near; best=p; aim=at; }
+        int around=0;
+        for (const auto& s:current) around+=std::hypot(s.at.x-position(p,0).x,s.at.z-position(p,0).z)<150;
+        if (around>most) { most=around; best=p; aim=at; }
     }
     if (!best) { prepList.clear(); return; } // every platoon had its turn, or none is safe to hit yet
     prepList.push_back(mem<uint32_t>(best+0x17c));
     fireMission(aim.x+jitter(40),aim.z+jitter(40),he,g.rounds,caller);
-    if (!prepped) OverlayShowToast("NATO artillery is firing on the enemy.",4500);
+    if (!prepped) {
+        OverlayShowToast("NATO artillery is firing on the enemy.",4500);
+        coop::shareGuns();
+    }
     LogPrintf("[GUNS] t=%u NATO mission %d of %d, %d rounds at (%.0f,%.0f), %d vehicles there\n",now,++prepped,g.missions,
               g.rounds,aim.x,aim.z,most);
 }
@@ -365,7 +369,9 @@ static void watchFlanks(unsigned now) {
             n+=valid(data) && mem<uint8_t>(data+0x30);
         }
         LogPrintf("[STRONGPOINT] t=%u Platoon %d flanked, %d vehicle(s) fall back\n",now,group,n);
-        OverlayShowToast(n>1 ? "Flanked, dug-in vehicles are falling back" : "Flanked, a dug-in vehicle is falling back");
+        const char* text=n>1 ? "Flanked, dug-in vehicles are falling back" : "Flanked, a dug-in vehicle is falling back";
+        OverlayShowToast(text);
+        coop::shareWord(text);
         return;
     }
 }
@@ -475,7 +481,7 @@ void frame() {
         if (g_stats.inGlide3D && !bunker::sites.empty()) traverse(mem<unsigned>(addr::g_GameTicks));
         return;
     }
-    if (!range::active() && g_stats.inGlide3D && CampaignIsActive() && !NetLanSessionActive() &&
+    if (!range::active() && g_stats.inGlide3D && CampaignIsActive() &&
         object(mem<unsigned>(addr::g_PlayerVehicleId))) {
         shell(mem<unsigned>(addr::g_GameTicks));
         prepare(mem<unsigned>(addr::g_GameTicks));

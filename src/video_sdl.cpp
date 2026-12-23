@@ -9,6 +9,7 @@
 #include "gl_loader.h"
 #include "patch.h"
 #include "net_lan.h"
+#include "campaign_coop.h"
 #include "audio_mixer.h"
 #include "spatial_audio.h"
 #include "vehicle_damage.h"
@@ -507,7 +508,7 @@ unsigned driveCount;
 bool driveHook;
 bool driveMode() {
     return driveHook && g_stats.inGlide3D && !OverlayIsOpen() &&
-           !mem<int>(addr::g_GamePaused) && !mem<int>(0x4810f8) && !NetLanSessionActive();
+           !mem<int>(addr::g_GamePaused) && !mem<int>(0x4810f8);
 }
 // W and S step the throttle like the up and down arrows. Their stock jobs move to
 // free keys: thermal polarity to Y, and full stop to N at the end of the C V B row.
@@ -535,6 +536,25 @@ bool queueDrive(int scan,const SDL_KeyboardEvent& key) {
     range::driveInput(scan,false);
     return true;
 }
+// A manual order (+3a8) gets its speed (+3d0: 3 stop, 4 to 6 forward, 7 reverse) from the
+// current waypoint. A wingman in formation has none, so the speed stays 0: the driver then
+// follows a leftover stack value and W and S do nothing. Start from the present speed.
+// A slow tank is ordered to stop, but its throttle (td+14) still shows the old setting and
+// the first W is lost. Bring it in line before the key is handled.
+void takeControls(unsigned p) {
+    const auto td=mem<unsigned>(p+0x288);
+    const bool manual=mem<int>(p+0x294)==0x22, route=mem<int>(p+0x28c)>0;
+    using Order=void(__cdecl*)(unsigned,int,int,unsigned,int,int,int,int);
+    if (!manual) reinterpret_cast<Order>(0x457740)(mem<unsigned>(p),0x4b,0,mem<unsigned>(p+0x4c),0,0,0,0);
+    if (mem<int>(p+0x294)!=0x22) return;
+    const auto valid=[&] { return mem<int>(p+0x3d0)>=3 && mem<int>(p+0x3d0)<=7; };
+    if (!valid() || (!manual && !route)) {
+        const int64_t speed=mem<int>(p+0x70), top=std::max(1,mem<int>(td+0xa0));
+        const int throttle=speed<-57 ? 4 : speed<=57 ? 0 : speed*2<=top ? 1 : speed*4<=top*3 ? 2 : 3;
+        reinterpret_cast<void(__cdecl*)(unsigned,int,int,int)>(0x419630)(mem<unsigned>(p),3+throttle,mem<int>(p+0x40),mem<int>(p+0x48));
+    }
+    if (valid()) mem<int>(td+0x14)=mem<int>(p+0x3d0)-3;
+}
 void __cdecl driveCommand(unsigned p,unsigned control) {
     auto original=reinterpret_cast<decltype(&driveCommand)>(0x437fc0);
     if (!p || !control || !driveMode() || mem<unsigned>(p)!=mem<unsigned>(addr::g_PlayerVehicleId) ||
@@ -543,6 +563,7 @@ void __cdecl driveCommand(unsigned p,unsigned control) {
     bool speed=command==19 || (command>=26 && command<=28);
     bool arrow=command>=41 && command<=44;
     if (!speed && !arrow) return original(p,control);
+    takeControls(p);
     // Stock arrows send MANUAL (0x4b) before the speed order. Direct
     // speed/stop shortcuts omit it and can lose to the waypoint controller.
     // Use the same transition and let the stock driver do all braking.
@@ -550,7 +571,12 @@ void __cdecl driveCommand(unsigned p,unsigned control) {
         using Order=void(__cdecl*)(unsigned,int,int,unsigned,int,int,int,int);
         reinterpret_cast<Order>(0x457740)(mem<unsigned>(p),0x4b,0,mem<unsigned>(p+0x4c),0,0,0,0);
     }
+    const int throttle=mem<int>(mem<unsigned>(p+0x288)+0x14)&0x7f;
     original(p,control);
+    // The arrows repeat MANUAL, which stops a tank slower than 2 m/s. With the throttle already
+    // at its limit no new speed follows, so one W too many while moving off would stop it.
+    if ((command==41 && throttle==3) || (command==42 && throttle==4))
+        reinterpret_cast<void(__cdecl*)(unsigned,int,int,int)>(0x419630)(mem<unsigned>(p),3+throttle,mem<int>(p+0x40),mem<int>(p+0x48));
     if (mem<int>(p+0x294)==0x22) {
         // 0x41c9c6 normally waits up to one second after a player order.
         mem<unsigned>(mem<unsigned>(p+0x288)+0x10)=mem<unsigned>(addr::g_GameTicks)-1;
@@ -579,6 +605,7 @@ void __cdecl dispatchControls(unsigned surface,unsigned table,unsigned vehicle,i
 
 int __cdecl Hook_MsgPump() {
     NetLanPump(); // LAN multiplayer socket I/O + dispatch on the main thread
+    coop::lobby();
     if (!g_window) return 0;
 
     SDL_Event ev;

@@ -476,7 +476,10 @@ Conn* FindClient(uint32_t dpid) {
 // a message addressed to the sender itself is delivered back to it.
 void HostRoute(uint32_t from, uint32_t to, const uint8_t* data, size_t len) {
     if (to == 0) {
+        uint32_t type = 0;
+        if (len >= 4) std::memcpy(&type, data, 4);
         for (auto& c : g_clients) {
+            if (type == 3 && g_battleActive && !c.accepted) continue; // in the lobby while we fight
             if (c.helloDone && !c.dead && c.dpid != from) SendApp(c, from, to, data, len);
         }
         if (from != g_hostDpid) PushLocalApp(from, to, data, len);
@@ -537,6 +540,7 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
             std::memcpy(reply, p, sizeof(reply));
             if (reply[0] != c.mission) return; // Late reply from a cancelled round.
             if (reply[1] == 1) c.accepted = true;
+            else if (g_battleActive) c.mission = 0; // could not join, the battle goes on
             else g_missionFailed = true;
             return;
         }
@@ -552,7 +556,7 @@ void HostHandleFrame(Conn& c, uint32_t kind, const uint8_t* p, uint32_t len) {
             SanitizeName(name);
             uint32_t reason = 0;
             if (proto != kProtoVersion || std::strcmp(build, g_build) != 0) reason = REJ_VERSION;
-            else if (g_locked) reason = REJ_LOCKED;
+            else if (g_locked && !(g_battleActive && netproto::CanJoinBattle(g_advert))) reason = REJ_LOCKED;
             else if (static_cast<int>(g_netRoster.size()) >= kMaxPlayers) reason = REJ_FULL;
             if (reason) {
                 LogPrintf("[NET] Rejecting \"%s\" from %s (reason %u, proto %u, build %s)\n", name, AddrStr(c.addr),
@@ -952,7 +956,7 @@ int Discover() {
     // Stock EnumSessions used DPENUMSESSIONS_AVAILABLE: only joinable sessions are listed.
     std::vector<SessionOffer> avail;
     for (const auto& o : g_offers) {
-        if (!o.locked && o.players < o.maxPlayers) avail.push_back(o);
+        if ((!o.locked || netproto::CanJoinBattle(o.advert)) && o.players < o.maxPlayers) avail.push_back(o);
     }
     g_offers.swap(avail);
     if (g_offers.size() > 16) g_offers.resize(16);
@@ -1076,8 +1080,9 @@ void DispatchEvents() {
                 break;
             }
             case Event::Battle: // a note from an earlier mission is stale
-                if (e.transaction && g_receiveBattle &&
-                    e.transaction == (g_role == Role::Host ? g_activeMission : g_hostConn.mission))
+                // 0 is from the host to everyone in the session, in a battle or not.
+                if (g_receiveBattle && (e.transaction ? e.transaction == (g_role == Role::Host ? g_activeMission : g_hostConn.mission)
+                                                      : g_role == Role::Client))
                     g_receiveBattle(e.from, e.data.data(), static_cast<uint32_t>(e.data.size()));
                 break;
             case Event::MissionCancel:
@@ -1180,10 +1185,11 @@ int __cdecl Net_EnumSessions(int* count, char*** names) {
     int n = Discover();
     for (int i = 0; i < n; ++i) {
         // The join screen copies each entry into a ~48-byte buffer (0x479108) and upper-cases it.
-        std::snprintf(g_sessName[i], sizeof(g_sessName[i]), "%.20s (%d/%d)",
+        std::snprintf(g_sessName[i], sizeof(g_sessName[i]), "%.20s (%d/%d)%s",
                       g_offers[static_cast<size_t>(i)].name,
                       g_offers[static_cast<size_t>(i)].players,
-                      g_offers[static_cast<size_t>(i)].maxPlayers);
+                      g_offers[static_cast<size_t>(i)].maxPlayers,
+                      g_offers[static_cast<size_t>(i)].locked ? " IN BATTLE" : "");
         g_sessNamePtr[i] = g_sessName[i];
     }
     if (count) *count = n;
@@ -1336,7 +1342,7 @@ static int JoinOfferImpl(const SessionOffer& offer, const char* playerName) {
             } else if (reason == REJ_FULL) {
                 Notice("That session is full.");
             } else if (reason == REJ_LOCKED) {
-                Notice("The host is in battle. Join again after the debrief.");
+                Notice("The host is in battle and no tank is free. Try again in a moment, or after the debrief.");
             }
             CloseConn(g_hostConn, false);
             return static_cast<int>(0x80004005);
@@ -1615,7 +1621,7 @@ int NetLanAutoJoinOfferIndex() {
     uint16_t wantPort = g_autoJoinPort ? g_autoJoinPort : NetPort();
     for (size_t i = 0; i < g_offers.size(); ++i) {
         const auto& o = g_offers[i];
-        if (!o.locked && o.addr.sin_addr.s_addr == wantIp && ntohs(o.addr.sin_port) == wantPort)
+        if ((!o.locked || netproto::CanJoinBattle(o.advert)) && o.addr.sin_addr.s_addr == wantIp && ntohs(o.addr.sin_port) == wantPort)
             return static_cast<int>(i);
     }
     return -1;
@@ -1643,7 +1649,7 @@ bool NetLanSendMission(uint32_t dpid, const void* bytes, uint32_t size) {
     }
     c->mission = g_activeMission;
     QueueFrame(*c, T_MISSION, &c->mission, sizeof(c->mission), bytes, size);
-    if (c->dead) g_missionFailed = true;
+    if (c->dead && !g_battleActive) g_missionFailed = true;
     return !c->dead;
 }
 
@@ -1661,6 +1667,13 @@ void NetLanSendBattle(const void* bytes, uint32_t size, uint32_t except) {
             QueueFrame(c, T_BATTLE, &c.mission, 4, bytes, size);
 }
 
+void NetLanSendAll(const void* bytes, uint32_t size) {
+    const uint32_t none = 0;
+    if (g_role != Role::Host || !bytes || !size || size > kMaxBattle) return;
+    for (auto& c : g_clients)
+        if (c.helloDone && !c.dead) QueueFrame(c, T_BATTLE, &none, 4, bytes, size);
+}
+
 int NetLanMissionReady() {
     if (!g_activeMission) return 0;
     if (g_missionFailed) return -1;
@@ -1673,6 +1686,24 @@ int NetLanMissionReady() {
         if (!c.accepted) pending = true;
     }
     return any && !pending ? 1 : 0;
+}
+
+int NetLanMissionState(uint32_t dpid) {
+    const Conn* c = FindClient(dpid);
+    return !c || !c->mission || c->mission != g_activeMission ? 0 : c->accepted ? 2 : 1;
+}
+void NetLanReleaseMission(uint32_t dpid) {
+    Conn* c = FindClient(dpid);
+    if (!NetLanIsHost() || !c || !c->mission) return;
+    QueueFrame(*c, T_MISSION_CANCEL, &c->mission, sizeof(c->mission));
+    c->mission = c->finalTank = 0;
+    c->accepted = false;
+}
+bool NetLanSendApp(uint32_t dpid, const void* data, uint32_t size) {
+    Conn* c = FindClient(dpid);
+    if (!NetLanIsHost() || !c) return false;
+    SendApp(*c, g_hostDpid, dpid, data, size);
+    return !c->dead;
 }
 
 void NetLanSubmitTank(uint32_t result) {

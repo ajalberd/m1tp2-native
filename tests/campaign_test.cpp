@@ -3,6 +3,7 @@
 #include "../src/deployment.h"
 #include "../src/bunker.h"
 #include "../src/coop_field.h"
+#include "../src/net_lan_proto.h"
 #include "../src/dynamic_campaign_state.h"
 #include "../src/campaign_simulation.h"
 #include "../src/damage_model.h"
@@ -34,6 +35,7 @@ void WorldDynamicSetTheater(WorldTheater) {}
 void WorldDynamicBuildRoadSpurs(TerrainQuery) {}
 void WorldDynamicPopulateLandmarks(bool,TerrainQuery) {}
 void WorldInfraOnWorldLoaded(bool,TerrainQuery) {}
+namespace campaign_worker { bool orders() { return false; } }
 namespace installations { void beginWorld() {} void endWorld() {} const Site* place(Kind,float,float,int) { return nullptr; } }
 void FoliageWorldLoaded(bool,TerrainQuery) {}
 static bool lan = false;
@@ -1510,6 +1512,11 @@ int main(int argc,char** argv) {
         coop::Mission m{};
         m.machine=machine;
         assert(coop::freeze(m));
+        m.firstId=0x1000;
+        assert(m.valid());
+        m.firstId=-1;
+        assert(!m.valid());
+        m.firstId=0;
         CampaignDirectorOnBattleWrite();
         auto host=ReadTextFile(CampaignDirectorMaybeRedirectRead("Game/battle.txt","."));
         assert(host.find("RUNAI: RED")!=std::string::npos && host.find("PLATOON: 0 ")!=std::string::npos);
@@ -1569,6 +1576,32 @@ int main(int argc,char** argv) {
         bad=r; bad.wear.heat[1]=4; assert(!bad.valid());
         bad=r; bad.spent[2][1]=5; assert(!bad.valid());
         bad=r; bad.unit=94; assert(!bad.valid());
+        netproto::CampaignAdvert open{};
+        for (auto& s : open.seats) s = {};
+        open.seats[3].status=netproto::SEAT_OK;
+        assert(!netproto::CanJoinBattle(open)); // in the lobby
+        open.inBattle=1;
+        assert(!netproto::CanJoinBattle(open));
+        open.inBattle=2;
+        assert(netproto::CanJoinBattle(open));
+        open.seats[3].occupied=netproto::OCC_GUEST;
+        open.seats[1].status=open.seats[2].status=netproto::SEAT_DOWN;
+        assert(!netproto::CanJoinBattle(open)); // the host's own tank does not count
+        coop::Burst b;
+        b.weapon=52; b.x=b.z=1000*256; b.y=60*256;
+        assert(b.valid());
+        auto off=b; off.x=192000*256; assert(!off.valid());
+        off=b; off.weapon=69; assert(!off.valid());
+        coop::Call call;
+        assert(!call.valid());
+        call.side=0x8000; call.phrase=46; call.args[1]=8;
+        assert(call.valid());
+        call.args[2]=0x400000; assert(!call.valid());
+        resupply::Status truck;
+        assert(truck.valid());
+        truck.state=2; assert(!truck.valid()); // on its way, but which vehicle?
+        truck.truck=0x01000090; truck.caller=2; truck.full[1][0]=12; assert(truck.valid());
+        truck.full[1][5]=-2; assert(!truck.valid());
         coop::Platoon crews;
         assert(crews.valid());
         crews.crews=1; assert(!crews.valid()); // an empty roster is not a crew

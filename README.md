@@ -83,9 +83,9 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
   - Friendly platoons now speak the platoon-net radio lines that shipped with the game but were never used: **CONTACT / SPOTREP**, **SHELLREP**, **CASREP**, **"taking heavy fire"**, **"cease fire, you just shot a friendly"** and **"FRAGO received, wilco"** after your orders. Calls are queued so they never talk over your crew, and a contact is only reported while it's visible on your map.
   - Optional **radio subtitles** keep the last 5 radio calls as text in the top-left corner, including the game's own artillery, air support and HQ traffic.
   - The map's platoon boxes are titled with the radio callsign the platoons use on the air, e.g. `TROLL (MBT 3)`.
-- **LAN Co-op Campaign (up to 4 tanks + OPFOR)**:
+- **LAN Co-op Campaign (up to 4 players)**:
   - Replaces the 1998 DirectPlay 3A layer (16 wrappers at `0x419B00`–`0x41ABC0`) with a native Winsock2 LAN transport: UDP auto-discovery, TCP host relay, main-thread dispatch (no more receive-thread race on the sim ring buffer), no legacy Windows features or pop-up dialogs. Any connection type in the Multiplayer menu now uses it.
-  - The host keeps the campaign save while up to 3 friends crew Tanks 2–4 (plus an optional OPFOR player), using the game's own Waiting Room, briefing, battle and debrief. See [`docs/LAN_COOP_CAMPAIGN.md`](docs/LAN_COOP_CAMPAIGN.md).
+  - The host keeps the campaign save while up to 3 friends crew Tanks 2–4, using the game's own Waiting Room, briefing, battle and debrief. See [`docs/LAN_COOP_CAMPAIGN.md`](docs/LAN_COOP_CAMPAIGN.md).
 - **Native Modding VFS (`mods/`), JSON Unit Overrides & Asset Toolkit (`tools/m1tp2_modtool.py`)**:
   - Hooks `CatalogLookup` (`0x427120`) and `crt_fopen` (`0x45C560`) so loose files in `mods/<mod_name>/` override **any asset** in `Game\m1.cat`, `Game\3dz.cat`, or loose `BATTLES\`, `World\`, `Cockpits\`, `Campaign\`, and `SOUND\` folders — with **no 255-entry `over.txt` limit** and no edits to stock archives.
   - Supports live **JSON Unit & Ballistics Balance Overrides** (`mods/<mod>/units.json`) across all 94 embedded vehicle/unit definitions (`0x479A80`).
@@ -95,7 +95,7 @@ A **100% native SDL3 + OpenGL 3.3 Core + Dear ImGui** modernization, HD renderer
 
 ## Enhanced damage
 
-**Enhanced damage** applies in single player. LAN retains native damage.
+**Enhanced damage** applies in single player and in LAN co-op, where the PC that owns a vehicle decides each hit.
 
 - Direct hits on vehicles use the game's hull, turret and roof zones. Kinetic penetration follows the ammunition table through the last range point, then tapers toward zero. Chemical penetration stays constant with distance. Oblique hits reduce the score relative to the struck hull or turret face. Roof attacks skip that adjustment.
 - Component damage becomes progressively more likely between scores 70 and 90. Penetration chance rises from 0% at 88 to 100% at 112. Deeper penetrations raise the destruction chance toward the vehicle's original value. The game still applies its existing equipment masks, track and engine damage, and mission-kill rules. Splash hits, fixed sites and the unarmed T-72 range target use native resolution.
@@ -168,7 +168,7 @@ In Dynamic mode, each battle is laid out along the front it belongs to.
 - Each extra objective pays 3 CP. A SAM site also takes enemy SAMs down for 2 battles, a depot silences artillery, a fuel site weakens enemy armor and an airfield opens to NATO. The effects count even if you lose the main fight.
 - The game asks whether to leave once everything is done. To stop earlier, end the mission yourself.
 - Each completed objective gets a radio call as well as the on-screen message. Battalion calls "Objectives achieved" when the main one falls with others still open. Every other one gets "Good job!" These follow the **Radio chatter** setting.
-- The Task force page, the in-game map (**F3**) and the battle panel show the numbers. Hold missions, convoy ambushes and LAN battles keep a single objective.
+- The Task force page, the in-game map (**F3**) and the battle panel show the numbers. Hold missions and convoy ambushes keep a single objective.
 
 **Fuel.** Each side has a fuel stock, shown on the **Intel** page. Both start at 75%.
 
@@ -194,7 +194,7 @@ On **Hold** missions the strongpoints are yours. Contested ground gives you a tr
 
 Bunker crews on both sides only pick targets their slit covers.
 
-Strongpoints are not built in LAN battles. `python tools/run_campaign.py --overlay DIR` tries map files in a private copy without installing them.
+The host's strongpoints appear on every PC in LAN co-op. `python tools/run_campaign.py --overlay DIR` tries map files in a private copy without installing them.
 
 ## Trenches, revetments and camouflage nets
 
@@ -207,7 +207,7 @@ Run `python tools/map_studio.py`, choose **Iraq**, then use **Tools → Find nex
 
 Map Studio backs up `fieldworks.txt` alongside towns and landmarks. Each row uses metres in the form `TRENCH x z x2 z2`, `NET x z angle` or `REVET x z angle`.
 
-In offline battles, trench and revetment banks stop everything except 120 mm APFSDS, which goes through sand. Units manning a position fire over their own bank. Infantry on a trench floor survive bursts more than 3 m away. A net hides units under it from AI spotting beyond 800 m, until 15 seconds after they last fired. Your own sight can always see through the gaps. Fieldworks do not deform terrain, block vehicles, and they are scenery only on LAN.
+Trench and revetment banks stop everything except 120 mm APFSDS, which goes through sand. Units manning a position fire over their own bank. Infantry on a trench floor survive bursts more than 3 m away. A net hides units under it from AI spotting beyond 800 m, until 15 seconds after they last fired. Your own sight can always see through the gaps. Fieldworks do not deform terrain or block vehicles.
 
 ## Proving Grounds
 

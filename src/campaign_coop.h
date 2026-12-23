@@ -20,6 +20,7 @@ struct Mission {
     int32_t defending = 0, blueX = 0, blueZ = 0;
     float dx = 0, dz = 0;
     char orders[4096]{};
+    int32_t firstId = 0; // for a player who joins a battle under way: vehicle ids nobody has used yet
 
     bool valid() const {
         if (version != 1 || machine < 2 || machine > 4 || !world[0] || world[sizeof world - 1] ||
@@ -32,7 +33,8 @@ struct Mission {
         auto coord = [](int n) { return n >= 0 && n <= 1920 * 25600; };
         if ((site && (site < 6 || site > 10)) || !coord(siteX) || !coord(siteZ) ||
             !coord(blueX) || !coord(blueZ) || !(std::abs(facing) <= 3.15f) ||
-            !(std::abs(dx) <= 1.01f) || !(std::abs(dz) <= 1.01f) || (defending != 0 && defending != 1)) return false;
+            !(std::abs(dx) <= 1.01f) || !(std::abs(dz) <= 1.01f) || (defending != 0 && defending != 1) ||
+            firstId < 0 || firstId > 0x800000) return false;
         for (auto p=orders; *p; ++p)
             if ((*p < ' ' && *p != '\n' && *p != '\r') || *p > '~') return false;
         return true;
@@ -47,13 +49,17 @@ struct Mission {
         return out;
     }
 };
-static_assert(sizeof(Mission)==4180);
+static_assert(sizeof(Mission)==4184);
 
 // Freeze the Director's output through the stock type 5/6 exchange and its retries.
 bool freeze(Mission& out);
 bool accept(const Mission& in);
 void install();
-void tick();
+void tick();  // in the battle
+void lobby(); // everywhere else
+void hostLeft(); // wingman: the host has ended the battle
+void openReport(); // the last battle's report, from the lobby
+bool called();     // wingman: the next battle is about to start
 bool remoteTank(int machine);
 int playerTank(uint32_t dpid); // tank of a wingman in this battle, 0 if none
 void recordTank(int machine, int status, const int32_t dead[4]);

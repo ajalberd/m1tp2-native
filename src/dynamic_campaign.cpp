@@ -492,7 +492,7 @@ void clearMissionSpending() {
 }
 
 bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush, int support) {
-    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive() || !CampaignIsActive()) return false;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || blockedByLan() || !CampaignIsActive()) return false;
     ensureLock();
     EnterCriticalSection(&g_lock);
     pendingSpending = {};
@@ -534,7 +534,7 @@ bool buyRecon(int idx) {
 }
 
 Purchase buyResupply() {
-    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive() || !CampaignIsActive()) return Purchase::Unavailable;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || blockedByLan() || !CampaignIsActive()) return Purchase::Unavailable;
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return Purchase::Unavailable;
@@ -586,7 +586,7 @@ void restartWar() {
 }
 
 void applyMissionRepairs(damage::Repairs& repairs) {
-    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || NetLanSessionActive()) return;
+    if (g_cfg.campaignMode != CAMPAIGN_DYNAMIC || blockedByLan()) return;
     ensureLock();
     EnterCriticalSection(&g_lock);
     if (g_committedMission.valid && g_committedMission.missionIdx == pendingSpending.mission &&
@@ -596,8 +596,10 @@ void applyMissionRepairs(damage::Repairs& repairs) {
 }
 
 void settleMissionSpending(DynamicCampaignSlot& slot, const ActiveMission& committed) {
-    pendingSpending.settle(slot.economy, slot.campaignKey, slot.lastBattles,
-                           committed.valid ? committed.missionIdx : -1, committed.sectorIdx);
+    const int cost = pendingSpending.cp();
+    if (pendingSpending.settle(slot.economy, slot.campaignKey, slot.lastBattles,
+                               committed.valid ? committed.missionIdx : -1, committed.sectorIdx))
+        LogPrintf("[DYNAMIC] Paid %d CP for the battle, %d left\n", cost, int(slot.economy.commandPoints));
 }
 
 void selectMission(int idx) {

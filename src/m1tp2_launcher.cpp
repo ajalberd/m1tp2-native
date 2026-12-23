@@ -1590,13 +1590,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     }
 
                     if (ImGui::BeginTabItem("  LAN co-op  ")) {
+                        // A lobby, or a battle in which the AI drives a tank that a player can take over.
+                        auto canEnter = [](const auto& pr) { return !pr.locked || m1::netproto::CanJoinBattle(pr.advert); };
                         // Auto-retry probe when guest clicked Join on an IN BATTLE host.
                         if (lanWaitingForLobby && !lanState->scanning.load()) {
                             bool launched = false;
                             {
                                 std::lock_guard<std::mutex> lk(lanState->mtx);
                                 for (const auto& pr : lanState->results) {
-                                    if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && !pr.locked && pr.sameBuild) {
+                                    if (std::string(pr.hostIp) == lanWaitTarget && pr.port == lanWaitPort && canEnter(pr) && pr.sameBuild) {
                                         joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                         selLanTank = lanWaitTank;
                                                         lanWaitingForLobby = false;
@@ -1694,7 +1696,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                 std::snprintf(row, sizeof(row), "%s  (%u/%u)  |  %s:%u  |  %dms  |  %s##lan%d",
                                               pr.name, unsigned(pr.players), unsigned(pr.maxPlayers),
                                               pr.hostIp, unsigned(pr.port), pr.pingMs,
-                                              !pr.sameBuild ? "[DIFFERENT VERSION]" : pr.locked ? "[IN BATTLE]" : "[LOBBY]", i);
+                                              !pr.sameBuild ? "[DIFFERENT VERSION]" : !pr.locked ? "[LOBBY]" : canEnter(pr) ? "[IN BATTLE, TANK FREE]" : "[IN BATTLE]", i);
                                 bool sel = (selLanIdx == i);
                                 if (ImGui::Selectable(row, sel, ImGuiSelectableFlags_AllowDoubleClick)) {
                                     selLanIdx = i;
@@ -1710,7 +1712,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                                         }
                                     }
                                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hasGame && pr.sameBuild) {
-                                        if (!pr.locked) {
+                                        if (canEnter(pr)) {
                                             joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                                                 launchChoice = 5;
                                             running = false;
@@ -1764,9 +1766,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             }
                             ImGui::Spacing();
                             ImGui::BeginDisabled(!hasGame || !pr.sameBuild);
-                            const char* jLbl = pr.locked ? "QUEUE FOR NEXT OP (HOST IN BATTLE)" : "JOIN SELECTED SESSION";
+                            const char* jLbl = !pr.locked ? "JOIN SELECTED SESSION" : canEnter(pr) ? "JOIN THE BATTLE" : "QUEUE FOR NEXT OP (HOST IN BATTLE)";
                             if (ImGui::Button(jLbl, ImVec2(rightW * 0.55f, S(30.0f)))) {
-                                if (!pr.locked) {
+                                if (canEnter(pr)) {
                                     joinTargetAddr = std::string(pr.hostIp) + ":" + std::to_string(pr.port);
                                                 launchChoice = 5;
                                     running = false;

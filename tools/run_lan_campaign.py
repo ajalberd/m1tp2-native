@@ -7,6 +7,8 @@ import argparse
 import ctypes
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import socket
 import subprocess
@@ -19,6 +21,7 @@ HOST = ("414eb4:5,44a1b1:8,44a1b1:1,4531ca:2,453569:2,44a1b1:4,"
         "414576:2,413c9f:1,413c9f:7,413c9f:9,")
 CLIENT = "414eb4:6,"
 BATTLES = "427918:1,40363c:1,427918:1,40363c:1"
+REJOINED = "40363c:1,427918:1,40363c:1"  # no briefing when a battle is under way
 
 
 def prepare(game, binaries, dest):
@@ -45,19 +48,34 @@ def freeze(proc):
         raise RuntimeError("Could not freeze the client")
 
 
-def launch(folder, role, port, args, tank):
+def launch(folder, role, port, args, tank, rejoin=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("M1TP2_")}
-    env.update(M1TP2_CAMPAIGN_SCRIPT=MENU + (HOST if role == "host" else CLIENT) + BATTLES,
+    env.update(M1TP2_CAMPAIGN_SCRIPT=MENU + (HOST if role == "host" else CLIENT) +
+               (REJOINED if rejoin else "427918:1,40363c:1," + REJOINED if tank == args.leave_tank and args.come_back else BATTLES),
                M1TP2_CAMPAIGN_LAN="host" if tank == 1 else "client", M1TP2_CAMPAIGN_PORT=str(port),
                M1TP2_CAMPAIGN_DYNAMIC="1", M1TP2_CAMPAIGN_SECONDS=str(args.seconds),
                M1TP2_LAN_TANK=str(tank), M1TP2_LAN_PLAYERS=str(args.players),
                SDL_AUDIO_DRIVER="dummy")
+    if rejoin:
+        env["M1TP2_LAN_REJOIN"] = "1"
+    if tank == args.leave_tank:
+        env["M1TP2_CAMPAIGN_SECONDS"] = "8"
+        if args.come_back:
+            env["M1TP2_LAN_COMEBACK"] = "1"
     if args.casualty:
         env["M1TP2_LAN_CASUALTY"] = "1"
     if args.field:
         env["M1TP2_LAN_FIELD"] = "1"
     if args.damage:
         env["M1TP2_LAN_DAMAGE"] = "1"
+    if args.support:
+        env["M1TP2_LAN_SUPPORT"] = "1"
+    if args.drive:
+        env["M1TP2_CAMPAIGN_DRIVE"] = "1"
+    if args.orders:
+        env["M1TP2_LAN_ORDERS"] = "1"
+        if tank == 1:  # Tank 2 has a player, so it goes along although it is not asked for
+            env.update(M1TP2_CAMPAIGN_DEPLOY="13,1", M1TP2_CAMPAIGN_WEAR="3")
     if tank == args.mute_tank:
         env["M1TP2_LAN_MUTE"] = "1"
     info = subprocess.STARTUPINFO()
@@ -77,24 +95,45 @@ def main():
                         help="play attacks: Tank 2 breaks a bunker, then the main objective falls on every PC")
     parser.add_argument("--damage", action="store_true",
                         help="burn, wear and shoot vehicles across PCs, then check what each PC and the campaign keep")
+    parser.add_argument("--support", action="store_true",
+                        help="buy a barrage and air cover, Tank 2 calls for fire, then the enemy shells a hold")
+    parser.add_argument("--orders", action="store_true",
+                        help="two players: ammo loads, extra points, reserves, rush repairs and the ammo truck")
     parser.add_argument("--drop-tank", type=int, choices=(2, 3, 4), default=0,
                         help="kill this client mid-battle in op 1 to verify disconnect -> AI handoff")
     parser.add_argument("--freeze", action="store_true",
                         help="with --drop-tank: hang the client instead of killing it")
+    parser.add_argument("--rejoin", action="store_true",
+                        help="with --drop-tank: start the client again, it must get its tank back in the same battle")
+    parser.add_argument("--leave-tank", type=int, choices=(2, 3, 4), default=0,
+                        help="this client leaves each battle early and stays in the lobby; the AI takes its tank")
     parser.add_argument("--mute-tank", type=int, choices=(2, 3, 4), default=0,
                         help="this client never sends its debrief report; the result must still be saved")
     parser.add_argument("--seconds", type=int, default=15)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--keep", action="store_true", help="retain scratch copies")
+    parser.add_argument("--drive", action="store_true", help="every player drives off with W and halts with N (--seconds 30)")
+    parser.add_argument("--come-back", action="store_true",
+                        help="the client of --leave-tank asks for its tank again and plays the first battle to the end")
     args = parser.parse_args()
+    if args.come_back and not args.leave_tank:
+        parser.error("--come-back needs --leave-tank")
     if args.drop_tank and args.drop_tank > args.players:
         parser.error("--drop-tank must be <= --players")
     if args.mute_tank > args.players or (args.mute_tank and args.casualty and args.mute_tank == 2):
         parser.error("--mute-tank must be a client without the casualty check")
+    if args.rejoin and (not args.drop_tank or args.freeze or args.seconds < 45):
+        parser.error("--rejoin needs --drop-tank, --seconds 45 or more and no --freeze")
+    if args.leave_tank and (args.leave_tank > args.players or args.seconds < 40 or args.drop_tank):
+        parser.error("--leave-tank needs that client, --seconds 40 or more and no --drop-tank")
     if args.freeze and (not args.drop_tank or args.seconds < 30):
         parser.error("--freeze needs --drop-tank and --seconds 30 or more")
     if not 5 <= args.seconds <= 300 or args.timeout <= 0:
         parser.error("Use 5..300 seconds per battle and a positive timeout")
+    if args.support and args.seconds < 70:
+        parser.error("--support needs --seconds 70 or more, shells take half a minute to arrive")
+    if args.orders and (args.players != 2 or args.seconds < 60 or args.support):
+        parser.error("--orders needs 2 players, --seconds 60 or more and no --support")
     output = ROOT / "build" / "lan-campaign-runs"
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="lan-", dir=output))
@@ -102,14 +141,15 @@ def main():
     roles = ["host"] + [f"client{i}" for i in range(2, args.players + 1)]
     procs = {}
     passed = False
+    rejoined = 0
     try:
         for role in roles:
             prepare(args.game, args.binaries, run / role)
         for _ in range(20):
             with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
-                tcp.bind(("127.0.0.1", 0))
-                port = tcp.getsockname()[1]
+                port = random.randint(20000, 45000)  # Windows can reserve whole runs of its own picks
                 try:
+                    tcp.bind(("127.0.0.1", port))
                     udp.bind(("127.0.0.1", port))
                 except OSError:
                     continue
@@ -123,6 +163,7 @@ def main():
         marker = f"[AUTOPILOT] Waiting Room RC{port}".encode()
         drop_role = f"client{args.drop_tank}" if args.drop_tank else None
         dropped = False
+        rejoined = 0
         while time.monotonic() < deadline:
             if len(procs) == 1 and procs["host"].poll() is None:
                 if host_log.exists() and marker in host_log.read_bytes():
@@ -143,6 +184,12 @@ def main():
                         procs[drop_role].wait()
                     dropped = True
                     print(f"{'Froze' if args.freeze else 'Dropped'} {drop_role} (Tank {args.drop_tank}) mid-battle", flush=True)
+            if drop_role and args.rejoin and dropped and f"AI took over Tank {args.drop_tank} (".encode() in host_log.read_bytes():
+                shutil.copyfile(run / drop_role / "m1tp2_recomp.log", run / f"{drop_role}-before.log")
+                (run / drop_role / "m1tp2_recomp.log").unlink()
+                procs[drop_role] = launch(run / drop_role, drop_role, port, args, args.drop_tank, True)
+                print(f"Started {drop_role} again", flush=True)
+                rejoined, drop_role = args.drop_tank, None
             if drop_role:
                 if dropped:
                     hlog = host_log.read_text(encoding="cp1252", errors="replace") if host_log.exists() else ""
@@ -174,6 +221,8 @@ def main():
             if p.poll() is None:
                 p.kill()
             p.wait()
+        if rejoined:
+            args.drop_tank = 0  # from here on a complete run
         for tank, role in enumerate(roles, 1):
             folder = run / role
             log = folder / "m1tp2_recomp.log"
@@ -183,7 +232,7 @@ def main():
                 lines = dest.read_text(encoding="cp1252", errors="replace")
                 print(f"{role} exit {procs[role].returncode}  {dest}")
                 for line in lines.splitlines():
-                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[CREW]", "[TACTICS]", "[DIRECTOR] Hold")):
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
                         print(line)
                 if args.drop_tank and tank == args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
@@ -210,6 +259,8 @@ def main():
                 if tank != 1 and tank != args.drop_tank:
                     # Two battles, or the one that a drop test plays.
                     passed &= lines.count("matches the host") >= (1 if args.drop_tank else 2)
+                    if tank == args.leave_tank:
+                        passed &= "Asked to join the battle" not in lines
                 if args.field and tank != args.drop_tank:
                     if "sees the main objective taken" not in lines:
                         print(f"{role} never saw a main objective taken (see how many objectives the host sent)")
@@ -218,6 +269,27 @@ def main():
                         passed &= "Tank 2 broke bunker" in lines
                 wants = ["[COMBAT-AI] Ballistics tables ENHANCED", "[DAMAGE] Enhanced damage on"]
                 wants += ["[TACTICS] Local"] if tank == 1 else ["[FIELD] Received crews=1"]
+                if rejoined:
+                    wants += {1: [f"AI took over Tank {rejoined} (", f"WING{rejoined} has taken over Tank {rejoined}",
+                                  f"Confirmed Tank {rejoined} status="],
+                              rejoined: ["Asked to join the battle", "Received crews=1"]}.get(tank, [])
+                if args.drive:
+                    find = lambda text: [tuple(map(float, m)) for m in re.findall(rf"Tank {tank} {text}", lines)]
+                    drove = find(r"drove (\d+) m, state 22, throttle (-?\d+)")
+                    slowed = [float(n) for n in re.findall(rf"Tank {tank} slowed to throttle (-?\d+)", lines)]
+                    rest = find(r"stopped, ([\d.]+) m in 1 s, throttle (-?\d+)")
+                    # Three times W gives at least 3/4 throttle, one S takes one step off, N stops.
+                    # The distance depends on the ground and on the tanks alongside.
+                    if not (len(drove) == len(slowed) == len(rest) == 2
+                            and all(m >= 5 and gear in (2, 3) for m, gear in drove)
+                            and all(s == d[1] - 1 for s, d in zip(slowed, drove))
+                            and all(m < 0.5 and gear == 0 for m, gear in rest)):
+                        print(f"{role} did not follow the W, S and N keys: {drove}, then {slowed}, then {rest}")
+                        passed = False
+                if args.leave_tank and tank == 1:
+                    if args.come_back:
+                        wants += [f"WING{args.leave_tank} has taken over Tank {args.leave_tank}"]
+                    wants += [f"WING{args.leave_tank} left the battle - AI took over Tank {args.leave_tank}"]
                 if args.drop_tank and args.damage:
                     # The frozen tank was burning. The AI must take it over with its wear.
                     wants += ["From its owner: id=02"] if tank == 1 else []
@@ -231,6 +303,35 @@ def main():
                 if args.drop_tank and args.damage and tank == 1 and "/   0 with suppression repairs" in lines:
                     print("The burnt tank's wear was not saved")
                     passed = False
+                if args.orders:
+                    # Tank 2 fired everything. The rounds it loads must show on both PCs.
+                    wants += {1: ["3 of 4 tanks (123), 3 slot(s) mapped", "2 of 4 tanks (12), 2 slot(s) mapped",
+                                  "[LOADOUT] 3 tank(s): 12 sabot, 20 HEAT", "[RESUPPLY] Called", "[RESUPPLY] Truck arrived",
+                                  "rush=1, ordered=1"],
+                              2: ["Tank 2 knows tank 2 with 12 20 6 2", "Tank 2 calls the ammo truck",
+                                  "[RESUPPLY] From the host"]}[tank]
+                    counts = set(re.findall(r"sees Tank 2 with ([1-9]\d*) rounds", lines))
+                    reloads = counts if tank == 1 else reloads & counts
+                    if not reloads:
+                        print(f"{role} never saw Tank 2 reload from the truck, or the PCs disagree")
+                        passed = False
+                    if tank == 1:
+                        paid = sum(int(n) for n in re.findall(r"Bought (\d+) extra", lines))
+                        truck = 3 * lines.count("[RESUPPLY] Called")
+                        spent = sum(int(n) for n in re.findall(r"Paid (\d+) CP for the battle", lines))
+                        if not paid or spent != 2 * paid + truck:
+                            print(f"Spent {spent} CP on {paid} extra point(s) and the truck")
+                            passed = False
+                if args.support:
+                    wants += {1: ["Bought support", "ordered=1", "[GUNS]", "NATO mission 1", " CP for the battle, "],
+                              2: ["Tank 2 calls"]}.get(tank, [])
+                    shells = lines.count("First shell from another PC")
+                    # The host flies every shell. One from a wingman means the call was carried out twice.
+                    if shells != (0 if tank == 1 else 2):
+                        print(f"{role} saw another PC's shells in {shells} battle(s)")
+                        passed = False
+                    if tank != 1:
+                        wants += ["[FIELD] First shell from another PC", "[FIELD] Radio from the host", "knows battery", ", state 2"]
                 for want in wants:
                     if want not in lines:
                         print(f"{role} log lacks: {want}")

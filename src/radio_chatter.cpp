@@ -18,6 +18,7 @@
 #include "hit_feedback.h"
 #include "gunfire.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <cmath>
@@ -648,6 +649,8 @@ int32_t MaxQueueWait(uint32_t phrase) {
     return 1500;
 }
 
+void ShareCall(uint32_t side, uint32_t phrase, const std::array<uint32_t, 8>& args);
+
 void SendCall(Call& c) {
     if (c.targetId) {
         const uint8_t* tgt = FindObject(c.targetId);
@@ -678,6 +681,9 @@ void SendCall(Call& c) {
     uint32_t side = PlayerSide();
     if (c.phrase == kPhFragoAck) play(side, c.phrase, a[0], a[1]);  // no vehicle number in this phrase
     else play(side, c.phrase, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    std::array<uint32_t, 8> shared;
+    std::copy_n(a, 8, shared.begin());
+    ShareCall(side, c.phrase, shared);
     g_lastSent = Now();
     g_radioStats.callsSent++;
     std::snprintf(g_radioStats.lastCall, sizeof(g_radioStats.lastCall), "%s %d: %s", CsName(p->cs), speaker + 1, c.desc);
@@ -825,7 +831,7 @@ void OnNewTarget(uint32_t vehId, uint32_t tgtType, uint32_t tgtDir) {
 }
 
 void OnArtilleryImpact(const uint8_t* round) {
-    if (!Enabled()) return;
+    if (!Enabled() || (NetLanSessionActive() && !NetLanIsHost())) return; // the host's platoons call it in for everyone
     int32_t weapon = Rd<int32_t>(round, 0x74);
     int32_t shell;
     if (weapon == 52 || weapon == 53 || weapon == 61) shell = 0;       // 155mm HE, 81mm HE, 5in/54 DP
@@ -1004,6 +1010,21 @@ constexpr uint32_t kIntercomClick = 378;
 uint32_t g_lastLoadedAmmo = 0xFFFFFFFFu;
 int      g_sameAmmoCount  = 0;
 
+// The callers push as many arguments as the phrase has open words. The rest of what a hook reads is not ours to send.
+void ShareCall(uint32_t side, uint32_t phrase, const std::array<uint32_t, 8>& args) {
+    if (phrase >= 128) return;
+    coop::Call c;
+    c.side = side;
+    c.phrase = phrase;
+    size_t n = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+        const auto word = mem<uint32_t>(kPhraseTable + phrase * 0x40 + 4 * i);
+        if (!(word & 0x7FFF)) break;
+        if ((word & 0x8000) && n < args.size()) { c.args[n] = int32_t(args[n]); ++n; }
+    }
+    coop::shareCall(c);
+}
+
 constexpr int32_t kStuckRepeat = 6000;  // 60 s
 void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint32_t a1, uint32_t a2,
                             uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
@@ -1026,6 +1047,11 @@ void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint3
             phrase = kPhUpOnly;
         }
     }
+    // Batteries and flights answer on the PC that owns them, the host, whoever called.
+    const uint32_t site = reinterpret_cast<uint32_t>(__builtin_return_address(0)) - 5;
+    const bool support = (site >= 0x42D767 && site <= 0x42DEE9) || (site >= 0x4203E6 && site <= 0x4216DC);
+    if (support && !(sender >> 24) && (sender & 0xC000u) == PlayerSide() && NetLanSessionActive())
+        ShareCall(sender & 0xC000u, phrase, {a0, a1, a2, a3, a4, a5, a6, a7});
     uint32_t busyBefore = SpeechBusyMask();
     reinterpret_cast<Fwd10Fn>(addr::PlayPhrase)(sender, phrase, a0, a1, a2, a3, a4, a5, a6, a7);
     int slot = NewSlot(busyBefore);
@@ -1056,6 +1082,7 @@ void __cdecl Hook_ArtilleryImpact(uint8_t* round, int32_t hitVehicleId) {
     reinterpret_cast<ImpactFn>(addr::ImpactExplosion)(round, hitVehicleId);
     g_diagImpact = false;
     HitFeedbackShowImpact(round, hitVehicleId);
+    HitFeedbackShareImpact(round, hitVehicleId, true);
 }
 
 // ApplyHit(targetId, projectileId, weapon, dx, dy, dz, dist, flags). Some callers push only 7 args; the
@@ -1379,6 +1406,18 @@ void RadioOnMissionStart() {
     g_subtitleCount = 0;
     for (PendingSub& p : g_pendingSubs) p.used = false;
 }
+
+void RadioHear(uint32_t side, uint32_t phrase, const int32_t args[8]) {
+    // The game looks each word up in a table of 512 clips and checks nothing.
+    if (phrase >= 128) return;
+    for (uint32_t i = 0, n = 0; i < 16; ++i) {
+        const auto word = mem<uint32_t>(kPhraseTable + phrase * 0x40 + 4 * i);
+        if (!(word & 0x7FFF)) break;
+        if ((word & 0x8000) && (n >= 8 || (word & 0x7FFF) + uint32_t(args[n++]) >= 512)) return;
+    }
+    Hook_GameVoice(side, phrase, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
+}
+void RadioArtilleryImpact(const uint8_t* round) { OnArtilleryImpact(round); }
 
 void RadioOnMissionEnd() {
     tactics::end();

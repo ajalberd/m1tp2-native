@@ -120,6 +120,7 @@ void shot(unsigned id,int weapon);
 void hit(unsigned shooter,unsigned target,int weapon);
 void fireOut(unsigned id);
 bool rosters(Member out[4][4]);                  // host: the crews in this battle
+void handOver(unsigned slot); // host: a wingman has left, the AI takes the tank
 void hear(unsigned slot,const Performance& p);   // host: what a wingman's crew has done so far
 const Skills* skills(unsigned id);
 } // namespace m1::crew

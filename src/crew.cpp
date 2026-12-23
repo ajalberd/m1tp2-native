@@ -226,6 +226,11 @@ bool rosters(Member out[4][4]) {
     for (int i=0;i<4;i++) std::memcpy(out[i],tanks[i].roster,sizeof tanks[i].roster);
     return true;
 }
+void handOver(unsigned slot) {
+    if (!active || slot>=4) return;
+    tanks[slot].activity=tanks[slot].activity.plus(tanks[slot].away);
+    tanks[slot].away={};
+}
 void hear(unsigned slot,const Performance& p) { if (active && slot<4 && p.valid()) tanks[slot].away=p; }
 
 void finish(uint8_t* camp,bool won,bool kia) {
@@ -254,7 +259,8 @@ void finish(uint8_t* camp,bool won,bool kia) {
     finished=true;
     if (total) {
         char message[96];
-        std::snprintf(message,sizeof message,"Crew earned %d extra practice points   /   F12 > Campaign",total);
+        std::snprintf(message,sizeof message,"Crew earned %d extra practice points%s",total,
+                      NetLanSessionActive() ? "" : "   /   F12 > Campaign");
         OverlayShowToast(message,5500);
     }
 }

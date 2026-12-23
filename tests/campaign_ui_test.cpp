@@ -747,8 +747,7 @@ int main(int argc, char** argv) {
     state = original;
     style = 0;
     // Native LAN co-op host planning: standard mission choice, included requisition budget,
-    // all 4 tanks locked, host rest & recon enabled; paid extra req, support, rush repairs,
-    // custom ammo loadout and short-handed deployment disabled/hidden.
+    // the orders of a solo battle. A tank with a player in it always deploys.
     {
         const auto savedBoard = board;
         const auto savedState = state;
@@ -769,35 +768,46 @@ int main(int argc, char** argv) {
         input.crews = 15;
         input.damaged = true;
         input.coopLan = true;
+        const auto savedSeat = input.coopSeats[1];
+        input.coopSeats[1].occupied = 2;
+        std::strcpy(input.coopSeats[1].occupant, "WINGMAN");
         style = campaign_ui::NightOps;
         zoom = 100;
         campaign_ui::reset();
         render(1280, 720, "coop_night");
-        // Mission choice and host rest work; short-handed crew toggles are blocked.
+        // Mission choice and host rest work. Tanks 3 and 4 have no player and can stay behind.
         assert(key(ImGuiKey_2).mission == 1);
         assert(click(70, 580).crews == 0);
         assert(click(190, 580).crews == 0);
-        assert(click(310, 580).crews == 0);
-        assert(click(430, 580).crews == 0);
+        assert(click(310, 580).crews == 11);
+        assert(click(430, 580).crews == 7);
         assert(click(600, 580).rest == 12);
         // Switch to Task force tab.
         click(360, 97);
         render(1280, 720, "coop_force");
-        bool sawRecon = false, sawPreset = false;
-        // At full included budget (5/5), no paid extra requisition, support, rush repairs or ammo reload can fire.
+        bool sawRecon = false, sawPreset = false, sawBarrage = false, sawExtra = false, sawRush = false, sawLoad = false;
+        // At the full free budget (5/5) a further platoon costs CP.
         for (int y = 135; y < 530; y += 16) {
             for (int x = 40; x < 740; x += 65) {
                 const auto a = click(x, y);
-                assert(a.delta == 0);
-                assert(a.support == 0);
-                assert(!a.toggleRepairs);
-                assert(!a.reload);
+                sawExtra |= a.delta == 1;
+                assert(a.support != dynamic::spending::Resupply);
+                sawBarrage |= a.support == dynamic::spending::Barrage;
+                sawRush |= a.toggleRepairs;
+                sawLoad |= a.reload;
                 sawRecon |= a.recon;
                 sawPreset |= (a.preset >= 0);
             }
         }
-        assert(sawRecon);
-        assert(sawPreset);
+        assert(sawPreset && sawExtra && sawRush && sawLoad);
+        render(1280, 1700, "coop_force_tall"); // the whole panel without scrolling
+        for (int y = 135; y < 1400; y += 16) for (int x = 40; x < 740; x += 65) {
+            const auto a = click(x, y);
+            sawBarrage |= a.support == dynamic::spending::Barrage;
+            sawRecon |= a.recon;
+        }
+        assert(sawRecon && sawBarrage);
+        render(1280, 720, "coop_force");
         // Within included budget (3/5), adding a 2-pt platoon works and right-click removes.
         board.reqSpent = 3;
         board.reqCount = 1;
@@ -826,6 +836,7 @@ int main(int argc, char** argv) {
         input.strategic = savedStrategic;
         input.damaged = savedDamaged;
         input.coopLan = savedCoopLan;
+        input.coopSeats[1] = savedSeat;
         input.crews = savedCrews;
     }
     campaign_ui::shutdown();
