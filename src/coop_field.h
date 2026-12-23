@@ -13,13 +13,14 @@
 #include "resupply.h"
 #include "vehicle_damage.h"
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <cstring>
 
 namespace m1::coop {
 enum class Note : uint32_t { Field = 1, Hit = 2, Shot = 3, Flash = 4, Damage = 5, Platoon = 6, Crew = 7, Ready = 8,
                               Burst = 9, Call = 10, Guns = 11, Supply = 12, SupplyCall = 13, Over = 14, Word = 15,
-                              Order = 16, Targets = 17, War = 18, RangeLine = 19, Range = 20, HeavyGun = 21 };
+                              Order = 16, Targets = 17, War = 18, RangeLine = 19, Range = 20, HeavyGun = 21, Hatch = 22 };
 // Ready: a wingman's battle has started and wants everything in it, without waiting for the next full update.
 
 struct Field {
@@ -66,6 +67,7 @@ static_assert(sizeof(Field) == 24 + 64 * 24 + 32 * 48 + 3 * 64);
 struct Hit { Note note = Note::Hit; uint32_t shelter = 0; int32_t weapon = 0; };
 struct Shot { Note note = Note::Shot; float x = 0, z = 0; };
 struct Flash { Note note = Note::Flash; uint32_t id = 0; }; // a wingman's main gun fired
+struct Hatch { Note note = Note::Hatch; uint32_t id = 0, up = 0, aims = 0; int32_t turned = 0; }; // a player's commander, on change and every few seconds
 struct HeavyGun { Note note = Note::HeavyGun; uint32_t id = 0; }; // a round from a commander's .50 cal
 struct Damage { Note note = Note::Damage; damage::Report report; };
 // The crews and the wear their tanks bring to this battle, from the host's campaign.
@@ -202,7 +204,9 @@ void shareShot(float x, float z);
 // A main gun flash. Enemy crews see the shooter for a while at night.
 void shareFlash(uint32_t shooter);
 void shareHeavyGun(uint32_t shooter);
-bool heavyGunHeard(uint32_t shooter); // in the last eight seconds, from another PC
+void shareHatch(uint32_t id, bool up, bool aims, int32_t turned); // turned: the cupola from the turret
+bool hatchUp(uint32_t id);                                                    // on another PC
+void hatches(const std::function<void(uint32_t id, bool up, bool aims, int32_t turned)>& see); // of the other players' tanks
 void shareDamage(const damage::Report& r);
 void shareBurst(const Burst& b);
 void shareCall(const Call& c); // host

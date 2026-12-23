@@ -3,6 +3,7 @@
 #include "../src/deployment.h"
 #include "../src/bunker.h"
 #include "../src/tc_gun.h"
+#include "../src/crewman.h"
 #include "../src/coop_field.h"
 #include "../src/net_lan_proto.h"
 #include "../src/dynamic_campaign_state.h"
@@ -397,6 +398,29 @@ static void checkStrongpoints() {
         auto about=[](uint32_t a,uint32_t b) { return std::abs(int(a-b))<1000; };
         assert(about(yaw({0,0,-100}),0) && about(pitch({0,0,-100}),0) && about(yaw({-100,0,0}),0x40000000u) && about(pitch({0,100,-100}),0x20000000u));
         auto still=lead({0,0,-600},{},{},1200), across=lead({0,0,-600},{10,0,0},{},1200), own=lead({0,0,-600},{10,0,0},{10,0,0},1200);
+        { // The commander stands over his ring wherever the tank, turret and cupola point.
+            using namespace m1::crewman;
+            const Frame hull{{100,10,200},{1,0,0},{0,1,0},{0,0,1}};
+            const auto ahead=cupola(hull,0,0), round=cupola(hull,3.14159265f,3.14159265f), left=cupola(hull,0,1.5707963f);
+            assert(std::abs(ahead.at.x-100.551f)<.01f && std::abs(ahead.at.y-12.227f)<.01f && std::abs(ahead.at.z-199.992f)<.01f);
+            assert(std::abs(round.at.x-99.449f)<.01f && std::abs(left.at.x-ahead.at.x)<.001f && left.back.x>.999f); // muzzle to the left
+            struct Point { Vec pos,color; };
+            std::vector<Point> out;
+            mesh(ahead,{0,0,0},{{0,1,0}},true,out);
+            assert(out.empty());
+            for (float rise:{.1f,.5f,1.f}) for (float aim:{0.f,1.f}) for (bool detail:{false,true}) {
+                out.clear();
+                mesh(ahead,{rise,aim,.6f},{{0,1,0}},detail,out);
+                assert(!out.empty() && out.size()%3==0 && out.size()<16000);
+                float top=0;
+                for (const auto& v:out) {
+                    assert(std::isfinite(v.pos.x+v.pos.y+v.pos.z+v.color.x+v.color.y+v.color.z) && v.color.x>=0);
+                    assert(std::abs(v.pos.x-ahead.at.x)<1 && std::abs(v.pos.z-ahead.at.z)<1);
+                    top=std::max(top,v.pos.y-ahead.at.y);
+                }
+                assert(rise<1 || (top>.68f && top<.76f));
+            }
+        }
         assert(still.x==0 && across.x>4.9f && across.x<5.1f && own.x==0);
     }
     assert(effect(36,false)==Effect::Suppress && effect(36,true)==Effect::None);

@@ -1,4 +1,5 @@
 #include "patch.h"
+#include "tc_gun.h"
 #include "campaign_director.h"
 #include "common.h"
 #include <windows.h>
@@ -73,6 +74,24 @@ static void __cdecl Hook_Render3dzBytecode(void* drawCtx) {
                 uint32_t modelPtr = *reinterpret_cast<uint32_t*>(ctx);
                 LogPrintf("[PATCH] Guarded bad 3DZ angleArray ptr 0x%08X (model=0x%08X view=%d count=%u) -> zeroed safely\n",
                           ptr, modelPtr, g_stats.currentView, g_bad3dzAnglesCount);
+            }
+        }
+        // The game never turns the commander's cupola with his gun. Its angle is the first of the turret model's
+        // variables, which sit at +0xD8 in the vehicle.
+        else if (const auto* model = *reinterpret_cast<const char* const*>(ctx);
+                 reinterpret_cast<uintptr_t>(model) >= 0x10000 && !std::memcmp(model + 2, "M1NEW-T.", 8)) {
+            const auto p = ptr - 0xD8;
+            int32_t turned = 0;
+            if (tc_gun::ring(mem<uint32_t>(p), turned) &&
+                reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(p)) == p)
+            {
+                auto* const v = reinterpret_cast<int16_t*>(ptr);
+                v[0] = int16_t(turned >> 16);
+                // While the gun fires, the game flickers number 7, a flat picture of the commander and his open lid.
+                // The muzzle flash is number 8. The man himself is a mesh now (crewman.h).
+                const auto td = mem<uint32_t>(p + 0x288);
+                v[7] = 0;
+                v[8] = td >= 0x10000 && td < 0x80000000 && mem<int32_t>(td + 0x134) > 0 && mem<uint32_t>(addr::g_GameTicks) % 10 < 5;
             }
         }
     }

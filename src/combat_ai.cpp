@@ -354,7 +354,7 @@ static bool NestHolds(bunker::Site& fort, uint32_t p, unsigned now) {
     const auto cls=tc_spotter::classifyUnit(mem<int>(t+0x74),1);
     auto d=[&](int o) { return float(mem<int>(t+o)-mem<int>(p+o))/256; };
     return fort.holds(std::hypot(d(0x40),d(0x48)),cls==tc_spotter::TargetClass::Mbt || cls==tc_spotter::TargetClass::Ifv,
-                      id==mem<unsigned>(addr::g_PlayerVehicleId) ? tc_gun::exposed() : coop::heavyGunHeard(id),now);
+                      id==mem<unsigned>(addr::g_PlayerVehicleId) ? tc_gun::exposed() : coop::hatchUp(id),now);
 }
 
 // Both native vehicle AI updates call 0x416b50 with one object pointer.

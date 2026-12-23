@@ -2,6 +2,7 @@
 #include "bunker.h"
 #include "combat_ai.h"
 #include "common.h"
+#include "coop_field.h"
 #include "crew.h"
 #include "fieldworks.h"
 #include "forest_cover.h"
@@ -11,6 +12,7 @@
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "spatial_audio.h"
+#include <unordered_map>
 #include <vector>
 
 namespace m1::tc_gun {
@@ -46,6 +48,25 @@ void speak(uint32_t now) {
     SpatialAudioPlayVoiceFile(call.clip);
     call = {};
 }
+std::vector<Body> shown;
+std::unordered_map<uint32_t, int32_t> rings; // see ring(). The gun swings with the turret unless he turns it
+bool outside(int view) { return view == 7 || view == 8; }
+// Climbing out or getting down takes most of a second. The bodies follow what the owner of each tank says.
+void follow(uint32_t id, bool up, bool aims, uint32_t now, uint32_t dt) {
+    auto b = std::find_if(shown.begin(), shown.end(), [&](const Body& s) { return s.id == id; });
+    if (b == shown.end()) {
+        if (!up) return;
+        b = shown.insert(b, Body{id, 0, 0, 0});
+    }
+    auto ease = [&](float& v, float to, float step) { v += std::clamp(to - v, -step * dt, step * dt); };
+    ease(b->rise, up ? 1.f : 0.f, up ? .014f : .025f); // he gets down faster
+    ease(b->aim, aims ? 1.f : 0.f, .03f);
+    // With nothing to shoot at he looks around, holding each direction for a while.
+    const float t = float((now + id * 997) % 100000) / 260, hold = std::floor(t);
+    auto way = [&](float k) { return .75f * std::sin(k * 2.4f + float(id % 7)); };
+    const float turn = std::clamp((t - hold) * 4, 0.f, 1.f);
+    ease(b->look, aims ? 0.f : way(hold) + (way(hold + 1) - way(hold)) * turn * turn * (3 - 2 * turn), .05f);
+}
 struct Shooter { uint32_t id, next, shotAt; int left; const Rifle* rifle; };
 std::vector<Shooter> shooters;
 
@@ -77,14 +98,14 @@ bool sight(uint32_t me, uint32_t p) {
 }
 // One of ours stands close to the line of fire.
 bool friendInWay(uint32_t me, V aim) {
-    const float far = length(aim);
-    const V dir{aim.x / far, aim.y / far, aim.z / far};
+    const float end = length(aim);
+    const V dir{aim.x / end, aim.y / end, aim.z / end};
     bool blocked = false;
     objects([&](uint32_t p, int type) {
         if (blocked || p == me || side(p) != side(me)) return;
         const V d = gap(me, p);
         const float along = d.x * dir.x + d.y * dir.y + d.z * dir.z;
-        if (along < 0 || along > far + 30) return;
+        if (along < 0 || along > end + 30) return;
         const V off{d.x - dir.x * along, d.y - dir.y * along, d.z - dir.z * along};
         blocked = length(off) < (type == 13 ? 6 : 5) + along * .006f;
     });
@@ -265,9 +286,18 @@ void nextHatch() {
                      hatch == Hatch::Up ? "Commander: up. He keeps firing and may be hit." : "Commander: down. The .50 cal stays silent.", 3500);
 }
 bool exposed() { return out; }
+const std::vector<Body>& bodies() { return shown; }
+bool ring(uint32_t id, int32_t& turned) {
+    const auto r = rings.find(id);
+    if (r == rings.end()) return false;
+    turned = r->second;
+    return true;
+}
 void reset() {
     if (bursts) LogPrintf("[TC GUN] %d burst(s) of small arms at the commander, he ducked %d time(s)\n", bursts, ducks);
     shooters.clear();
+    shown.clear();
+    rings.clear();
     hatch = g_cfg.commanderGun ? Hatch::Auto : Hatch::Down;
     setting = g_cfg.commanderGun;
     out = toldDown = false;
@@ -285,7 +315,7 @@ void hit(uint32_t shooter, bool killed) {
 }
 int range(uint32_t shooter, int stock) {
     const int view = mem<int>(addr::g_CurrentView);
-    if (!gun.dist || (view != 3 && view != 4) || mem<uint32_t>(shooter) != gun.tank) return stock;
+    if (!gun.dist || (view != 3 && view != 4 && !outside(view)) || mem<uint32_t>(shooter) != gun.tank) return stock;
     ++gun.fired;
     return gun.dist;
 }
@@ -303,7 +333,8 @@ void frame() {
     const float lowVis = combat_ai::OpforLowVisFactor(mem<int>(addr::g_SkyPreset), mem<int>(addr::g_WorldNight) != 0,
                                                      mem<float>(addr::g_SkyFogStart));
     // In the hatch view the player is the man in the hatch.
-    const bool inSight = view == 3 || view == 4, able = td && working(me, td);
+    // Seen from outside he goes on as if the player were in the sight.
+    const bool inSight = view == 3 || view == 4 || outside(view), able = td && working(me, td);
     const bool wasOut = out;
     out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && gun.target &&
                                                                     now - usedAt < 500 && (int32_t(duckUntil - now) <= 0 ||
@@ -314,6 +345,26 @@ void frame() {
         toldDown = false;
     }
     speak(now);
+    const bool aims = out && (view == 6 || gun.target);
+    const int32_t slow = int32_t(.3 * degree * dt), fast = int32_t(.8 * degree * dt);
+    if (td) {
+        auto& turned = rings[id];
+        if (view == 6 || gun.target) turned = int32_t(mem<uint32_t>(td + kYaw) - mem<uint32_t>(me + 0x78));
+        else {
+            if (out) turned -= std::clamp(turned, -slow, slow); // back to the front when there is nothing left to shoot at
+            mem<uint32_t>(td + kYaw) = mem<uint32_t>(me + 0x78) + uint32_t(turned);
+        }
+        coop::shareHatch(id, out, aims, turned);
+        follow(id, out, aims, now, dt);
+    }
+    coop::hatches([&](uint32_t other, bool up, bool aiming, int32_t turned) {
+        if (other == id) return;
+        follow(other, up, aiming, now, dt);
+        auto& r = rings[other];
+        r += std::clamp(int32_t(uint32_t(turned) - uint32_t(r)), -fast, fast);
+        if (const auto p = find(other)) if (const auto d = data(p)) mem<uint32_t>(d + kYaw) = mem<uint32_t>(p + 0x78) + uint32_t(r);
+    });
+    std::erase_if(shown, [](const Body& b) { return b.rise <= 0; });
     if (able) smallArms(me, now, lowVis);
     // A tank without a commander has nobody to fire the gun.
     if (!able || !inSight || hatch == Hatch::Down || mem<int>(td + kRounds) <= keep) {

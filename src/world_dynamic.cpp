@@ -1,4 +1,7 @@
 #include "bunker.h"
+#include "crewman.h"
+#include "tc_gun.h"
+#include "vehicle_trace.h"
 #include "proving_grounds.h"
 #include "fieldworks.h"
 #include "vfs_mod.h"
@@ -2114,6 +2117,7 @@ bool WorldFieldworkConceals(plants::Vec from,plants::Vec to) {
 
 bool WorldInfraReady() {
     using namespace world_dyn;
+    if (g_wireProg && !tc_gun::bodies().empty()) return true;
     if ((!bunker::sites.empty() || !fieldworks::active.empty() || !installations::active.empty()) && g_wireProg) return true;
     return g_poleProg != 0 && g_wireProg != 0 && g_cfg.worldPowerlines && infra.loaded &&
            (infra.totalPylons > 0 || infra.totalPoles > 0 ||
@@ -2653,6 +2657,28 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
             g_flareBatch.push_back({{c.x,base,c.z},.35f,1.f,0.f,0.f,0.f});
     }
     const GLsizei fortVerts=GLsizei(g_wireBatch.size());
+    const int view=mem<int>(addr::g_CurrentView);
+    for (const auto& b:tc_gun::bodies()) {
+        // From inside his own tank the player is behind armor or is the man himself.
+        if (b.id==mem<uint32_t>(addr::g_PlayerVehicleId) && view!=7 && view!=8) continue;
+        const auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(b.id);
+        if (p<0x10000 || p>=0x80000000 || mem<uint32_t>(p)!=b.id || mem<int>(p+0x38)!=1 || mem<int>(p+0x74)!=0) continue;
+        const auto td=mem<uint32_t>(p+0x288);
+        if (td<0x10000 || td>=0x80000000 || !mem<uint8_t>(td+0x30)) continue;
+        crewman::Frame hull{{mem<int>(p+0x40)/256.f,mem<int>(p+0x44)/256.f,mem<int>(p+0x48)/256.f},{},{},{}};
+        const float reach=1200.f*zoom;
+        if (!inFrustum(hull.at,4,5,reach*reach)) continue;
+        uint8_t mat[64]{};
+        reinterpret_cast<shape::BuildRotFn>(0x45918F)(mem<int>(p+0x54),mem<int>(p+0x50),mem<int>(p+0x4c),mat);
+        auto axis=[&](int x,int y,int z) { const auto v=shape::turned(mat,x,y,z); return Vec{float(v.x),float(v.y),float(v.z)}; };
+        hull.right=axis(0x100000,0,0); hull.up=axis(0,0x100000,0); hull.back=axis(0,0,0x100000);
+        auto yaw=[&](uint32_t at) { return float(int32_t(mem<uint32_t>(at)-mem<uint32_t>(p+0x4c))*(6.28318530718/4294967296.)); };
+        const auto ring=crewman::cupola(hull,yaw(p+0x78),yaw(td+0x128));
+        const float dx=eye.x-ring.at.x,dy=eye.y-ring.at.y,dz=eye.z-ring.at.z;
+        crewman::mesh(ring,{b.rise,b.aim,b.look},{scene.sky.sun,thermal,night,dry},
+                      dx*dx+dy*dy+dz*dz<3600.f*zoom*zoom,g_wireBatch);
+    }
+    const GLsizei crewVerts=GLsizei(g_wireBatch.size())-fortVerts;
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);
     int x0 = infra.clampTile(eye.x - radius, infra.x0), x1 = infra.clampTile(eye.x + radius, infra.x0);
     if (!g_cfg.worldPowerlines || !infra.loaded) z1=-1;
@@ -2757,15 +2783,19 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         // Fortifications get the weathering pass. Wire night/thermal shaders use
         // a constant tint, so keep the baked face shading in those views.
         GLsizei first=0;
-        if (fortVerts) {
+        if (fortVerts || crewVerts) {
             gl::Uniform1i(g_wu.thermal,0);
             gl::Uniform1i(g_wu.night,0);
             gl::Uniform1f(g_wu.grain,thermal?.3f:1.f);
             const auto earth=thermal ? light : groundLight(f.palette,dry,night);
             gl::Uniform3f(g_wu.light,earth.x,earth.y,earth.z);
-            glDrawArrays(GL_TRIANGLES,0,fortVerts);
-            ++draws;
-            first=fortVerts;
+            if (fortVerts) { glDrawArrays(GL_TRIANGLES,0,fortVerts); ++draws; }
+            first=fortVerts+crewVerts;
+            if (crewVerts) { // the grain is fixed to the ground and would crawl over a moving tank
+                gl::Uniform1f(g_wu.grain,0);
+                glDrawArrays(GL_TRIANGLES,fortVerts,crewVerts);
+                ++draws;
+            }
             gl::Uniform3f(g_wu.light,light.x,light.y,light.z);
             gl::Uniform1i(g_wu.thermal,thermal);
             gl::Uniform1i(g_wu.night,night);

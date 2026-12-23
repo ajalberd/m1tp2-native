@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 // The commander works his .50 cal while the player is in the gunner's sight.
 namespace m1::tc_gun {
@@ -67,6 +68,11 @@ inline uint32_t pitch(V d) { return uint32_t(int64_t(std::llround(std::atan2(d.y
 void install();
 void frame();
 void reset();
+// A commander to draw: another player's, or the player's own seen from outside.
+struct Body { uint32_t id; float rise, aim, look; };
+const std::vector<Body>& bodies();
+// How far the cupola is turned from the turret, in game angle units. False: leave it as the model has it.
+bool ring(uint32_t id, int32_t& turned);
 bool exposed();                          // the commander of the player's tank is out of his hatch
 void nextHatch();                        // the J key: automatic, up, down
 void hit(uint32_t shooter, bool killed);

@@ -56,7 +56,12 @@ void shareOrder() {
         NetLanSendBattle(&t, sizeof t);
     }
 }
-struct Muzzle { uint32_t until = 0, changed = 0, heard = 0; int burst = 0; };
+struct Muzzle { uint32_t until = 0, changed = 0; int burst = 0; };
+struct Lookout { Hatch says; uint32_t at = 0; };
+std::unordered_map<uint32_t, Lookout> lookouts; // the other players' commanders
+Hatch saidHatch;
+uint32_t saidAt = 0;
+constexpr uint32_t hatchExpires = 1000; // ticks without news. His PC repeats itself every 300
 std::unordered_map<uint32_t, Muzzle> muzzles; // machine guns of vehicles that other PCs run
 unsigned gunShots = 0, gunLit = 0;
 resupply::Status truck, supply; // as last sent, and as last heard
@@ -344,6 +349,9 @@ void fieldReset() {
     if (gunShots) LogPrintf("[FIELD] Commanders' guns of other tanks: %u rounds, flash in %u frames\n", gunShots, gunLit);
     gunShots = gunLit = 0;
     muzzles.clear();
+    lookouts.clear();
+    saidHatch = {};
+    saidAt = 0;
     if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, %u pushes, "
                                   "largest jump %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
                                   motion.steps, motion.pushes, motion.step, motion.turret);
@@ -397,12 +405,18 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         HeavyGun in;
         std::memcpy(&in, data, sizeof in);
         if (hosting() && !theirs(in.id, from)) return;
-        auto& m = muzzles[in.id];
-        m.heard = mem<uint32_t>(addr::g_GameTicks);
-        m.until = m.heard + 20; // the next round follows after 10
+        muzzles[in.id].until = mem<uint32_t>(addr::g_GameTicks) + 20; // the next round follows after 10
         if (const auto p = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(in.id); p >= 0x10000 && p < 0x80000000)
             SpatialAudioPlayOneShot(kSoundHeavyRound, mem<int32_t>(p + 0x40), mem<int32_t>(p + 0x44) + 468, mem<int32_t>(p + 0x48));
         ++gunShots;
+        if (hosting()) NetLanSendBattle(&in, sizeof in, from);
+    } else if (note == Note::Hatch && len == sizeof(Hatch) && inBattle()) {
+        Hatch in;
+        std::memcpy(&in, data, sizeof in);
+        if (!in.id || in.up > 1 || in.aims > 1 || (hosting() && !theirs(in.id, from))) return;
+        auto& l = lookouts[in.id];
+        if (l.says.up != in.up) LogPrintf("[FIELD] Commander of %08X is %s\n", in.id, in.up ? "up" : "down");
+        l = {in, mem<uint32_t>(addr::g_GameTicks)};
         if (hosting()) NetLanSendBattle(&in, sizeof in, from);
     } else if (note == Note::Damage && len == sizeof(Damage) && inBattle()) {
         Damage in;
@@ -526,9 +540,23 @@ void shareHeavyGun(uint32_t shooter) {
     const HeavyGun out{Note::HeavyGun, shooter};
     NetLanSendBattle(&out, sizeof out);
 }
-bool heavyGunHeard(uint32_t shooter) {
-    const auto m = muzzles.find(shooter);
-    return m != muzzles.end() && m->second.heard && mem<uint32_t>(addr::g_GameTicks) - m->second.heard < 800;
+void shareHatch(uint32_t id, bool up, bool aims, int32_t turned) {
+    if (!NetLanSessionActive() || !inBattle()) return;
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
+    const Hatch out{Note::Hatch, id, up, aims, turned};
+    const bool changed = out.id != saidHatch.id || out.up != saidHatch.up || out.aims != saidHatch.aims;
+    const bool swung = std::abs(int32_t(uint32_t(turned) - uint32_t(saidHatch.turned))) > 0x2000000; // 3 degrees
+    if (!changed && now - saidAt < (swung ? 10u : 300u)) return;
+    saidHatch = out;
+    saidAt = now;
+    NetLanSendBattle(&out, sizeof out);
+}
+bool hatchUp(uint32_t id) {
+    const auto l = lookouts.find(id);
+    return l != lookouts.end() && l->second.says.up && mem<uint32_t>(addr::g_GameTicks) - l->second.at < hatchExpires;
+}
+void hatches(const std::function<void(uint32_t, bool, bool, int32_t)>& see) {
+    for (const auto& [id, l] : lookouts) see(id, hatchUp(id), l.says.aims, l.says.turned);
 }
 void shareDamage(const damage::Report& r) {
     const Damage out{Note::Damage, r};
