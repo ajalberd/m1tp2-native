@@ -206,7 +206,7 @@ struct Glide {
     uint32_t end = 0;   // tick at which the gap is closed
 };
 std::unordered_map<uint32_t, Glide> glides;
-struct { uint32_t updates, snaps, steps; float jump, step, turret; int32_t x, z, yaw; uint32_t tick, id, before; } motion{};
+struct { uint32_t updates, snaps, steps, pushes; float jump, step, turret; int32_t x, z, yaw; uint32_t tick, id, before; } motion{};
 uint32_t glideTick;
 bool rough() { static const bool off = GetEnvironmentVariableA("M1TP2_LAN_ROUGH", nullptr, 0) != 0; return off; }
 bool remote(uint32_t p) { return mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff); }
@@ -278,14 +278,17 @@ void glide() {
             if (playing) {
                 if (m.id == id && m.tick == now - dt) {
                     // Only what the tank's own speed does not explain is a jump. After a slow frame the clock and the
-                    // movement can be one frame apart.
-                    const float went = std::hypot(float(x - m.x), float(z - m.z)) / 256;
-                    const float speed = std::hypot(float(mem<int32_t>(p + 0x58)), float(mem<int32_t>(p + 0x60))) / 25600; // a tick
-                    const float jump = std::min(std::abs(went - speed * m.before), std::abs(went - speed * dt));
+                    // movement can be one frame apart. The game also pushes two vehicles that touch 1 m apart.
+                    const float mx = float(x - m.x) / 256, mz = float(z - m.z) / 256;
+                    const float vx = float(mem<int32_t>(p + 0x58)) / 25600, vz = float(mem<int32_t>(p + 0x60)) / 25600; // a tick
+                    const float off = std::min(std::hypot(mx - vx * m.before, mz - vz * m.before), std::hypot(mx - vx * dt, mz - vz * dt));
+                    const bool pushed = std::abs(off - 1) < .1f;
+                    const float jump = pushed ? 0 : off;
                     ++m.steps;
+                    m.pushes += pushed;
                     if (jump > .3f)
-                        LogPrintf("[FIELD] Tank %u jumped: %.2f m in %u or %u ticks at %.1f m/s, tick %u\n", id >> 24, went, m.before,
-                                  dt, speed * 100, now);
+                        LogPrintf("[FIELD] Tank %u jumped: %.2f m in %u or %u ticks at %.1f m/s, tick %u\n", id >> 24, std::hypot(mx, mz),
+                                  m.before, dt, std::hypot(vx, vz) * 100, now);
                     m.step = std::max(m.step, jump);
                     m.turret = std::max(m.turret, std::abs(float(int32_t(uint32_t(yaw) - uint32_t(m.yaw)))) * (360.f / 4294967296.f));
                 }
@@ -315,9 +318,9 @@ bool installSupport() {
     return WriteBytes(flyMissileRef, &fly, sizeof fly) && WriteBytes(supportOrderRef, &hook, sizeof hook);
 }
 void fieldReset() {
-    if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, "
+    if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, %u pushes, "
                                   "largest jump %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
-                                  motion.steps, motion.step, motion.turret);
+                                  motion.steps, motion.pushes, motion.step, motion.turret);
     motion = {};
     glides.clear();
     haveSent = haveField = dirty = warned = sentCrews = haveCrews = false;

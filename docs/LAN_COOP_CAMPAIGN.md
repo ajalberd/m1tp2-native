@@ -269,7 +269,8 @@ killed client, which must get its tank back. `--leave-tank 3 --come-back` leaves
 changed, then plays a campaign battle. `--ranges 2` makes both of them practice.
 `--drive --seconds 28` drives every player's tank with the keyboard and checks that no other PC sees it jump. `--rough` turns
 smooth movement off to compare. A jump is movement in one frame that the tank's own speed does not explain. With two copies
-on one PC it was 0.5 to 2.2 m, with turret snaps of 20 to 24 degrees, and is now 0.03 m or less. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
+on one PC it was 0.5 to 3.1 m, with turret snaps of 20 to 24 degrees, and is now 0.04 m or less. The 1 m by which the game
+pushes apart two vehicles that touch happens in solo too and is counted separately (`pushes`). `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
 
 ## Roadmap
 
