@@ -312,7 +312,7 @@ The live checks compare armor score and destruction at the recorded impact zone,
 ## Quick Install (End Users)
 
 1. Install your owned copy of **M1 Tank Platoon II** (GOG.com or retail v1.2).
-2. Download **`M1TP2-Native-Setup-v2.0.0-rc.5.exe`** from the [Releases](https://github.com/ajalberd/m1tp2-native/releases) page.
+2. Download **`M1TP2-Native-Setup-v2.0.0-rc.6.exe`** from the [Releases](https://github.com/ajalberd/m1tp2-native/releases) page.
 3. Run the installer — it automatically detects your M1TP2 folder, backs up any old `ddraw.dll` / DDrawCompat files to `_m1tp2_backup\`, installs the native runtime & Quickstart Keyboard Layout, configures Glide HD mode, and creates a Desktop shortcut.
 4. Launch via **`m1tp2_native.exe`** (or the Desktop shortcut) to open the **Native Launcher** (which checks GitHub Releases for future 1-click updates). Press **`F12`** in the game to change settings or see the keys.
 
