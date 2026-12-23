@@ -7,6 +7,7 @@
 #include "glide_gl.h"
 #include "hit_feedback.h"
 #include "radio_chatter.h"
+#include "vehicle_damage.h"
 #include "video_sdl.h"
 #include <imgui.h>
 #include <SDL3/SDL.h>
@@ -176,6 +177,38 @@ WatchedShot s_shots[8]{};
 int s_shotNext = 0;
 tc_spotter::Cue s_missCue = tc_spotter::Cue::None;
 uint32_t s_missTick = 0;
+// Vehicles hit by our main gun, watched until they are finished.
+struct HitTarget { uint32_t id = 0, hitTick = 0, deadTick = 0, fireTick = 0; };
+HitTarget s_hits[4]{};
+int s_hitNext = 0;
+constexpr uint32_t kHitWatchTicks = 2000;  // the longest fire burns 13.5 s
+constexpr uint32_t kKillSightTicks = 60;   // the crew needs a moment to see the effect
+constexpr uint32_t kFireSightTicks = 120;
+constexpr uint32_t kStaleCallTicks = 500;
+
+// "Target, cease fire" once the vehicle is finished, "burning" while its fire is still undecided.
+tc_spotter::Cue NextHitCue(uint32_t now, bool idle, uint32_t mySide) {
+    using tc_spotter::Cue;
+    Cue cue = Cue::None;
+    for (auto& h : s_hits) {
+        if (!h.id) continue;
+        const uint8_t* o = reinterpret_cast<const uint8_t*>(reinterpret_cast<FindObjFn>(addr::FindObjectById)(static_cast<int32_t>(h.id)));
+        const uint8_t* t = ValidPtr(o) ? *reinterpret_cast<const uint8_t* const*>(o + 0x288) : nullptr;
+        if (!ValidPtr(t)) { h = {}; continue; }
+        if (t[0x30]) {
+            if (now - h.hitTick > kHitWatchTicks || (*reinterpret_cast<const uint32_t*>(t + 0x30) & 0xC000u) == mySide) { h = {}; continue; }
+            if (h.fireTick == 1) continue; // said already
+            if (damage::fireIntensity(o) <= 0.f) h.fireTick = 0;
+            else if (!h.fireTick) h.fireTick = now;
+            else if (idle && cue == Cue::None && now - h.fireTick >= kFireSightTicks) { h.fireTick = 1; cue = Cue::Burning; }
+            continue;
+        }
+        if (!h.deadTick) h.deadTick = now;
+        if (now - h.deadTick > kStaleCallTicks) h = {};
+        else if (idle && cue != Cue::Kill && now - h.deadTick >= kKillSightTicks) { h = {}; cue = Cue::Kill; }
+    }
+    return cue;
+}
 } // namespace
 
 void TcSpotterOnShot(int32_t shellId, int32_t shooterId, int32_t weapon) {
@@ -187,13 +220,27 @@ void TcSpotterOnShot(int32_t shellId, int32_t shooterId, int32_t weapon) {
     s_shotNext = (s_shotNext + 1) & 7;
 }
 
+void TcSpotterWatch(int32_t vehicleId) {
+    const uint8_t* o = reinterpret_cast<const uint8_t*>(reinterpret_cast<FindObjFn>(addr::FindObjectById)(vehicleId));
+    const uint8_t* t = ValidPtr(o) ? *reinterpret_cast<const uint8_t* const*>(o + 0x288) : nullptr;
+    const int32_t type = ValidPtr(t) ? *reinterpret_cast<const int32_t*>(o + 0x38) : 0;
+    if ((type != 1 && type != 9 && type != 14) || !t[0x30]) return; // a round into a wreck is no kill
+    const uint32_t id = static_cast<uint32_t>(vehicleId), at = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
+    for (auto& h : s_hits) if (h.id == id) { h.hitTick = at; return; }
+    s_hits[s_hitNext] = { id, at };
+    s_hitNext = (s_hitNext + 1) & 3;
+}
+
 void TcSpotterOnImpact(const uint8_t* round, int32_t hitVehicleId) {
     int32_t shell = *reinterpret_cast<const int32_t*>(round);
     for (auto& w : s_shots) {
         if (!shell || w.shell != shell) continue;
         uint32_t targetId = w.target;
         w = {};
-        if (hitVehicleId > 0) return;
+        if (hitVehicleId > 0) {
+            TcSpotterWatch(hitVehicleId);
+            return;
+        }
         const uint8_t* player = PlayerObject();
         const uint8_t* target = reinterpret_cast<FindObjFn>(addr::FindObjectById)(static_cast<int32_t>(targetId));
         if (!player || !ValidPtr(target)) return;
@@ -293,6 +340,7 @@ void RealisticSightDrawOverlay(int winW, int winH) {
         s_layTargetId = 0;
         s_missCue = tc_spotter::Cue::None;
         for (auto& w : s_shots) w = {};
+        for (auto& h : s_hits) h = {};
         for (auto& e : s_losCache) e = {};
         for (auto& e : s_citv) e = {};
     }
@@ -394,7 +442,11 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                        : SpatialAudioVoiceTicksLeft() > 0 ? tc_spotter::Voice::Own : tc_spotter::Voice::Idle;
             auto cue = tc_spotter::Cue::None;
             if (nowTick - s_missTick > 250u) s_missCue = tc_spotter::Cue::None;
-            if (s_missCue != tc_spotter::Cue::None && voice == tc_spotter::Voice::Idle && nowTick - s_missTick >= 25u) {
+            if (auto hit = NextHitCue(nowTick, voice == tc_spotter::Voice::Idle, mySide); hit != tc_spotter::Cue::None) {
+                LogPrintf("[SPOTTER] %s\n", tc_spotter::cueLabel(hit));
+                SpatialAudioPlayVoiceFile(tc_spotter::cueClip(hit).c_str());
+                s_spotter.noteSpoken(nowTick, hit);
+            } else if (s_missCue != tc_spotter::Cue::None && voice == tc_spotter::Voice::Idle && nowTick - s_missTick >= 25u) {
                 LogPrintf("[SPOTTER] %s\n", tc_spotter::cueLabel(s_missCue));
                 SpatialAudioPlayVoiceFile(tc_spotter::cueClip(s_missCue).c_str());
                 s_spotter.noteSpoken(nowTick, s_missCue);

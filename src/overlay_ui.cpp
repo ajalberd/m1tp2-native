@@ -1077,6 +1077,17 @@ static void DrawCoopLobbyStrip(int winW, int /*winH*/) {
         if (!st.isHost && adv.inBattle)
             ImGui::TextWrapped("%s", netproto::CanJoinBattle(adv) ? "The host is in battle. Join takes a tank over from its AI crew."
                                                                    : "The host is in battle. No tank is free, wait for the next one.");
+        if (st.isHost && !st.locked) {
+            bool range = coop::practiceNext();
+            if (ImGui::Checkbox("Practice range", &range)) coop::setPractice(range);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("START opens the range instead of a campaign battle.\nThe campaign is not touched.");
+            if (range) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Set up...")) { range::openPanel(); OverlayToggle(); }
+            }
+        } else if (!st.isHost && adv.campaignMode == netproto::PRACTICE) {
+            ImGui::TextUnformatted(adv.inBattle ? "Practice range" : "Next: practice range");
+        }
         if (coop::war() && ImGui::SmallButton("Last battle report")) coop::openReport();
         ImGui::TextDisabled("F12 = chat  |  Insert = overlay");
     }

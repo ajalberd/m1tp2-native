@@ -86,7 +86,7 @@ void loadAmmo(int platoon) {
     LogPrintf("[LOADOUT] %d tank(s): %d sabot, %d HEAT, %d MPAT, %d STAFF\n",tanks,load.n[0],load.n[1],load.n[2],load.n[3]);
 }
 bool eligible() {
-    return (!NetLanSessionActive() || coop::hosting()) && (CampaignIsActive() || range::automated());
+    return (!NetLanSessionActive() || coop::hosting()) && (CampaignIsActive() || range::automated() || range::lan());
 }
 
 using CreateFn=int(__cdecl*)(int,int,int,int,int,int,int,int,int,int,int);

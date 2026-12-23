@@ -3912,10 +3912,10 @@ bool coop::freeze(Mission& out) {
     return true;
 }
 
-bool coop::accept(const Mission& in) {
-    const auto text=in.wingmanBattle();
+bool coop::accept(const Mission& in,const std::string* battle) {
+    const auto text=!in.valid() ? std::string{} : battle ? *battle : in.wingmanBattle();
     if (text.empty()) return false;
-    const auto path=GetGameRoot()+"\\Game\\m1tp2_wingman_battle.txt";
+    const auto path=GetGameRoot()+(battle ? "\\Game\\m1tp2_range_battle.txt" : "\\Game\\m1tp2_wingman_battle.txt");
     if (!WriteTextFile(path,text)) return false;
     CampaignDirectorReset();
     objectives::planned={};
@@ -3925,7 +3925,7 @@ bool coop::accept(const Mission& in) {
     g_lanOrders=in.orders;
     g_battleDirty=false;
     g_pendingSite={in.site!=0,in.site,in.siteX,in.siteZ,in.facing};
-    g_bermAxis={true,in.defending!=0,in.blueX,in.blueZ,in.dx,in.dz};
+    if (!in.range[0]) g_bermAxis={true,in.defending!=0,in.blueX,in.blueZ,in.dx,in.dz};
     std::snprintf(g_activeOp.world,sizeof g_activeOp.world,"%s",in.world);
     return true;
 }

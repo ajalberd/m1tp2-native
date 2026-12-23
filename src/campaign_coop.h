@@ -20,11 +20,12 @@ struct Mission {
     int32_t defending = 0, blueX = 0, blueZ = 0;
     float dx = 0, dz = 0;
     char orders[4096]{};
+    char range[256]{};   // a practice range instead of a campaign battle: range::Setup::encode()
     int32_t firstId = 0; // for a player who joins a battle under way: vehicle ids nobody has used yet
 
     bool valid() const {
         if (version != 1 || machine < 2 || machine > 4 || !world[0] || world[sizeof world - 1] ||
-            !orders[0] || orders[sizeof orders - 1]) return false;
+            !orders[0] || orders[sizeof orders - 1] || range[sizeof range - 1]) return false;
         bool known = false;
         for (auto name : {"poland","iraq","mold","egypt","lybia1","lybia2","ntc","vlad"})
             if (std::strcmp(world,name)==0) known = true;
@@ -49,11 +50,12 @@ struct Mission {
         return out;
     }
 };
-static_assert(sizeof(Mission)==4184);
+static_assert(sizeof(Mission)==4440);
 
 // Freeze the Director's output through the stock type 5/6 exchange and its retries.
 bool freeze(Mission& out);
-bool accept(const Mission& in);
+// battle: the whole battle file on the host of a practice range. A wingman loads only the ground.
+bool accept(const Mission& in, const std::string* battle = nullptr);
 void install();
 void tick();  // in the battle
 void lobby(); // everywhere else
@@ -64,6 +66,10 @@ bool remoteTank(int machine);
 int playerTank(uint32_t dpid); // tank of a wingman in this battle, 0 if none
 void recordTank(int machine, int status, const int32_t dead[4]);
 bool hosting();
+// The next battle is a practice range. It uses the lobby and the tanks, and leaves the campaign alone.
+bool practiceNext();
+void setPractice(bool on);
+void endForAll(); // host: tell the wingmen that the battle is over
 bool allowDamaged();
 void setAllowDamaged(bool allow);
 void publishAdvertNow();

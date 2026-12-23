@@ -72,6 +72,12 @@ def launch(folder, role, port, args, tank, rejoin=False):
         env["M1TP2_LAN_SUPPORT"] = "1"
     if args.drive:
         env["M1TP2_CAMPAIGN_DRIVE"] = "1"
+    if args.rough:
+        env["M1TP2_LAN_ROUGH"] = "1"
+    if args.range:
+        env["M1TP2_LAN_RANGE"] = str(args.ranges)
+        if tank == 1:
+            env["M1TP2_RANGE"] = args.range
     if args.orders:
         env["M1TP2_LAN_ORDERS"] = "1"
         if tank == 1:  # Tank 2 has a player, so it goes along although it is not asked for
@@ -113,6 +119,11 @@ def main():
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--keep", action="store_true", help="retain scratch copies")
     parser.add_argument("--drive", action="store_true", help="every player drives off with W and halts with N (--seconds 30)")
+    parser.add_argument("--rough", action="store_true", help="move other players' vehicles as the stock game does, to compare with --drive")
+    parser.add_argument("--range", nargs="?", metavar="SETUP",
+                        const="4,3,0,0,12,0,1,1,1,1;14,2,6,20,0;2,2,14,345,0,3",
+                        help="the first battle is a practice range; it must leave the campaign alone (--seconds 20)")
+    parser.add_argument("--ranges", type=int, choices=(1, 2), default=1, help="with --range: how many of the two battles are practice")
     parser.add_argument("--come-back", action="store_true",
                         help="the client of --leave-tank asks for its tank again and plays the first battle to the end")
     args = parser.parse_args()
@@ -128,6 +139,8 @@ def main():
         parser.error("--leave-tank needs that client, --seconds 40 or more and no --drop-tank")
     if args.freeze and (not args.drop_tank or args.seconds < 30):
         parser.error("--freeze needs --drop-tank and --seconds 30 or more")
+    if args.range and (args.seconds < 20 or args.casualty or args.field or args.damage or args.support or args.orders):
+        parser.error("--range needs --seconds 20 or more and no campaign checks")
     if not 5 <= args.seconds <= 300 or args.timeout <= 0:
         parser.error("Use 5..300 seconds per battle and a positive timeout")
     if args.support and args.seconds < 70:
@@ -142,6 +155,7 @@ def main():
     procs = {}
     passed = False
     rejoined = 0
+    feeds = {}
     try:
         for role in roles:
             prepare(args.game, args.binaries, run / role)
@@ -194,8 +208,8 @@ def main():
                 if dropped:
                     hlog = host_log.read_text(encoding="cp1252", errors="replace") if host_log.exists() else ""
                     h_done = (f"AI took over Tank {args.drop_tank} (" in hlog and
-                              "[DYNAMIC] PostBattle " in hlog and
-                              "[COOP] Host finished operation, return to lobby=1" in hlog)
+                              ("[COOP] Practice over" in hlog if args.range else "[DYNAMIC] PostBattle " in hlog and
+                               "[COOP] Host finished operation, return to lobby=1" in hlog))
                     s_done = all(
                         (run / r / "m1tp2_recomp.log").exists() and
                         "[AUTOPILOT] dialog 0x40363C -> 1" in (run / r / "m1tp2_recomp.log").read_text(encoding="cp1252", errors="replace")
@@ -232,17 +246,17 @@ def main():
                 lines = dest.read_text(encoding="cp1252", errors="replace")
                 print(f"{role} exit {procs[role].returncode}  {dest}")
                 for line in lines.splitlines():
-                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
+                    if line.startswith(("[AUTOPILOT]", "[NET]", "[COOP]", "[DYNAMIC]", "[FIELD]", "[STRONGPOINT]", "[OBJECTIVES]", "[WORLD-DYN] Ground", "[DAMAGE]", "[RANGE]", "[SPOTTER]", "[CREW]", "[TACTICS]", "[GUNS]", "[RADIO] game radio", "[HITFX] artillery", "[LOADOUT]", "[DEPLOY] Platoon", "[RESUPPLY]", "[DIRECTOR] Hold")):
                         print(line)
                 if args.drop_tank and tank == args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
                 elif args.drop_tank and tank == 1:
                     passed &= f"AI took over Tank {args.drop_tank} (" in lines
-                    passed &= "[AUTOPILOT] Ending battle 1" in lines
+                    passed &= ("Ending practice 1" if args.range else "[AUTOPILOT] Ending battle 1") in lines
                     if args.freeze:
                         passed &= " ms in battle" in lines
-                    passed &= "[DYNAMIC] PostBattle " in lines
-                    passed &= "[COOP] Host finished operation, return to lobby=1" in lines
+                    passed &= bool(args.range) or "[DYNAMIC] PostBattle " in lines
+                    passed &= ("[COOP] Practice over" if args.range else "[COOP] Host finished operation, return to lobby=1") in lines
                 elif args.drop_tank:
                     passed &= f"Operation 1 controlling Tank {tank} " in lines
                     passed &= "[AUTOPILOT] dialog 0x40363C -> 1" in lines
@@ -250,11 +264,12 @@ def main():
                     passed &= "[AUTOPILOT] LAN complete (2 debriefs)" in lines and all(
                         f"Operation {n} controlling Tank {tank} " in lines for n in (1, 2))
                     if tank == 1:
-                        passed &= lines.count("[DYNAMIC] PostBattle ") == 2 and "Reloaded host campaign" in lines
+                        passed &= lines.count("[DYNAMIC] PostBattle ") == (2 - args.ranges if args.range else 2) and "Reloaded host campaign" in lines
                         if args.mute_tank:
                             passed &= lines.count(f"No report from Tank {args.mute_tank} ") == 2
                         if args.casualty:
                             passed &= "Host confirmed remote gunner casualty" in lines
+                passed &= "Practice left the save files CHANGED" not in lines
                 passed &= "DIFFERS FROM THE HOST" not in lines and "invalid battlefield" not in lines
                 if tank != 1 and tank != args.drop_tank:
                     # Two battles, or the one that a drop test plays.
@@ -268,16 +283,36 @@ def main():
                     if tank == 2:
                         passed &= "Tank 2 broke bunker" in lines
                 wants = ["[COMBAT-AI] Ballistics tables ENHANCED", "[DAMAGE] Enhanced damage on"]
-                wants += ["[TACTICS] Local"] if tank == 1 else ["[FIELD] Received crews=1"]
+                if not (args.range and args.ranges == 2):  # a practice battle has neither
+                    wants += ["[TACTICS] Local"] if tank == 1 else ["[FIELD] Received crews=1"]
                 if rejoined:
                     wants += {1: [f"AI took over Tank {rejoined} (", f"WING{rejoined} has taken over Tank {rejoined}",
                                   f"Confirmed Tank {rejoined} status="],
                               rejoined: ["Asked to join the battle", "Received crews=1"]}.get(tank, [])
+                if args.range:
+                    if tank == 2 and not rejoined:  # it finishes a target that lives on the host's PC
+                        wants += ["[SPOTTER] TARGET, CEASE FIRE", "Voice line V3007+V4016C: loaded"]
+                    wants += ["[RANGE] Co-op practice, " + ("host" if tank == 1 else "wingman")]
+                    if tank == 1:
+                        wants += ["[COOP] Practice over, campaign"]
+                        passed &= lines.count("Practice left the save files alone") == args.ranges
+                    if tank != rejoined:
+                        over = re.search(r"practice over, (\d+) impacts, (\d+) damaged, (\d+) destroyed", lines)
+                        seen = re.findall(rf"Tank {tank} sees (.*)", lines)
+                        if args.ranges == 2:  # the second battle's first count depends on the moment it is taken
+                            seen = [s for s in seen if " left, " in s]
+                        if tank == args.leave_tank:  # it counts once more on its return
+                            seen = seen[:1] + seen[-1:]
+                        feeds[role] = (*map(int, over.groups()), *seen) if over else None
                 if args.drive:
                     find = lambda text: [tuple(map(float, m)) for m in re.findall(rf"Tank {tank} {text}", lines)]
                     drove = find(r"drove (\d+) m, state 22, throttle (-?\d+)")
                     slowed = [float(n) for n in re.findall(rf"Tank {tank} slowed to throttle (-?\d+)", lines)]
                     rest = find(r"stopped, ([\d.]+) m in 1 s, throttle (-?\d+)")
+                    steps = [float(n) for n in re.findall(r"largest ([\d.]+) m and turret", lines)]
+                    print(f"{role} saw another player's tank move at most {steps} m in one frame")
+                    if tank <= 2 and not args.rough and (len(steps) < 2 or max(steps) > .5):
+                        passed = False
                     # Three times W gives at least 3/4 throttle, one S takes one step off, N stops.
                     # The distance depends on the ground and on the tanks alongside.
                     if not (len(drove) == len(slowed) == len(rest) == 2
@@ -345,6 +380,14 @@ def main():
                 passed = False
             if not args.keep and folder.exists():
                 shutil.rmtree(folder)
+    if args.range:
+        # Every PC has the same targets and the same hit feed. A last line may still be on its way at the end.
+        print("Range as each PC saw it:", *feeds.items(), sep="\n  ")
+        first = feeds.get("host")
+        for role, seen in feeds.items():
+            if not first or not seen or abs(seen[0] - first[0]) > 3 or seen[2:] != first[2:] or not seen[2]:
+                print(f"{role} differs from the host, or nothing was destroyed")
+                passed = False
     print("LAN campaign smoke test", "PASS" if passed else "FAIL")
     return 0 if passed else 1
 

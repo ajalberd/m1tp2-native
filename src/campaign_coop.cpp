@@ -57,6 +57,13 @@ uint32_t firstId=0;
 bool wantReport=false, summoned=false, saidOver=false;
 bool orphan=false;            // wingman: still in 3D, but the host's battle is over
 DWORD lastJoinAsk=0;
+// Practice range. The stock launch needs a campaign record, so it is kept whole and put back.
+bool practice=false, practising=false, orphanDrill=false;
+uint8_t* borrowed=nullptr;     // campaign record a practice battle is using, put back afterwards
+uint8_t savedCampaign[0x508]{};
+void restoreCampaign() {
+    if (borrowed) std::memcpy(borrowed,savedCampaign,sizeof savedCampaign);
+}
 bool canJoinTank(int k);
 uint32_t tankObject(int k);
 bool inMpSim();
@@ -96,18 +103,22 @@ uint32_t contentId(const char* world) {
 }
 
 void reset() {
-    if (wingman && inMpSim()) orphan=true;
+    if (wingman && inMpSim()) { orphan=true; orphanDrill=range::lan(); }
+    range::endLan();
     if (owner) {
         if (rollback) std::memcpy(owner+0x460,savedFronts,sizeof savedFronts);
         owner=nullptr;
         rollback=false;
         CampaignEndLanHost();
     }
+    restoreCampaign(); // also after a start that was called off early
+    borrowed=nullptr;
     if (wingman) {
         CampaignDirectorReset();
         objectives::planned={};
         objectives::now={};
     }
+    practising=saidOver=false;
     fieldReset();
     wingman=generated=scored=inScoreWait=false;
     std::memset(peers,0,sizeof peers);
@@ -133,7 +144,7 @@ static void unseatDpid(uint32_t dpid) {
 
 static netproto::CampaignAdvert buildAdvert() {
     netproto::CampaignAdvert adv{};
-    adv.campaignMode = static_cast<uint8_t>(std::clamp(g_cfg.campaignMode, 0, 2));
+    adv.campaignMode = practice ? netproto::PRACTICE : static_cast<uint8_t>(std::clamp(g_cfg.campaignMode, 0, 2));
     adv.allowDamaged = g_allowDamaged ? 1 : 0;
     NetLanStatus st{};
     NetLanGetStatus(st);
@@ -317,7 +328,16 @@ bool receive(const void* data,uint32_t len) {
         OverlayShowToast("Your maps or mods differ from the host's. Use the same version and mods on both PCs.",7000);
         return false;
     }
+    range::Setup drill;
+    if (m.range[0]) {
+        if (!drill.decode(m.range)) return false;
+        const auto& site=range::sites[drill.site];
+        const auto& sky=range::skies[drill.sky];
+        if (std::strcmp(m.world,site.world) || m.x!=site.x || m.z!=site.z || m.hour!=sky.hour || m.weather!=sky.preset) return false;
+    }
     if (!accept(m)) return false;
+    range::endLan();
+    if (m.range[0] && !range::beginLan(drill,false)) { CampaignDirectorReset(); return false; }
     fieldReset();
     wingman=summoned=true;
     myTank=lastTank=m.machine;
@@ -338,6 +358,8 @@ int cancel(const char* why) {
 
 void __cdecl generate(void* camp,void* data,int variant) {
     generated=false;
+    borrowed=practice && NetLanIsHost() ? static_cast<uint8_t*>(camp) : nullptr;
+    if (borrowed) std::memcpy(savedCampaign,camp,sizeof savedCampaign);
     reinterpret_cast<GenerateFn>(generateVA)(camp,data,variant);
     generated=true; // the standalone scenario path uses a different generator
 }
@@ -604,11 +626,11 @@ static void onClientLeft(uint32_t dpid, const char* name) {
         peers[k] = dpid;
     } else if (inMpSim() && peers[k] != dpid) return; // was in the lobby
     // From leaving the 3D battle until the result is saved, losses are already counted.
-    const bool duringScore = peers[k] == dpid && (inScoreWait || (!inMpSim() && dynamic::hasBattleResult()));
+    const bool duringScore = peers[k] == dpid && (inScoreWait || (!inMpSim() && (scored || dynamic::hasBattleResult())));
     if (duringScore) {
         // captureBattleLosses() already ran and skipped this tank; preserve its last known loss.
         auto* slots = reinterpret_cast<deploy::SlotResult*>(0x87aa14);
-        if (slots[k - 1].status == 3) dynamic::recordRemoteTankLoss();
+        if (slots[k - 1].status == 3 && !practising) dynamic::recordRemoteTankLoss();
         LogPrintf("[COOP] %s left during debrief - keeping host's last Tank %d state (status=%d)\n",
                   (name && name[0]) ? name : "Wingman", k, slots[k - 1].status);
     }
@@ -625,15 +647,39 @@ static void onClientLeft(uint32_t dpid, const char* name) {
     }
 }
 
+// The range's own battle in place of the one the campaign has generated.
+bool planRange(Mission& m) {
+    const auto& setup=range::next();
+    if (!setup.valid()) return false;
+    const auto& site=range::sites[setup.site];
+    const auto& sky=range::skies[setup.sky];
+    std::snprintf(m.world,sizeof m.world,"%s",site.world);
+    m.x=site.x; m.z=site.z; m.hour=sky.hour; m.weather=sky.preset;
+    std::snprintf(m.range,sizeof m.range,"%s",setup.encode().c_str());
+    const auto battle=setup.battle(false,0,true);
+    const auto brief=battle.find("BRIEFING:\r\n");
+    if (brief==std::string::npos) return false;
+    std::snprintf(m.orders,sizeof m.orders,"%s",battle.c_str()+brief+11);
+    return accept(m,&battle) && range::beginLan(setup,true);
+}
+
 int __cdecl start(void* camp,void* data) {
     auto distribute=reinterpret_cast<StartFn>(distributeVA);
     bool campaign=generated;
     generated=false;
-    if (!NetLanIsHost() || !campaign || !camp || static_cast<int*>(camp)[8]!=2) return distribute(camp,data);
-    if (g_cfg.campaignMode!=CAMPAIGN_DYNAMIC)
+    if (!campaign) borrowed=nullptr;
+    const bool usable=campaign && camp && static_cast<int*>(camp)[8]==2;
+    if (NetLanIsHost() && practice && !usable)
+        return cancel("The practice range needs a platoon with a campaign under way. Pick one in Platoon Records.");
+    if (!NetLanIsHost() || !usable) return distribute(camp,data);
+    const bool drill=practice && borrowed;
+    if (!drill && g_cfg.campaignMode!=CAMPAIGN_DYNAMIC)
         return cancel("Co-op plays the Dynamic campaign. Set Campaign to Dynamic in Settings (Insert).");
     NetLanCancelMission();
+    const auto record=std::exchange(borrowed,nullptr); // still holds the battle being started
     reset();
+    practising=drill;
+    borrowed=drill ? record : nullptr;
     if (!installed)
         return cancel("Dynamic co-op could not start on this game version.");
     NetLanStatus players{};
@@ -655,19 +701,23 @@ int __cdecl start(void* camp,void* data) {
     owner=static_cast<uint8_t*>(camp);
     std::memcpy(savedFronts,owner+0x460,sizeof savedFronts);
     rollback=true;
-    if (!campaign_worker::active()) deploy::request(15);
-    CampaignBeginLanHost(camp);
-    dynamic::DynamicCampaignSlot slot{};
-    DirectorBoardState board{};
-    CampaignDirectorGetBoard(board);
-    if (!board.ready || !dynamic::current(slot)) return cancel("Unable to prepare the Dynamic campaign.");
-    bool ok=campaign_worker::active() ? autoplan() : OverlayRunMissionSelectModal();
-    if (!ok || !hosting()) return cancel("Operation cancelled. Back to the Waiting Room.");
-    deploy::request(deploy::requested()|unsigned(mask>>1)); // every player's tank goes
-
     Mission m{};
     m.machine=2;
-    if (!freeze(m) || !(m.content=contentId(m.world)))
+    if (practising) {
+        deploy::request(15); // spare tanks stand by for players who come later
+        if (!planRange(m)) return cancel("Could not prepare the practice range.");
+    } else {
+        if (!campaign_worker::active()) deploy::request(15);
+        CampaignBeginLanHost(camp);
+        dynamic::DynamicCampaignSlot slot{};
+        DirectorBoardState board{};
+        CampaignDirectorGetBoard(board);
+        if (!board.ready || !dynamic::current(slot)) return cancel("Unable to prepare the Dynamic campaign.");
+        bool ok=campaign_worker::active() ? autoplan() : OverlayRunMissionSelectModal();
+        if (!ok || !hosting()) return cancel("Operation cancelled. Back to the Waiting Room.");
+        deploy::request(deploy::requested()|unsigned(mask>>1)); // every player's tank goes
+    }
+    if ((!practising && !freeze(m)) || !(m.content=contentId(m.world)))
         return cancel("Could not prepare the co-op battlefield. Check the host log.");
     running=m;
     if (players.numPlayers >= 2) {
@@ -731,23 +781,31 @@ void __cdecl score() {
             auto& slot=slots[i-1];
             if (!mask) {
                 LogPrintf("[COOP] No report from Tank %d - keeping host's last state (status=%d)\n",i,slot.status);
-                if (slot.status==3) dynamic::recordRemoteTankLoss();
+                if (slot.status==3 && !practising) dynamic::recordRemoteTankLoss();
                 continue;
             }
             LogPrintf("[COOP] Confirmed Tank %d status=%u crew mask=%X\n",i,mask&3,mask>>2);
             slot.unit=0;
             slot.status=mask&3;
             for (int r=0;r<4;++r) slot.dead[r]=(mask>>(r+2))&1;
-            if (slot.status==3) dynamic::recordRemoteTankLoss();
+            if (slot.status==3 && !practising) dynamic::recordRemoteTankLoss();
         }
     }
     reinterpret_cast<void(__cdecl*)()>(0x43e140)();
+    restoreCampaign(); // the stock code picks its next screen from the campaign state
 }
 
 int __cdecl finish(void* camp,void* data) {
     auto resolve=reinterpret_cast<StartFn>(finishVA);
     if (!owner) return resolve(camp,data);
     NetLanPump();
+    if (practising && owner==camp) { // nothing to record
+        LogPrintf("[COOP] Practice over, campaign %s\n",std::memcmp(camp,savedCampaign,sizeof savedCampaign) ? "put back" : "unchanged");
+        NetLanCancelMission();
+        reset();
+        campaign_worker::afterPractice();
+        return 1; // the Waiting Room
+    }
     if (!scored || owner!=camp || !dynamic::hasBattleResult()) {
         cancel("The battle did not finish. Campaign unchanged.");
         return 1;
@@ -766,6 +824,15 @@ int __cdecl finish(void* camp,void* data) {
 } // namespace
 
 bool hosting() { return owner && NetLanIsHost(); }
+bool practiceNext() { return practice; }
+void setPractice(bool on) {
+    practice=on;
+    publishAdvertNow();
+}
+void endForAll() {
+    if (!hosting() || std::exchange(saidOver,true)) return;
+    shareOver();
+}
 bool allowDamaged() { return g_allowDamaged; }
 void setAllowDamaged(bool allow) {
     g_allowDamaged = allow;
@@ -880,6 +947,7 @@ void tick() {
         LogPrintf("[COOP] The host's battle is over, leaving\n");
         OverlayShowToast("The battle is over", 4000);
         reinterpret_cast<void(__cdecl*)()>(0x40f230)();
+        if (range::lan() || orphanDrill) mem<int32_t>(endTimer) = -1; // no countdown
     }
     if (hosting() && inMpSim()) {
         watchCrews();
@@ -898,7 +966,7 @@ void tick() {
 // Menus and the Waiting Room.
 void lobby() {
     if (!installed || !NetLanSessionActive() || g_stats.inGlide3D) return;
-    orphan = false;
+    orphan = orphanDrill = false;
     const DWORD now = GetTickCount();
     // The Waiting Room must be up to show a report or to receive an answer.
     const bool waiting = mem<uint32_t>(0x47951c) == 0x40af70 && mem<uint32_t>(0x479520) == 0x40ad70;
@@ -1003,6 +1071,7 @@ void install() {
     NetLanSetNoticeCallback([](const char* text) { OverlayShowToast(text,8000); });
     NetLanSetSeatRequestCallback(onSeatRequest);
     NetLanSetSeatDeniedCallback(onSeatDenied);
+    practice = GetEnvironmentVariableA("M1TP2_LAN_RANGE", nullptr, 0) != 0;
     if (!campaign_worker::active()) {
         char joinBuf[160]{};
         if (GetEnvironmentVariableA("M1TP2_LAN_JOIN", joinBuf, sizeof(joinBuf)) && joinBuf[0]) {

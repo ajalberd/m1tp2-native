@@ -9,7 +9,9 @@
 #include "radio_chatter.h"
 #include "strongpoint.h"
 #include "world_dynamic.h"
+#include <algorithm>
 #include <map>
+#include <unordered_map>
 #include <windows.h>
 
 namespace m1::coop {
@@ -94,8 +96,10 @@ void watchBatteries() {
     });
 }
 void host() {
-    if (!sentCrews) sendCrews();
-    shareOrder();
+    if (!range::lan()) {
+        if (!sentCrews) sendCrews();
+        shareOrder();
+    }
     watchBatteries();
     if (const auto s = resupply::status(); s != truck) {
         const Supply out{Note::Supply, s};
@@ -160,7 +164,7 @@ void wingman() {
     if (!haveField || (!dirty && appliedLoad == fieldworks::loads)) return;
     const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
     const bool first = appliedLoad != fieldworks::loads;
-    apply(received, now, [](uint32_t id, bool light) { strongpoint::bunkerStruck(id, light); });
+    apply(received, now, [](uint32_t id, bool light) { if (!range::lan()) strongpoint::bunkerStruck(id, light); });
     objectives::Plan plan;
     objectives::Progress progress;
     plan.count = int(received.goals);
@@ -189,9 +193,113 @@ void __cdecl followMissile(uint32_t p) {
     if (guidance == 1 && !reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(0x42B760)(p)) return;
     reinterpret_cast<void(__cdecl*)(uint32_t)>(flyMissile)(p);
 }
+
+// ---- Smooth movement of other players' vehicles ----
+// The stock game moves a vehicle to each update at once, and sends one every few seconds. Here the
+// difference between where it is shown and where it really is gets spread over the time to the next update.
+// The update itself is kept apart from the shown state (+0x618), so later small updates still fit.
+constexpr uint32_t fullUpdate = 0x457A60, fullUpdateRef = 0x457F5A, smallUpdate = 0x457BD0, smallUpdateRef = 0x458014;
+constexpr int parts[] = {0x40, 0x48, 0x4c, 0x78, 0x7c, 0x44, 0x50, 0x54}; // x, z, hull, turret, gun, then height, pitch, roll
+struct Glide {
+    int32_t gap[8]{};   // shown minus true, still to go
+    uint32_t at = 0;    // tick of the last update
+    uint32_t end = 0;   // tick at which the gap is closed
+};
+std::unordered_map<uint32_t, Glide> glides;
+struct { uint32_t updates, snaps, steps; float jump, step, turret; int32_t x, z, yaw; uint32_t tick, id; } motion{};
+uint32_t glideTick;
+bool rough() { static const bool off = GetEnvironmentVariableA("M1TP2_LAN_ROUGH", nullptr, 0) != 0; return off; }
+bool remote(uint32_t p) { return mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff); }
+// The ground sets height and tilt of everything but aircraft.
+int partsOf(int type) { return type == 9 || type == 14 ? 8 : type == 1 || type == 13 ? 5 : 0; }
+template <uint32_t stock> void __cdecl update(uint32_t p, void* data) {
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    const auto id = mem<uint32_t>(p);
+    const auto known = glides.find(id);
+    const int n = known != glides.end() && remote(p) ? partsOf(mem<int32_t>(p + 0x38)) : 0;
+    int32_t was[8]{};
+    for (int i = 0; i < n; ++i) was[i] = mem<int32_t>(p + parts[i]);
+    reinterpret_cast<void(__cdecl*)(uint32_t, void*)>(stock)(p, data);
+    auto& g = known != glides.end() ? known->second : glides[id];
+    const uint32_t since = now - std::exchange(g.at, now);
+    std::memset(g.gap, 0, sizeof g.gap);
+    if (n != partsOf(mem<int32_t>(p + 0x38))) return;
+    for (int i = 0; i < n; ++i) g.gap[i] = int32_t(uint32_t(was[i]) - uint32_t(mem<int32_t>(p + parts[i])));
+    const float off = n ? std::hypot(float(g.gap[0]), float(g.gap[1])) / 256 : 0;
+    const auto type = mem<int32_t>(p + 0x38);
+    ++motion.updates;
+    if (off > (type == 1 || type == 13 ? 20.f : 80.f)) ++motion.snaps; // lost touch: go there at once
+    else if (n && !rough()) {
+        motion.jump = std::max(motion.jump, off);
+        for (int i = 0; i < n; ++i) mem<int32_t>(p + parts[i]) = was[i];
+        g.end = now + std::clamp(since + 5, 15u, 60u);
+        return;
+    }
+    std::memset(g.gap, 0, sizeof g.gap);
+}
+void glide() {
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    const uint32_t dt = now - std::exchange(glideTick, now);
+    if (!dt || dt > 1000) return;
+    const int n = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    for (int k = 0; k < n; ++k) {
+        const auto p = mem<uint32_t>(addr::g_ObjectSlots + 4 * k);
+        if (p < 0x10000 || p >= 0x80000000) continue;
+        const int type = mem<int32_t>(p + 0x38);
+        const auto id = mem<uint32_t>(p);
+        if (!remote(p)) {
+            // Players watch each other's tanks closely: five updates a second. Others on the move get two.
+            if (type != 1 || rough()) continue;
+            const auto data = mem<uint32_t>(p + 0x288);
+            if (data < 0x10000 || data >= 0x80000000 || !mem<uint8_t>(data + 0x30)) continue;
+            const bool mine = id == mem<uint32_t>(addr::g_PlayerVehicleId);
+            const bool moving = std::abs(mem<int32_t>(p + 0x70)) > 64;
+            const auto next = int32_t(now) + (mine ? 20 : 50);
+            if ((mine || moving) && mem<int32_t>(p + 0x14c) > next) mem<int32_t>(p + 0x14c) = next;
+            continue;
+        }
+        const int count = partsOf(type);
+        const auto it = count ? glides.find(id) : glides.end();
+        if (it == glides.end()) continue;
+        auto& g = it->second;
+        const int32_t left = int32_t(g.end - (now - dt));
+        const double share = left <= int32_t(dt) ? 1. : double(dt) / left;
+        for (int i = 0; i < count; ++i) {
+            const auto step = int32_t(g.gap[i] * share);
+            mem<uint32_t>(p + parts[i]) -= uint32_t(step);
+            g.gap[i] -= step;
+        }
+        // For the log: the largest sudden change of another player's tank, as a speed.
+        if (type == 1 && id >> 24 == (NetLanIsHost() ? 2u : 1u)) {
+            auto& m = motion;
+            const int32_t x = mem<int32_t>(p + 0x40), z = mem<int32_t>(p + 0x48), yaw = mem<int32_t>(p + 0x78);
+            const auto data = mem<uint32_t>(p + 0x288);
+            const bool playing = data >= 0x10000 && data < 0x80000000 && mem<int32_t>(data + 0xe8) == int(id >> 24);
+            if (playing) {
+                if (m.id == id && m.tick == now - dt) {
+                    ++m.steps;
+                    m.step = std::max(m.step, std::hypot(float(x - m.x), float(z - m.z)) / 256);
+                    m.turret = std::max(m.turret, std::abs(float(int32_t(uint32_t(yaw) - uint32_t(m.yaw)))) * (360.f / 4294967296.f));
+                }
+                m.id = id; m.x = x; m.z = z; m.yaw = yaw; m.tick = now;
+            }
+        }
+    }
+}
+bool installMotion() {
+    if (!InstallCallVerified(fullUpdateRef, fullUpdate, reinterpret_cast<void*>(&update<fullUpdate>)) ||
+        !InstallCallVerified(smallUpdateRef, smallUpdate, reinterpret_cast<void*>(&update<smallUpdate>))) return false;
+    if (rough()) return true; // as the stock game does it, to compare
+    // Positions went out rounded down to whole metres. Send them to a sixteenth of one.
+    const uint32_t whole = 0xffffff00, fine = 0xfffffff0;
+    for (uint32_t at : {0x4581B9u, 0x4581C5u, 0x4581D1u, 0x4583F6u, 0x458402u, 0x45840Eu})
+        if (mem<uint8_t>(at) != 0x25 || mem<uint32_t>(at + 1) != whole || !WriteBytes(at + 1, &fine, sizeof fine)) return false;
+    return true;
+}
 } // namespace
 
 bool installSupport() {
+    if (!installMotion()) LogPrintf("[FIELD] Smooth movement not available on this game version\n");
     if (mem<uint32_t>(supportOrderRef) != supportOrder) return false;
     if (mem<uint32_t>(flyMissileRef) != flyMissile) return false;
     const auto fly = reinterpret_cast<uint32_t>(&followMissile);
@@ -199,6 +307,11 @@ bool installSupport() {
     return WriteBytes(flyMissileRef, &fly, sizeof fly) && WriteBytes(supportOrderRef, &hook, sizeof hook);
 }
 void fieldReset() {
+    if (motion.updates) LogPrintf("[FIELD] Movement: %u updates, %u snaps, largest gap %.1f m. Other player's tank: %u steps, "
+                                  "largest %.2f m and turret %.2f deg\n", motion.updates, motion.snaps, motion.jump,
+                                  motion.steps, motion.step, motion.turret);
+    motion = {};
+    glides.clear();
     haveSent = haveField = dirty = warned = sentCrews = haveCrews = false;
     asked = bursts = 0;
     batteries.clear();
@@ -211,6 +324,7 @@ void fieldReset() {
 }
 void fieldTick() {
     if (!NetLanSessionActive() || !inBattle()) return;
+    glide();
     if (hosting()) host();
     else if (!NetLanIsHost()) wingman();
 }
@@ -251,6 +365,7 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         sendAll();
         if (hosting()) {
             NetLanSendBattle(&note, sizeof note, from);
+            shareRange();
             haveSent = sentCrews = false; // the ground, the crews and the truck once more
             truck = {};
             std::memset(&sentOrder, 0, sizeof sentOrder);
@@ -315,6 +430,18 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         if (in.truck.valid()) { supply = in.truck; haveSupply = true; }
     } else if (note == Note::SupplyCall && len == sizeof(Note) && hosting() && inBattle()) {
         resupply::requestFrom(playerTank(from));
+    } else if (note == Note::RangeLine && range::lan() && inBattle()) {
+        RangeLine in;
+        if (!take(in, data, len) || in.line.kind > 3) return;
+        in.line.text[sizeof in.line.text - 1] = 0;
+        for (char* s = in.line.text; *s; ++s) if (*s < ' ' || *s > '~') *s = '?';
+        range::hear(in.line);
+        if (hosting()) NetLanSendBattle(&in, sizeof in, from);
+    } else if (note == Note::Range && !NetLanIsHost()) {
+        Range in;
+        range::Setup setup;
+        if (!take(in, data, len) || in.setup[sizeof in.setup - 1] || !setup.decode(in.setup)) return;
+        range::follow(setup);
     } else if (note == Note::Crew && len == sizeof(Crew) && hosting()) {
         Crew in;
         std::memcpy(&in, data, sizeof in);
@@ -388,6 +515,16 @@ const DirectorHvtStatus* targets(bool take) {
     out = heardTargets.hvt;
     if (take) heardTargets.hvt.justMetThreshold = false;
     return &out;
+}
+void shareLine(const range::Line& line) {
+    const RangeLine out{Note::RangeLine, line};
+    NetLanSendBattle(&out, sizeof out);
+}
+void shareRange() {
+    if (!hosting() || !range::lan()) return;
+    Range out;
+    std::snprintf(out.setup, sizeof out.setup, "%s", range::next().encode().c_str());
+    NetLanSendBattle(&out, sizeof out);
 }
 void shareSupplyCall() {
     const Note call = Note::SupplyCall;

@@ -162,7 +162,8 @@ struct Setup : Group {
         }
         return out;
     }
-    std::string battle(bool aiGunner = false,int ally = 0) const {
+    // LAN: the whole platoon with its artillery, so that every player has a tank.
+    std::string battle(bool aiGunner = false,int ally = 0,bool lan = false) const {
         if (!valid()) return {};
         auto& map = sites[site];
         auto& e = enemies[enemy];
@@ -178,10 +179,12 @@ struct Setup : Group {
         std::snprintf(buf,sizeof buf,
             "TITLE: Proving Grounds\r\nBATTLEFIELD: %s %d %d 0 %d %d 0\r\n"
             "SIDE: 0\r\nMACHINE: 1\r\nRUNAI: RED\r\n"
-            "PLATOON: 104 %d %d 0 6 %d %d 1 2\r\nORDER_HALT:\r\n%s\r\n",
-            map.world,map.x,map.z,light.hour,light.preset,ox,oz,ox,oz,
+            "PLATOON: %d %d %d 0 %d %d %d 1 2\r\nORDER_HALT:\r\n%s\r\n",
+            map.world,map.x,map.z,light.hour,light.preset,lan ? 0 : 104,ox,oz,lan ? 0 : 6,ox,oz,
             aiGunner ? "ORDER_FIRE:" : "ORDER_HOLDFIRE:");
         std::string text=buf;
+        if (lan) text+="SUPPORT: 84 0 0 0 0 0 0 2 3\r\nSUPPORT: 85 0 0 0 0 0 0 2 9\r\n"
+                       "SUPPORT: 86 0 0 0 0 0 0 2 5\r\nSUPPORT: 87 0 0 0 0 0 0 2 1\r\n";
         if (ally) {
             std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 12\r\nORDER_HALT:\r\nORDER_FIRE:\r\n",
                           ally,map.x,map.z,(360-bearing)%360,map.x,map.z);
@@ -299,6 +302,17 @@ Outcome predict(int score, uint32_t mask, int killChance, int crewChance, Roll r
 
 void install();
 bool active();
+// Co-op practice. The host picks the setup, every PC runs with it and all of them share one hit feed.
+bool lan();
+const Setup& next(); // the setup on the panel
+bool beginLan(const Setup& s, bool host);
+void endLan();
+struct Line { uint32_t kind = 0; char text[224]{}; }; // kind: 0 no damage, 1 damaged, 2 destroyed, 3 event
+void hear(const Line& line);  // from another PC
+void follow(const Setup& s);  // the host changed protection, ammunition or fire
+void openPanel();
+void finish();   // host: end the exercise for everyone
+void testLive(); // LAN check: the host turns target protection off
 bool levelIraqRange();
 bool prepareBunkerDrill(void* vehicle);
 // Sound of an MG bunker, in campaign battles too.

@@ -784,7 +784,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     m1::range::Setup rangeSetup;
     rangeSetup.maneuver = true;
     bool rangeModal = false;
-    int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin
+    int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin, 6=LanRange
     std::string statusNote = settingsReplaced ? "Settings reset for v2.0. Check sound and controls." : "";
 
     // Async LAN browser / direct-IP probe state
@@ -1732,7 +1732,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         if (selLanIdx >= 0 && selLanIdx < static_cast<int>(snap.size())) {
                             const auto& pr = snap[selLanIdx];
                             const auto& adv = pr.advert;
-                            if (adv.hasCampaign) {
+                            if (adv.campaignMode == m1::netproto::PRACTICE)
+                                ImGui::TextColored(launcher::sand, "Practice range");
+                            else if (adv.hasCampaign) {
                                 ImGui::TextColored(launcher::sand, "%s  ·  Day %u %02u:00  ·  W/L %u/%u",
                                                    m1::netproto::TheaterLabel(adv),
                                                    unsigned(adv.day), unsigned(adv.hour),
@@ -1883,8 +1885,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                 ImGui::SetNextWindowSize({std::min(S(780),space.x-S(20)),std::min(S(690),space.y-S(20))},ImGuiCond_Appearing);
                 ImGui::SetNextWindowPos({space.x*.5f,space.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
                 if (ImGui::BeginPopupModal("Proving Grounds",&rangeModal,ImGuiWindowFlags_NoSavedSettings)) {
-                    ImGui::TextColored(launcher::sand,"SINGLE PLAYER    /    GUNNERY RANGE");
-                    ImGui::TextWrapped("In the game, choose Training, then Proving Grounds. This replaces the first training exercise for this session only.");
+                    ImGui::TextColored(launcher::sand,"GUNNERY RANGE    /    ALONE OR ON A LAN");
+                    ImGui::TextWrapped("Alone: choose Training, then Proving Grounds. On a LAN: pick a platoon with a campaign under way, wait for the others, then press START. Your campaign is not touched.");
                     // The launch buttons stay visible while the setup scrolls.
                     ImGui::BeginChild("##rangeSetup",{0,-(S(38)+ImGui::GetTextLineHeight()*2+ImGui::GetStyle().ItemSpacing.y*5)});
                     m1::range::controls(rangeSetup);
@@ -1894,6 +1896,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                     ImGui::BeginDisabled(!hasGame);
                     if (ImGui::Button("Launch with range enabled",{S(256),S(38)})) {
                         launchChoice = 3;
+                        running = false;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Host on LAN",{S(150),S(38)})) {
+                        launchChoice = 6;
                         running = false;
                     }
                     ImGui::EndDisabled();
@@ -1962,7 +1969,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
         if (!SetEnvironmentVariableA("M1TP2_RANGE", rangeSetup.encode().c_str())) return 1;
         return LaunchMainGame(dir) ? 0 : 1;
     }
-    if (launchChoice == 4) {
+    if (launchChoice == 4 || launchChoice == 6) {
+        if (launchChoice == 6 && (!SetEnvironmentVariableA("M1TP2_RANGE", rangeSetup.encode().c_str()) ||
+                                  !SetEnvironmentVariableA("M1TP2_LAN_RANGE", "1"))) return 1;
         SetEnvironmentVariableA("M1TP2_LAN_HOST", "1");
         return LaunchMainGame(dir) ? 0 : 1;
     }

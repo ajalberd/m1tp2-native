@@ -10,5 +10,6 @@ int attack(int from); // LAN field and support checks: next mission on the list,
 int support(); // what the LAN support check buys
 bool orders(); // LAN check of loads, extra points, rush repairs, reserves and the ammo truck
 void frame();
+void afterPractice();
 void afterPostBattle(const uint8_t* campaign);
 } // namespace m1::campaign_worker

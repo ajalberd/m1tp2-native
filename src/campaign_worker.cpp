@@ -1,15 +1,18 @@
 #include "campaign_worker.h"
+#include "campaign_coop.h"
 #include "coop_field.h"
 #include "campaign_director.h"
 #include "campaign_ui.h"
 #include "dynamic_campaign.h"
 #include "crew.h"
 #include "deployment.h"
+#include "proving_grounds.h"
 #include "vehicle_damage.h"
 #include "campaign_hud.h"
 #include "common.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "realistic_sight.h"
 #include "resupply.h"
 #include <windows.h>
 #include <SDL3/SDL.h>
@@ -43,6 +46,8 @@ int players=2, tank=1;
 bool casualty, field, hurts;       // field: play an attack, let Tank 2 break a bunker and take the objective
 int fieldStep, damageStep, supportStep;
 bool supports, ordered, rejoin, comeback, drives;
+int practice, practised, rangeStep; // practice ranges played before the campaign battles
+uint32_t savedFiles;
 int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
@@ -103,6 +108,18 @@ std::string pick(const std::vector<std::string>& v) {
 void selectDynamicFrontIfRequested();
 // Only timing is coordinated outside the game. All assignments and battle
 // data go through the stock Waiting Room and the native LAN transport.
+// The saved platoon and campaign files. A practice range must leave them alone.
+uint32_t saves() {
+    uint32_t h=2166136261u;
+    for (const char* name:{"pltrcd.dat","m1tp2_dynamic_campaign.bin","m1tp2_theater_state.bin","m1tp2_repairs.bin"}) {
+        FILE* f=std::fopen(damage::gameFile(name).c_str(),"rb");
+        h=(h^(f?1u:2u))*16777619u;
+        if (!f) continue;
+        for (int c;(c=std::fgetc(f))!=EOF;) h=(h^unsigned(c))*16777619u;
+        std::fclose(f);
+    }
+    return h;
+}
 int waitingRoom() {
     constexpr uint32_t site=0x40a134;
     Sleep(5);
@@ -164,8 +181,8 @@ int waitingRoom() {
     if (battle!=debriefs) fail("Missing host post-battle",site);
     if (debriefs==2) {
         dynamic::DynamicCampaignStore reloaded{};
-        if (!reloaded.load(damage::gameFile(dynamic::DynamicCampaignStore::kFileName).c_str()) ||
-            !reloaded.slots[0].valid || reloaded.slots[0].lastBattles!=2) fail("Strategic reload failed",site);
+        if (practised<2) if (!reloaded.load(damage::gameFile(dynamic::DynamicCampaignStore::kFileName).c_str()) ||
+            !reloaded.slots[0].valid || reloaded.slots[0].lastBattles!=2-practised) fail("Strategic reload failed",site);
         LogPrintf("[AUTOPILOT] Reloaded host campaign after two battles, tick=%d\n",reloaded.slots[0].clock.lastTick);
         LogPrintf("[AUTOPILOT] LAN complete (2 debriefs)\n");
         SetEvent(done);
@@ -173,6 +190,7 @@ int waitingRoom() {
     }
     LogPrintf("[AUTOPILOT] Start operation %d, %d players\n",debriefs+1,players);
     ++launches;
+    if (practice>practised) savedFiles=saves();
     return 2;
 }
 int answer(uint32_t site,const char* kind) {
@@ -464,6 +482,57 @@ void checkOrders(unsigned ticks) {
         if (n!=std::exchange(shown,n)) LogPrintf("[AUTOPILOT] t=%u Tank %d sees Tank 2 with %d rounds\n",ticks,tank,n);
     });
 }
+// The practice range: hits while the targets are protected, then live ones, from the host and from Tank 2.
+void checkRange(unsigned ticks) {
+    if (!range::lan()) return;
+    if (ticks<50) { rangeStep=0; return; }
+    if (!combatSeen) return;
+    auto reds=[](auto visit) {
+        const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+        for (int i=0;i<n;i++) {
+            const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+            if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1) continue;
+            const auto td=mem<uint32_t>(p+0x288);
+            if (td>=0x10000 && td<0x80000000 && (mem<uint32_t>(td+0x30)&0xc000)==0x4000 && mem<uint8_t>(td+0x30)) visit(p);
+        }
+    };
+    auto shoot=[&](int rounds) {
+        using Apply=void(__cdecl*)(uint32_t,uint32_t,int,int,int,int,int,int);
+        std::vector<uint32_t> ids;
+        reds([&](uint32_t p) { ids.push_back(mem<uint32_t>(p)); });
+        if (ids.size()) { reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(3); for (auto id:ids) TcSpotterWatch(int(id)); } // from the gunner's sight
+        for (auto id:ids) for (int i=0;i<rounds;++i) reinterpret_cast<Apply>(0x408fc0)(id,uint32_t(tank)<<24|0xffff,22,300,200,40,800*256,7);
+        for (const auto& s:bunker::sites) if (!s.friendly && !s.destroyed() && !host) coop::reportHit(s.id,23);
+        LogPrintf("[AUTOPILOT] Tank %d hits %d target(s)\n",tank,int(ids.size()));
+    };
+    if (rangeStep==0 && ticks>=700) {
+        rangeStep=1;
+        int count=0;
+        reds([&](uint32_t) { ++count; });
+        LogPrintf("[AUTOPILOT] Tank %d sees %d target(s), %d bunker(s), %d work(s)\n",tank,count,int(bunker::sites.size()),
+                  int(fieldworks::active.size()-std::min(fieldworks::fromMap,fieldworks::active.size())));
+        if (tank<=2) shoot(1);
+    } else if (rangeStep==1 && ticks>=900) {
+        rangeStep=2;
+        if (host) { // a hit on a wingman's tank, which is protected
+            using Apply=void(__cdecl*)(uint32_t,uint32_t,int,int,int,int,int,int);
+            blueSlots([&](uint32_t p,uint32_t,int slot) {
+                if (slot==players-1) reinterpret_cast<Apply>(0x408fc0)(mem<uint32_t>(p),0,43,300,200,40,800*256,7);
+            });
+            range::testLive();
+        }
+    } else if (rangeStep==2 && ticks>=1200) {
+        rangeStep=3;
+        if (tank==2) shoot(4);
+    } else if (rangeStep==3 && ticks>=1500) {
+        rangeStep=4;
+        int count=0,alive=0;
+        reds([&](uint32_t) { ++count; });
+        for (const auto& s:bunker::sites) alive+=!s.destroyed();
+        blueSlots([&](uint32_t,uint32_t td,int) { alive+=100*!!mem<uint8_t>(td+0x30); });
+        LogPrintf("[AUTOPILOT] Tank %d sees %d target(s) left, %d bunker(s), %d tank(s) of ours\n",tank,count,alive%100,alive/100);
+    }
+}
 void checkField(unsigned ticks) {
     if (!host && tank==2 && fieldStep<8 && ticks>=300u+100*fieldStep) {
         ++fieldStep;
@@ -543,6 +612,7 @@ void install() {
         comeback=GetEnvironmentVariableA("M1TP2_LAN_COMEBACK",text,sizeof text)!=0;
         rejoin=GetEnvironmentVariableA("M1TP2_LAN_REJOIN",text,sizeof text)!=0;
         ordered=GetEnvironmentVariableA("M1TP2_LAN_ORDERS",text,sizeof text)!=0;
+        practice=GetEnvironmentVariableA("M1TP2_LAN_RANGE",text,sizeof text) ? std::atoi(text) : 0;
         field|=ordered;
         supports=GetEnvironmentVariableA("M1TP2_LAN_SUPPORT",text,sizeof text)!=0;
         for (int i=0;i<3;++i) for (int k=0;k<players-1;++k) {
@@ -637,12 +707,20 @@ void frame() {
         }
         bailNext=now+(step==0 ? 100 : 300);
     }
+    if (practice) checkRange(now-startTick);
     if (field) checkField(now-startTick);
     if (ordered) checkOrders(now-startTick);
     if (supports) checkSupport(now-startTick);
     if (hurts) checkDamage(now-startTick);
     if (drives) checkDrive(now-startTick);
     if (now-startTick<unsigned(seconds)*100) return;
+    if (range::lan() && seconds>=20) {
+        if (!host) return; // the host ends it for everyone
+        ending=true;
+        LogPrintf("[AUTOPILOT] Ending practice %d for everyone\n",battle+1);
+        range::finish();
+        return;
+    }
     ending=true;
     auto hurt=pick(casualties), worn=pick(wear);
     int redToKill=std::atoi(pick(killRed).c_str());
@@ -680,6 +758,14 @@ void frame() {
     if (!lan) mem<int>(endDeadline)=-1; // allow MP end messages to propagate
 }
 
+void afterPractice() {
+    if (!on) return;
+    LogPrintf("[AUTOPILOT] Practice left the save files %s\n",saves()==savedFiles ? "alone" : "CHANGED");
+    ++battle;
+    ++practised;
+    if (practised>=practice) coop::setPractice(false); // then a campaign battle
+    requestDeployment();
+}
 void afterPostBattle(const uint8_t* campaign) {
     if (!on) return;
     if (lan && host && casualty && battle==0) {

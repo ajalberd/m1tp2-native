@@ -37,6 +37,7 @@ void RealisticSightDrawOverlay(int winW, int winH); // GPS data line (inside an 
 
 // TC spotter: watch the player's main-gun rounds so a line miss gets "Over!" / "Short!".
 void TcSpotterOnShot(int32_t shellId, int32_t shooterId, int32_t weapon);
+void TcSpotterWatch(int32_t vehicleId); // hit by our main gun: the crew calls the kill or the fire
 void TcSpotterOnImpact(const uint8_t* round, int32_t hitVehicleId); // before the impact resolves
 
 } // namespace m1

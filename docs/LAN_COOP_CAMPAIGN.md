@@ -32,6 +32,15 @@ does the same. The player takes over a living tank of the platoon from its AI cr
 ammo, damage and casualties. A player who comes back under the same name gets the old tank if it is alive.
 Whoever leaves on purpose stays in the Waiting Room until they press **Join**.
 
+### Practice range
+
+The host ticks **Practice range** on the *Co-op Platoon* panel, or starts with **Host on LAN** in the launcher's
+Proving Grounds window. **Set up...** changes the exercise. The next battle is then the range instead of a campaign
+operation. The host owns the targets and bunkers. Every PC shows the same hit feed (`RangeLine`) and follows the
+host's live settings (`Range`). Joining, leaving and coming back work as in a campaign battle. The platoon needs a
+campaign under way, because the stock game builds the battle from it. That record is copied first and put back
+afterwards, and nothing is saved.
+
 Only the host needs the campaign save. Co-op plays the **Dynamic** campaign; a host set to Original 1998
 is sent back to the Waiting Room.
 
@@ -58,10 +67,17 @@ NetPort = 47710         ; TCP session + UDP discovery port
 NetJoinAddress =        ; extra hosts to probe when joining, e.g. 10.0.0.5, 192.168.2.20:47710
 ```
 
-The native transport is always on and vehicles resync about every 2 seconds. The 1998 netcode sends a vehicle's state right away when its driver or gunner input
+The native transport is always on. The 1998 netcode sends a vehicle's state right away when its driver or gunner input
 changes or it fires (about 20 force-resync sites set `obj+0x14C = 0`). Between those events it
 dead-reckons and only re-broadcasts every 8–16 s, which suited 28.8k modems. On LAN the game
-re-broadcasts every 1.5–2.5 s (patched at `0x421D17`, `0x42C650`, `0x42D3AA`, `0x451061`).
+re-broadcasts every 1.5–2.5 s (patched at `0x421D17`, `0x42C650`, `0x42D3AA`, `0x451061`). A player's
+own tank goes out five times a second and every other vehicle on the move twice (`glide` in `src/coop_field.cpp`).
+
+The stock game rounds positions down to whole metres and moves a vehicle to each update at once. Now they
+go out in sixteenths of a metre, and the receiver spreads the difference in position, hull, turret and gun
+over the time to the next update (hooks at `0x457F5A` and `0x458014`). An error of more than 20 m, or 80 m
+for aircraft, is still corrected at once. The base for the small updates (`obj+0x618`) is a separate copy,
+so the shown position cannot upset them.
 
 ## How it works
 
@@ -249,8 +265,12 @@ support, has Tank 2 call every battery and flight, then plays a hold under enemy
 vehicles across PCs, then checks what each PC shows and what the campaign keeps. `--orders --seconds 75`
 covers loads, extra points, reserves, rush repairs and the ammo truck. `--drop-tank 2 --rejoin` restarts the
 killed client, which must get its tank back. `--leave-tank 3 --come-back` leaves early and returns from the lobby.
-`--drive --seconds 28` drives every player's tank with the keyboard. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
+`--range --seconds 20` makes the first battle a practice range, checks that every PC saw the same hits and that no save file
+changed, then plays a campaign battle. `--ranges 2` makes both of them practice.
+`--drive --seconds 28` drives every player's tank with the keyboard and checks that no other PC sees it jump. `--rough` turns
+smooth movement off to compare. On one PC the largest jump in a frame was 1.1 to 3.8 m with a 20 to 24 degree turret snap,
+and is now 0.05 to 0.22 m and under 0.6 degrees. `M1TP2_CAMPAIGN_DRIVE=1` does the same in `tools/run_campaign.py`.
 
 ## Roadmap
 
-- A long game between two or more real PCs. Every test so far runs copies of the game on one PC.
+- A long game with three or four real PCs. Two have been played. The automatic tests run copies of the game on one PC.

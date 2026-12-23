@@ -20,6 +20,8 @@ enum class Cue : uint8_t {
     Identified,    // gunner: "Identified tank!"
     Over,
     Short,
+    Kill,          // gunner "Target!", commander "Cease fire"
+    Burning,       // gunner: the target is on fire but not finished
     Remind,        // native M1TP2 crew clock-direction reminder ("Tank, right front!")
 };
 
@@ -33,6 +35,8 @@ inline const char* cueLabel(Cue c) {
         case Cue::Identified:    return "IDENTIFIED!";
         case Cue::Over:          return "OVER";
         case Cue::Short:         return "SHORT";
+        case Cue::Kill:          return "TARGET, CEASE FIRE";
+        case Cue::Burning:       return "BURNING";
         case Cue::Remind:        return "REMIND";
         default:                 return "";
     }
@@ -85,6 +89,8 @@ inline std::string cueClip(Cue c, int32_t type = -1, Round round = Round::None) 
         case Cue::Identified:    return std::string("V3001+") + kGunnerType[t];
         case Cue::Over:          return "over.wav";
         case Cue::Short:         return "short.wav";
+        case Cue::Kill:          return "V3007+V4016C";
+        case Cue::Burning:       return "burning.wav";
         default:                 return {};
     }
 }

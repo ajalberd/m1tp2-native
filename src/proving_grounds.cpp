@@ -1,6 +1,7 @@
 #include "bunker.h"
 #include "strongpoint.h"
 #include "coop_field.h"
+#include "campaign_coop.h"
 #include "fieldworks.h"
 #include "spatial_audio.h"
 #include "range_controls.h"
@@ -42,6 +43,8 @@ Entry history[128]{};
 unsigned hits, lethal, damaged, lines;
 
 void clearHistory() { hits = lethal = damaged = lines = 0; }
+bool lanOn, lanHost;
+Setup kept;             // a wingman's own setup, put back afterwards
 bool offline() { return !CampaignIsActive() && !NetLanSessionActive(); }
 bool live() { return active() && g_stats.inGlide3D && mem<int>(simStarted); }
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
@@ -75,6 +78,38 @@ uint32_t tankData(uint32_t p) {
     return valid(td) ? td : 0;
 }
 bool isAircraft(uint32_t p) { return valid(p) && (mem<int>(p+0x38) == 9 || mem<int>(p+0x38) == 14); }
+// Tank 1 to 4 of the players' platoon in co-op practice, 0 for anything else.
+int crewTank(uint32_t p) {
+    const auto td = lanOn ? tankData(p) : 0;
+    const int slot = td && (mem<unsigned>(td+0x30)&0xc000)==0x8000 ? mem<int>(td+0xe8) : 0;
+    return slot>=1 && slot<=4 ? slot : 0;
+}
+// A round is numbered by the PC that flies it. A wingman's PC flies nothing but its own tank's.
+uint32_t firedBy(uint32_t projectile) {
+    uint32_t found=0;
+    const int tank=lanOn ? int(projectile>>24) : 0;
+    if (tank>=2 && tank<=4) {
+        const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+        for (int i=0;i<n && !found;++i) if (auto p=mem<uint32_t>(addr::g_ObjectSlots+i*4); crewTank(p)==tank) found=p;
+    }
+    return found;
+}
+std::string label(uint32_t p) {
+    const int tank=crewTank(p);
+    return tank ? "Tank "+std::to_string(tank) : unitName(p);
+}
+void put(const Line& line) {
+    auto& e=history[lines++ % IM_ARRAYSIZE(history)];
+    e.danger=line.kind!=0;
+    std::snprintf(e.text,sizeof e.text,"%s",line.text);
+    if (line.kind<3) ++hits;
+    if (line.kind==2) ++lethal;
+    else if (line.kind==1) ++damaged;
+}
+void report(const Line& line) {
+    put(line);
+    if (lanOn) coop::shareLine(line);
+}
 // Vehicles, infantry and aircraft share the crew, side and weapon record.
 uint32_t unitData(uint32_t p) {
     if (!valid(p) || (mem<int>(p+0x38) != 1 && mem<int>(p+0x38) != 13 && !isAircraft(p))) return 0;
@@ -223,6 +258,32 @@ int __cdecl trainingListHook(int category) {
     return n;
 }
 
+void prepareSpawns() {
+    // Five -1 terminated unit slots at +8. beginSpawn swaps in each roster
+    // only while its own PLATOON line spawns. Groups can share a platoon
+    // row and carried infantry keeps the stock squads.
+    spawns.clear();
+    members.clear();
+    nextSpawn = 0;
+    if (!testBattle) for (auto& r : running.rosters()) {
+        Spawn s{r,{}};
+        std::memcpy(s.units,&mem<int>(0x4847e0+52*r.platoon+8),sizeof s.units);
+        if (r.unit) for (int i=0;i<5;++i) s.units[i] = i<r.count ? r.unit : -1;
+        spawns.push_back(s);
+    }
+}
+bool supportedTable() {
+    bool ok = deploy::spawnHooked() && running.valid();
+    auto check = [&](int which) {
+        auto& e = enemies[which];
+        uint32_t row = 0x4847e0 + 52*e.platoon;
+        ok &= mem<int>(row) == e.platoon && mem<int>(row+4) == (isFriendly(which) ? 0x8000 : 0x4000) && mem<int>(row+8) == e.first();
+    };
+    check(running.enemy);
+    for (auto& g : running.groups) check(g.enemy);
+    return ok;
+}
+
 // The stock training dispatcher synchronously loads the briefing, runs the
 // simulation and debriefs. Only the first range entry is ever substituted.
 void __cdecl train(int index) {
@@ -265,27 +326,9 @@ void __cdecl train(int index) {
             OverlayShowToast("Cannot write the Proving Grounds battle");
             return;
         }
-        // Five -1 terminated unit slots at +8. beginSpawn swaps in each roster
-        // only while its own PLATOON line spawns. Groups can share a platoon
-        // row and carried infantry keeps the stock squads.
         auto& enemy = enemies[running.enemy];
-        bool supported = deploy::spawnHooked() && running.valid();
-        auto check = [&](int which) {
-            auto& e = enemies[which];
-            uint32_t row = 0x4847e0 + 52*e.platoon;
-            supported &= mem<int>(row) == e.platoon && mem<int>(row+4) == (isFriendly(which) ? 0x8000 : 0x4000) && mem<int>(row+8) == e.first();
-        };
-        check(running.enemy);
-        for (auto& g : running.groups) check(g.enemy);
-        spawns.clear();
-        members.clear();
-        nextSpawn = 0;
-        if (!testBattle && supported) for (auto& r : running.rosters()) {
-            Spawn s{r,{}};
-            std::memcpy(s.units,&mem<int>(0x4847e0+52*r.platoon+8),sizeof s.units);
-            if (r.unit) for (int i=0;i<5;++i) s.units[i] = i<r.count ? r.unit : -1;
-            spawns.push_back(s);
-        }
+        const bool supported = supportedTable();
+        if (supported) prepareSpawns();
         if (!supported) {
             DeleteFileA(temp);
             OverlayShowToast("Unsupported platoon table. Range disabled.");
@@ -371,7 +414,62 @@ void shot(uint32_t shooter, uint32_t projectile, int weapon) {
     auto p = object(shooter);
     record("shot",p,p?object(mem<unsigned>(p+0x88)):0,projectile,weapon);
 }
-bool active() { return inTraining && offline(); }
+bool active() { return (inTraining && offline()) || (lanOn && NetLanSessionActive()); }
+bool lan() { return lanOn; }
+const Setup& next() { return setup; }
+bool beginLan(const Setup& s, bool host) {
+    endLan();
+    if (!available || !s.valid()) return false;
+    running = s;
+    if (host && !supportedTable()) return false;
+    kept = setup;
+    if (!host) setup = s;
+    lanOn = true;
+    lanHost = host;
+    if (host) prepareSpawns();
+    else { spawns.clear(); members.clear(); nextSpawn = 0; }
+    clearHistory();
+    started = leaving = coverPlaced = false;
+    m1::bunker::sites.clear();
+    if (!RadioRangeMissileHook(true)) LogPrintf("[RANGE] Missile launches unavailable in telemetry\n");
+    if (host) startLog(); // one log, on the PC that runs the targets
+    LogPrintf("[RANGE] Co-op practice, %s, setup %s\n",host?"host":"wingman",running.encode().c_str());
+    return true;
+}
+void endLan() {
+    if (!lanOn) return;
+    lanOn = false;
+    RadioRangeMissileHook(false);
+    if (csv) {
+        record("end");
+        std::fclose(csv);
+        csv = nullptr;
+    }
+    LogPrintf("[RANGE] Co-op practice over, %u impacts, %u damaged, %u destroyed\n",hits,damaged,lethal);
+    if (!lanHost) setup = kept;
+    spawns.clear();
+    members.clear();
+    m1::bunker::sites.clear();
+}
+void hear(const Line& line) { if (lanOn) put(line); }
+void follow(const Setup& s) {
+    if (!lanOn || lanHost) return;
+    for (auto* to : {&setup,&running}) {
+        to->protect = s.protect; to->targets = s.targets;
+        to->unlimited = s.unlimited; to->returnFire = s.returnFire;
+    }
+    LogPrintf("[RANGE] Host settings: players %s, targets %s, ammunition %s\n",s.protect?"protected":"live",
+              s.targets?"protected":"live",s.unlimited?"unlimited":"limited");
+}
+void openPanel() { panel = true; }
+void finish() {
+    coop::endForAll();
+    endBattle();
+}
+void testLive() {
+    setup.targets = running.targets = false;
+    coop::shareRange();
+}
 bool levelIraqRange() { return active() && !testBattle && running.site==0; }
 // The AI normally refuses to engage infantry with APFSDS. In the one-shot
 // scratch exercise keep its target acquisition and substitute the selected
@@ -392,7 +490,7 @@ const char* battleOverride() {
     // Each read of the battle file spawns the platoons from the top.
     nextSpawn = 0;
     members.clear();
-    return missionPath.c_str();
+    return lanOn ? nullptr : missionPath.c_str(); // in co-op the Director redirects the file
 }
 bool beginSpawn(int platoon) {
     if (!active() || nextSpawn >= spawns.size() || spawns[nextSpawn].order.platoon != platoon) return false;
@@ -465,15 +563,13 @@ void strikeBunker(uint32_t shelter,int ammo,unsigned round) {
     if (!active()) return strongpoint::bunkerStruck(shelter,light);
     bool breached=effect==bunker::Effect::Breach && !guarded;
     const char* event=s.destroyed()?"bunker_destroyed":breached?"bunker_damaged":"bunker_suppressed";
-    ++hits;
-    if (s.destroyed()) ++lethal;
-    else if (breached) ++damaged;
-    auto& entry=history[lines++ % IM_ARRAYSIZE(history)];
-    entry.danger=breached;
+    Line entry;
+    entry.kind=s.destroyed()?2:breached?1:0;
     char weapon[64]{};
     CombatAIWeaponName(ammo,weapon,sizeof weapon);
     std::snprintf(entry.text,sizeof entry.text,"%s > %s bunker  |  %s",weapon,s.reinforced?"AT":"MG",
         s.destroyed()?"destroyed":breached?"damaged, suppressed 8 s":light?"suppressed 4 s":"suppressed 8 s");
+    report(entry);
     LogPrintf("[RANGE] t=%u %s\n",now,entry.text);
     record(event,p,0,round,ammo);
 }
@@ -626,7 +722,8 @@ void onFrame() {
         auto p=object(mem<unsigned>(addr::g_PlayerVehicleId));
         if (p && valid(mem<unsigned>(p+0x288))) mem<int>(mem<unsigned>(p+0x288)+0x100)=1;
     }
-    updateBunkers();
+    const bool runsTargets = !lanOn || lanHost;
+    if (runsTargets) updateBunkers(); // a wingman's come from the host
     if (setup.unlimited) rearm();
     unsigned now = mem<unsigned>(addr::g_GameTicks);
     if (!started) {
@@ -637,7 +734,7 @@ void onFrame() {
         startTick = now;
         coverPlaced = false;
         started = true;
-        if (running.enemy==0 && running.drill()) vehicles([](unsigned p,unsigned td) {
+        if (runsTargets && running.enemy==0 && running.drill()) vehicles([](unsigned p,unsigned td) {
             if (forceOf(p) || mem<int>(p+0x74)!=34 || (mem<unsigned>(td+0x30)&0xc000)!=0x4000) return;
             // Native dismount command 0x42bd73 sends the carried groups
             // out and prevents automatic re-embarkation during the bypass.
@@ -659,8 +756,9 @@ void onFrame() {
             });
         }
     }
-    placeCover();
+    if (runsTargets) placeCover();
     elapsed = now-startTick;
+    if (!runsTargets) return;
     // At zero speed stock 0x41c563 steers to +98, initially north even
     // when the scenario sets a different facing. Keep halted red tanks
     // oriented on their assigned sector until a new movement order.
@@ -715,14 +813,18 @@ void onFrame() {
 
 Hit* currentHit() { return current; }
 bool protectedVehicle(uint32_t id) {
-    return active() && (id==mem<unsigned>(addr::g_PlayerVehicleId) ? setup.protect : setup.targets);
+    const bool player = id==mem<unsigned>(addr::g_PlayerVehicleId) || (lanOn && crewTank(object(id)));
+    return active() && (player ? setup.protect : setup.targets);
 }
 void damageEvent(uint32_t p,const char* event,uint32_t projectile) {
     if (!active()) return;
     record(event,p,0,projectile);
-    auto& e=history[lines++ % IM_ARRAYSIZE(history)];
-    e.danger=true;
-    std::snprintf(e.text,sizeof e.text,"%s  |  %s",unitName(p),event);
+    // The owner of a vehicle works out its damage. The others hear of it.
+    if (lanOn && mem<unsigned>(p)>>24!=(mem<unsigned>(addr::g_LocalMachineId)&0xff)) return;
+    Line e;
+    e.kind=3;
+    std::snprintf(e.text,sizeof e.text,"%s  |  %s",label(p).c_str(),event);
+    report(e);
 }
 void beginHit(Hit& h) {
     h.previous = current;
@@ -811,6 +913,7 @@ bool endHit(Hit& h, bool dead, uint32_t newBits) {
         zone = sides[h.zone%3];
     }
     uint32_t shooter = object(h.owner);
+    if (!shooter) shooter = firedBy(h.projectile);
     ++impacts;
     record("hit",shooter,h.vehicle,h.projectile,h.weapon,&h,zone);
     char weapon[48], dist[32] = "";
@@ -842,17 +945,15 @@ bool endHit(Hit& h, bool dead, uint32_t newBits) {
         description += " / ";
         description += h.protectedHit ? risks[int(h.detail.fire)] : "fire";
     }
-    ++hits;
-    Entry& entry = history[lines++ % IM_ARRAYSIZE(history)];
-    entry.danger = result.killed || result.bits || result.crew || h.detail.fire!=damage::Fire::None;
-    if (result.killed) ++lethal;
-    else if (entry.danger) ++damaged;
+    Line entry;
+    entry.kind = result.killed ? 2 : result.bits || result.crew || h.detail.fire!=damage::Fire::None;
     std::snprintf(entry.text,sizeof entry.text,"%s > %s  |  %s%s%s  |  %s  |  %s%s",
-                  unitName(shooter),unitName(h.vehicle),weapon,dist,h.splash ? " splash" : "",zone,
+                  label(shooter).c_str(),label(h.vehicle).c_str(),weapon,dist,h.splash ? " splash" : "",zone,
                   h.protectedHit ? "SIM: " : "",description.c_str());
+    report(entry);
     LogPrintf("[RANGE] t=%u %s (score=%d bits=%08X crew=%X)\n",mem<unsigned>(addr::g_GameTicks),
               entry.text,h.score,result.bits,result.crew);
-    return h.protectedHit && entry.danger;
+    return h.protectedHit && entry.kind;
 }
 
 namespace {
@@ -945,12 +1046,12 @@ void collectLabels(Project project) {
 }
 
 void menuItem() {
-    if (available && offline() && (active() || !g_stats.inGlide3D))
+    if (available && (offline() || NetLanSessionActive()) && (active() || !g_stats.inGlide3D))
         ImGui::MenuItem("Range", nullptr, &panel);
 }
 
 void draw(bool menu, int width, int height) {
-    if (!available || !offline() || (g_stats.inGlide3D && !active())) return;
+    if (!available || (!offline() && !NetLanSessionActive()) || (g_stats.inGlide3D && !active())) return;
     if (!menu) drawLabels(height);
     else tagCount = 0;
     auto showLines = [](unsigned maxLines) {
@@ -978,7 +1079,15 @@ void draw(bool menu, int width, int height) {
     ImGui::SetNextWindowPos({std::max(width*.5f,std::min(824.f,width-362.f)),height*.52f},ImGuiCond_Appearing,{.5f,.5f});
     ImGui::SetNextWindowSize({std::min(700.f,width-24.f),std::min(760.f,height-60.f)},ImGuiCond_Appearing);
     if (ImGui::Begin("Proving Grounds",&panel,ImGuiWindowFlags_NoSavedSettings)) {
-        if (!active()) {
+        const bool session = NetLanSessionActive(), guest = session && !NetLanIsHost();
+        if (session && !active()) {
+            if (guest) ImGui::TextWrapped("The host sets up the practice range.");
+            else {
+                bool on = coop::practiceNext();
+                if (ImGui::Checkbox("Next battle is a practice range",&on)) coop::setPractice(on);
+                ImGui::TextWrapped("Close this and press START in the Waiting Room. The campaign is not touched.");
+            }
+        } else if (!active()) {
             ImGui::Checkbox("Use Proving Grounds for the first Training mission",&armed);
             ImGui::TextWrapped("Choose Training, then the first gunnery range. This setting lasts until you close the game.");
         } else {
@@ -988,9 +1097,12 @@ void draw(bool menu, int width, int height) {
                 ImGui::SameLine();
                 ImGui::Text("+ %d group%s",int(running.groups.size()),running.groups.size()>1?"s":"");
             }
-            ImGui::TextDisabled("Terrain, time, orders and placement take effect on reset.");
+            ImGui::TextDisabled(guest ? "The host sets up the range." : session ? "Terrain, time, orders and placement take effect in the next battle."
+                                                                              : "Terrain, time, orders and placement take effect on reset.");
         }
+        ImGui::BeginDisabled(guest);
         controls(setup);
+        ImGui::EndDisabled();
         if (active() && (running.protect != setup.protect || running.targets != setup.targets ||
                          running.unlimited != setup.unlimited || running.returnFire != setup.returnFire)) {
             running.protect = setup.protect;
@@ -998,6 +1110,7 @@ void draw(bool menu, int width, int height) {
             running.unlimited = setup.unlimited;
             running.returnFire = setup.returnFire;
             record("settings");
+            if (lanOn) coop::shareRange();
         }
         ImGui::Checkbox("Show impact feed", &feed);
         ImGui::SameLine();
@@ -1005,7 +1118,12 @@ void draw(bool menu, int width, int height) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Training aid. Labels can reveal vehicles behind cover.");
         if (active() && csv) ImGui::TextDisabled("Recording to RangeLogs   /   %u shots   /   %u impacts",shots,impacts);
         if (live()) {
-            if (ImGui::Button("Reset range and apply setup")) {
+            if (session) {
+                if (!guest && ImGui::Button("End for everyone")) {
+                    finish();
+                    OverlayToggle();
+                }
+            } else if (ImGui::Button("Reset range and apply setup")) {
                 // Let the original loop perform its full teardown before re-entering training.
                 // Stock "end battle" computes the debrief data and schedules exit.
                 // Skip its ten-second countdown in this single-player exercise.
@@ -1013,11 +1131,12 @@ void draw(bool menu, int width, int height) {
                 restart = true;
                 OverlayToggle();
             }
-            ImGui::SameLine();
+            if (!guest) ImGui::SameLine();
             if (ImGui::Button("Rearm")) { rearm(); record("rearm"); }
             ImGui::SameLine();
             if (ImGui::Button("Clear feed")) clearHistory();
-            ImGui::TextDisabled("Continue through the debrief and briefing when resetting.");
+            ImGui::TextDisabled(!session ? "Continue through the debrief and briefing when resetting." :
+                                guest ? "You can leave and come back while the range is open." : "Everyone returns to the Waiting Room. Press START for the next setup.");
         }
         ImGui::SeparatorText("Impact history");
         ImGui::Text("%u impacts   /   %u damaged   /   %u lethal",hits,damaged,lethal);
