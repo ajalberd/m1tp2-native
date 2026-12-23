@@ -28,7 +28,7 @@ struct Field {
     struct Fort {
         uint32_t id;
         float x, y, z, fx, fz;
-        uint32_t reinforced, friendly, breaches, hitAt, stunned; // hitAt: ticks ago on the wire
+        uint32_t reinforced, friendly, breaches, hitAt, stunned, firingAt; // hitAt: ticks ago on the wire
     };
     struct Goal { uint32_t kind; int32_t type, gx, gz; uint32_t plain, done; char name[40]; };
 
@@ -62,7 +62,7 @@ struct Field {
         return true;
     }
 };
-static_assert(sizeof(Field) == 24 + 64 * 24 + 32 * 44 + 3 * 64);
+static_assert(sizeof(Field) == 24 + 64 * 24 + 32 * 48 + 3 * 64);
 struct Hit { Note note = Note::Hit; uint32_t shelter = 0; int32_t weapon = 0; };
 struct Shot { Note note = Note::Shot; float x = 0, z = 0; };
 struct Flash { Note note = Note::Flash; uint32_t id = 0; }; // a wingman's main gun fired
@@ -144,7 +144,7 @@ inline Field describe(uint32_t ground) {
     for (const auto& s : bunker::sites) {
         if (out.bunkers >= Field::maxBunkers) break;
         out.fort[out.bunkers++] = {s.id, s.base.x, s.base.y, s.base.z, s.fx, s.fz, s.reinforced, s.friendly,
-                                   uint32_t(s.breaches), s.lastHit, s.stunned};
+                                   uint32_t(s.breaches), s.lastHit, s.stunned, s.firingAt};
     }
     const auto& plan = objectives::planned;
     out.goals = uint32_t(plan.count);
@@ -183,7 +183,7 @@ void apply(const Field& in, uint32_t now, Struck struck) {
         const int breaches = was ? was->breaches : int(f.breaches);
         s.id = f.id; s.base = {f.x, f.y, f.z}; s.fx = f.fx; s.fz = f.fz;
         s.reinforced = f.reinforced; s.friendly = f.friendly; s.breaches = int(f.breaches);
-        s.stunned = f.stunned; s.lastHit = now - f.hitAt;
+        s.stunned = f.stunned; s.lastHit = now - f.hitAt; s.firingAt = f.firingAt;
         if (s.breaches > breaches) news.emplace_back(f.id, false);
         else if (was && !stunned && !s.destroyed() && s.suppressed(now)) news.emplace_back(f.id, true);
         bunker::sites.push_back(s);
@@ -202,6 +202,7 @@ void shareShot(float x, float z);
 // A main gun flash. Enemy crews see the shooter for a while at night.
 void shareFlash(uint32_t shooter);
 void shareHeavyGun(uint32_t shooter);
+bool heavyGunHeard(uint32_t shooter); // in the last eight seconds, from another PC
 void shareDamage(const damage::Report& r);
 void shareBurst(const Burst& b);
 void shareCall(const Call& c); // host

@@ -42,13 +42,14 @@ struct SpatialParams {
     float forwardDot = 1.f;
 };
 
+constexpr int32_t kSoundHeavyRound = 30; // one .50 cal round, cut from the three in hmg41.wav (sound 7)
 inline SpatialCategory SpatialClassifySound(int32_t soundIdx) {
     switch (soundIdx) {
         case 0: case 1: case 2: case 5: case 11: case 12: case 15: case 27:
             return SpatialCategory::HeavyBlast;
         case 3: case 10: case 28:
             return SpatialCategory::Missile;
-        case 4: case 6: case 7:
+        case 4: case 6: case 7: case kSoundHeavyRound:
             return SpatialCategory::Autocannon;
         case 8: case 9: case 25:
             return SpatialCategory::SmallArms;

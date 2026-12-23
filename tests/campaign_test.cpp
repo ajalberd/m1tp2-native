@@ -392,8 +392,8 @@ static void checkStrongpoints() {
         assert(want(0,13,500,false,false)<want(39,1,500,false,false) && want(0,13,500,true,false)<want(0,13,500,false,false));
         assert(!rifle(36) && !rifle(11) && rifle(66)->reach<rifle(67)->reach); // no rifles among AT weapons
         assert(risk(*rifle(67),100,0)>risk(*rifle(67),400,0) && risk(*rifle(67),200,10)<risk(*rifle(67),200,0) && risk(*rifle(67),20,0)<=.051f);
-        assert(sees(0)==reach && sees(1)<700 && sees(0,10)==reach/2 && sees(0,30)==reach/2);
-        assert(error(.7f,5,0)>3.9f*error(.7f,0,0) && error(.7f,10,0)>6.9f*error(.7f,0,0) && error(.1f,0,0)<error(1,0,0) && error(.7f,0,10)>error(.7f,0,0));
+        assert(sees(0)==reach && sees(1)<1100 && sees(0,10)==reach*.75f && sees(0,30)==reach*.75f);
+        assert(error(.7f,5,0)>1.7f*error(.7f,0,0) && error(.7f,10,0)>2.4f*error(.7f,0,0) && error(.1f,0,0)<error(1,0,0) && error(.7f,0,10)>error(.7f,0,0));
         auto about=[](uint32_t a,uint32_t b) { return std::abs(int(a-b))<1000; };
         assert(about(yaw({0,0,-100}),0) && about(pitch({0,0,-100}),0) && about(yaw({-100,0,0}),0x40000000u) && about(pitch({0,100,-100}),0x20000000u));
         auto still=lead({0,0,-600},{},{},1200), across=lead({0,0,-600},{10,0,0},{},1200), own=lead({0,0,-600},{10,0,0},{10,0,0},1200);
@@ -402,6 +402,13 @@ static void checkStrongpoints() {
     assert(effect(36,false)==Effect::Suppress && effect(36,true)==Effect::None);
     assert(effect(49,false)==Effect::Suppress && effect(49,true)==Effect::None && effect(65,true)==Effect::None);
     {
+        // The crew leaves a buttoned-up tank alone beyond 400 m and fires on for six seconds after a reason to.
+        Site quiet;
+        assert(quiet.holds(800,true,false,5000) && !quiet.holds(800,false,false,5000) && !quiet.holds(390,true,false,5000));
+        assert(!quiet.holds(800,true,false,5599) && quiet.holds(800,true,false,5600));
+        assert(!quiet.holds(800,true,true,7000) && quiet.holds(800,true,false,7600));
+        quiet.lastHit=8000;
+        assert(!quiet.holds(800,true,false,10999) && quiet.holds(800,true,false,11599));
         // Machine guns hold a crew down for four seconds and never cut a sabot stun short.
         Site s; s.id=1;
         s.strike(49,1000,false);
@@ -1573,7 +1580,7 @@ int main(int argc,char** argv) {
         take(1000);
         assert(fieldworks::active.size()==2 && bunker::find(s.id) && bunker::find(s.id)->reinforced && seen.empty());
         assert(fieldworks::reveal(1000,1100,1000) && !fieldworks::reveal(500,600,1000));
-        field.fort[0].stunned=1; field.fort[0].hitAt=5;
+        field.fort[0].stunned=1; field.fort[0].hitAt=5; field.fort[0].firingAt=77;
         take(1010); take(1020);
         assert(seen.size()==1 && seen[0].second && fieldworks::active.size()==2 && fieldworks::active[1].fired);
         field.fort[0].breaches=2;

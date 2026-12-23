@@ -1,4 +1,5 @@
 #include "coop_field.h"
+#include "spatial_audio.h"
 #include "campaign_coop.h"
 #include "common.h"
 #include "hit_feedback.h"
@@ -55,7 +56,7 @@ void shareOrder() {
         NetLanSendBattle(&t, sizeof t);
     }
 }
-struct Muzzle { uint32_t until = 0, changed = 0; int burst = 0; };
+struct Muzzle { uint32_t until = 0, changed = 0, heard = 0; int burst = 0; };
 std::unordered_map<uint32_t, Muzzle> muzzles; // machine guns of vehicles that other PCs run
 unsigned gunShots = 0, gunLit = 0;
 resupply::Status truck, supply; // as last sent, and as last heard
@@ -396,7 +397,11 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         HeavyGun in;
         std::memcpy(&in, data, sizeof in);
         if (hosting() && !theirs(in.id, from)) return;
-        muzzles[in.id].until = mem<uint32_t>(addr::g_GameTicks) + 20; // the next round follows after 16
+        auto& m = muzzles[in.id];
+        m.heard = mem<uint32_t>(addr::g_GameTicks);
+        m.until = m.heard + 20; // the next round follows after 10
+        if (const auto p = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(in.id); p >= 0x10000 && p < 0x80000000)
+            SpatialAudioPlayOneShot(kSoundHeavyRound, mem<int32_t>(p + 0x40), mem<int32_t>(p + 0x44) + 468, mem<int32_t>(p + 0x48));
         ++gunShots;
         if (hosting()) NetLanSendBattle(&in, sizeof in, from);
     } else if (note == Note::Damage && len == sizeof(Damage) && inBattle()) {
@@ -520,6 +525,10 @@ void shareHeavyGun(uint32_t shooter) {
     if (!NetLanSessionActive()) return;
     const HeavyGun out{Note::HeavyGun, shooter};
     NetLanSendBattle(&out, sizeof out);
+}
+bool heavyGunHeard(uint32_t shooter) {
+    const auto m = muzzles.find(shooter);
+    return m != muzzles.end() && m->second.heard && mem<uint32_t>(addr::g_GameTicks) - m->second.heard < 800;
 }
 void shareDamage(const damage::Report& r) {
     const Damage out{Note::Damage, r};

@@ -1208,13 +1208,22 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     // The .50 cal has a fixed 600 m setting. The commander sets the range to his own target.
     const bool heavy = int(a7) == tc_gun::weapon && Valid(s);
     if (heavy) a5 = uint32_t(tc_gun::range(shooterVeh, int(a5)));
+    const auto* fort = bunker::beltFed(a7) ? bunker::find(unsigned(g_currentShooter)) : nullptr;
+    if (fort && !fort->reinforced) {
+        static uint32_t seed = 0x2545f491;
+        auto off = [](float degrees) { // most rounds near the middle
+            auto draw = [] { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return int(seed % 2001) - 1000; };
+            return uint32_t(int((draw() + draw()) / 2000.f * degrees * 11930465.f));
+        };
+        a0 += off(bunker::scatter);
+        a1 += off(bunker::scatter * .6f);
+    }
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
     if (g_shellAllocated && Valid(s)) giveAway(s);
-    if (g_shellAllocated && heavy) coop::shareHeavyGun(uint32_t(g_currentShooter));
+    if (g_shellAllocated && heavy && uint32_t(g_currentShooter) == mem<uint32_t>(addr::g_PlayerVehicleId)) coop::shareHeavyGun(uint32_t(g_currentShooter));
     if (g_shellAllocated && damage::tankRound(int(a7))) coop::shareFlash(uint32_t(g_currentShooter));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
     // Its nested SpawnObject callback confirms the shot survived pool pressure.
-    const auto* fort = bunker::beltFed(a7) ? bunker::find(unsigned(g_currentShooter)) : nullptr;
     if (g_shellAllocated && fort)
         gunfire::pool.record(mem<uint32_t>(addr::g_GameTicks),g_currentShooter,13,a7,fort->barrel(2.37f,1.38f));
     else if (g_shellAllocated && !bunker::beltFed(a7))

@@ -20,6 +20,8 @@ inline Effect effect(int weapon,bool friendly) {
     if (weapon==22 || weapon==26) return Effect::Stun;                         // 120 mm sabot
     return (weapon>=1 && weapon<=7) || (weapon>=23 && weapon<=27) ? Effect::Breach : Effect::None;
 }
+// The gun shakes on its mount: half width of the fire in degrees, sideways. Up and down it is 0.6 of that.
+inline constexpr float scatter=.35f;
 inline constexpr bool beltFed(int weapon) { return weapon==67 || weapon==63; } // PKM, SAW
 
 // A stationary emplacement. Local +Z points through the firing slit.
@@ -33,9 +35,22 @@ struct Site {
     bool empty=false;
     float aim=0;         // gun direction from the slit axis, radians toward local +X
     unsigned aimedAt=0;
+    unsigned openUntil=0;              // fires on tanks beyond openRange until then
+    uint32_t firingAt=0, shotAt=0;     // the vehicle under fire, 0 between belts. The host shares it
+    unsigned threatAt=0;               // next chance to hit the commander of the player's own tank
     bool reloading(unsigned now) const { return reloadUntil && int32_t(reloadUntil-now)>0; }
     static constexpr int beltSize=100;
     static constexpr unsigned shotTicks=10, reloadTicks=400;
+    static constexpr int gunReach=1050;  // metres, so that one placed at 1000 fires. A gun on a fixed mount outranges the squad's, which stops at 625
+
+    // A machine gun does nothing to a buttoned-up tank but show where it stands. Beyond this distance the crew
+    // waits for something it can hurt: light vehicles, men, or a commander in his hatch.
+    static constexpr float openRange=400;
+    bool holds(float dist,bool armored,bool exposed,unsigned now) {
+        if (!armored) return false;
+        if (dist<=openRange || exposed || (lastHit && now-lastHit<3000)) openUntil=now+600;
+        return int32_t(openUntil-now)<=0;
+    }
 
     bool destroyed() const { return breaches >= (reinforced ? 2 : 1); }
     bool suppressed(uint32_t now) const { return stunned && now-lastHit < 800; }

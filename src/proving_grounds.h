@@ -34,7 +34,7 @@ inline constexpr Enemy enemies[] = {
 };
 inline constexpr bool isBunker(int enemy) { return enemy == 14 || enemy == 15; }
 // Farthest the bunker crews open fire, in 100 m cells.
-inline constexpr int bunkerReach(int enemy) { return enemy == 14 ? 6 : 7; }
+inline constexpr int bunkerReach(int enemy) { return enemy == 14 ? 10 : 7; }
 inline constexpr bool isInfantry(int enemy) { return enemy == 16; }
 inline constexpr bool onFoot(int enemy) { return enemy >= 14 && enemy <= 16; }
 inline constexpr bool isStatic(int enemy) { return isBunker(enemy) || (enemy >= 17 && enemy <= 19); }

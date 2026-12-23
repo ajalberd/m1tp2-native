@@ -7,6 +7,7 @@
 #include "forest_cover.h"
 #include "diagnostics.h"
 #include "overlay_ui.h"
+#include "patch.h"
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "spatial_audio.h"
@@ -15,7 +16,7 @@
 namespace m1::tc_gun {
 namespace {
 constexpr uint32_t burstRequest = 0x416780; // three rounds, as the trigger in the hatch view does
-constexpr int kYaw = 0x128, kPitch = 0x12c, kRounds = 0x130, kBurst = 0x134;
+constexpr int kYaw = 0x128, kPitch = 0x12c, kRounds = 0x130, kBurst = 0x134, kNext = 0x138;
 constexpr double degree = turn * .017453292519943295;
 
 struct Gun {
@@ -31,15 +32,16 @@ bool out = false;                    // his head is above the hatch
 uint32_t outAt = 0, duckFrom = 0, duckUntil = 0, usedAt = 0;
 int bursts = 0, ducks = 0;
 // What the crew says about the hatch. It waits for a gap in the radio traffic and is dropped if it comes too late.
-struct Call { const char* clip = nullptr; uint32_t until = 0; } call;
+struct Call { const char* clip = nullptr; uint32_t until = 0; bool answer = false; } call; // answer: to the J key, always given
 bool toldDown = false;               // he said that he is ducking, so he also says when he is back
 uint32_t toldAt = 0;
 constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * down = "tc_hit.wav";
-void say(const char* clip, uint32_t now) { call = {clip, now + 300}; }
+void say(const char* clip, uint32_t now, bool answer = false) { call = {clip, now + (answer ? 150 : 300), answer}; }
 void speak(uint32_t now) {
     if (!call.clip) return;
-    if (int32_t(call.until - now) < 0) { call = {}; return; }
-    if (SpeechCrewTalking(30) || SpatialAudioVoiceTicksLeft() > 0) return;
+    const bool late = int32_t(call.until - now) < 0;
+    if (late && !call.answer) { call = {}; return; }
+    if (!late && (SpeechCrewTalking(30) || (!call.answer && SpatialAudioVoiceTicksLeft() > 0))) return;
     LogPrintf("[TC GUN] Says %s\n", call.clip);
     SpatialAudioPlayVoiceFile(call.clip);
     call = {};
@@ -100,7 +102,7 @@ void pick(uint32_t me, uint32_t now, float seeing) {
     objects([&](uint32_t p, int type) {
         if (side(p) == side(me)) return;
         const float dist = length(gap(me, p));
-        if (dist < 15 || dist > seeing) return;
+        if (dist < 15 || dist > (type == 13 ? seeing * footReach / reach : seeing)) return;
         const auto id = mem<uint32_t>(p);
         float score = want(mem<int>(p + 0x74), type, dist, mem<uint32_t>(p + 0x88) == mem<uint32_t>(me), id == gun.target);
         if (score <= 0) return;
@@ -185,9 +187,18 @@ void smallArms(uint32_t me, uint32_t now, float lowVis) {
         if (type != 13 || side(p) == side(me) || shooters.size() >= 32) return;
         const auto id = mem<uint32_t>(p);
         for (const auto& s : shooters) if (s.id == id) return;
-        if (length(gap(me, p)) > 500 || (!bunker::sites.empty() && bunker::find(id))) return;
+        if (length(gap(me, p)) > rifle(67)->reach || (!bunker::sites.empty() && bunker::find(id))) return;
         shooters.push_back({id, now + 150 + random() % 250, 0, 0, nullptr}); // they have to notice him
     });
+    // A bunker's rounds are the game's own and go for the tank. Each second of them is one burst past his head.
+    for (auto& s : bunker::sites) {
+        if (!out || s.firingAt != mem<uint32_t>(me) || s.destroyed() || s.suppressed(now)) { s.threatAt = 0; continue; }
+        if (!s.threatAt) s.threatAt = now + 50 + random() % 100;
+        if (int32_t(now - s.threatAt) < 0) continue;
+        s.threatAt = now + 100;
+        const auto p = find(s.id);
+        if (p && alive(p)) underFire(me, now, *rifle(67), length(gap(p, me)), own);
+    }
     for (auto& s : shooters) {
         const auto p = find(s.id);
         if (!p || !alive(p)) { s.id = 0; continue; }
@@ -223,6 +234,22 @@ void smallArms(uint32_t me, uint32_t now, float lowVis) {
 }
 } // namespace
 
+// The stock gun fires 3 rounds 0.16 s apart and plays one recording of all three. Here every round has its own
+// sound, so what is heard matches what is fired. The other PCs play theirs when they hear of the round.
+void __cdecl roundSound(int, int x, int y, int z) { SpatialAudioPlayOneShot(kSoundHeavyRound, x, y, z); }
+void __cdecl noBroadcast(int, int, int, int) {}
+void install() {
+    constexpr uint8_t gap[] = {0x83, 0xc0, 0x10}, later[] = {0x8b, 0x1d, 0x64, 0xbe, 0x46, 0x00};
+    if (std::memcmp(reinterpret_cast<void*>(0x41691e), gap, sizeof gap) || std::memcmp(reinterpret_cast<void*>(0x4168b4), later, sizeof later) ||
+        mem<uint8_t>(0x4168dd) != 0xe8 || !InstallCallVerified(0x416905, 0x458900, reinterpret_cast<void*>(&noBroadcast))) {
+        LogPrintf("[TC GUN] Unknown gun code, rate of fire left alone\n");
+        return;
+    }
+    InstallCall(0x4168dd, reinterpret_cast<void*>(&roundSound)); // the 3D sound engine has already taken this call
+    const uint8_t faster = cycle, first = 0x60; // later rounds use the sound slot of the first one
+    WriteBytes(0x416920, &faster, 1);
+    WriteBytes(0x4168b6, &first, 1);
+}
 void nextHatch() {
     const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));
     if (!me) return;
@@ -231,12 +258,13 @@ void nextHatch() {
     LogPrintf("[TC GUN] Hatch setting %d\n", int(hatch));
     toldDown = false;
     if (g_cfg.commanderVoice && !g_cfg.audioMute) {
-        say(hatch == Hatch::Auto ? choosing : hatch == Hatch::Up ? popping : buttoning, mem<uint32_t>(addr::g_GameTicks));
+        say(hatch == Hatch::Auto ? choosing : hatch == Hatch::Up ? popping : buttoning, mem<uint32_t>(addr::g_GameTicks), true);
         return;
     }
     OverlayShowToast(hatch == Hatch::Auto ? "Commander: automatic. Comes up for targets, ducks under fire." :
                      hatch == Hatch::Up ? "Commander: up. He keeps firing and may be hit." : "Commander: down. The .50 cal stays silent.", 3500);
 }
+bool exposed() { return out; }
 void reset() {
     if (bursts) LogPrintf("[TC GUN] %d burst(s) of small arms at the commander, he ducked %d time(s)\n", bursts, ducks);
     shooters.clear();
@@ -323,10 +351,11 @@ void frame() {
     const bool laidPitch = swing(kPitch, uint32_t(std::clamp(int(pitch(aim)), int(-10 * degree), int(35 * degree))) + uint32_t(int(gun.pitch)));
     if (gun.visible) usedAt = now;
     if (!out || now - outAt < 80 || !laidYaw || !laidPitch || !gun.visible || now < gun.readyAt || mem<int>(td + kBurst) > 0) return;
+    if (int32_t(mem<uint32_t>(td + kNext) - now) > 0) return; // the gun ignores the trigger until then
     if (friendInWay(me, aim) || hidden(me, now)) return;
     reinterpret_cast<void(__cdecl*)(uint32_t)>(burstRequest)(me);
-    // Six or nine rounds, then he looks where they went.
-    if (++gun.bursts >= 2 + int(random() % 2)) {
+    // Nine or twelve rounds, then he looks where they went.
+    if (++gun.bursts >= 3 + int(random() % 2)) {
         gun.bursts = 0;
         gun.readyAt = now + 90 + random() % 110;
     }

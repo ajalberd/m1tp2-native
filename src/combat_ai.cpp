@@ -1,5 +1,7 @@
 #include "combat_ai.h"
 #include "bunker.h"
+#include "coop_field.h"
+#include "tc_gun.h"
 #include "proving_grounds.h"
 #include "crew.h"
 #include "vehicle_damage.h"
@@ -7,6 +9,7 @@
 #include "patch.h"
 #include "net_lan.h"
 #include "radio_chatter.h"
+#include <utility>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -343,6 +346,17 @@ static int32_t __cdecl Hook_HeloPostShotRetreat(void* heloVeh, int32_t x, int32_
     return reinterpret_cast<RetreatFn>(kHeloFindRetreat)(heloVeh, x, z);
 }
 
+// Whether the crew of an MG bunker leaves its present target alone for now.
+static bool NestHolds(bunker::Site& fort, uint32_t p, unsigned now) {
+    const auto id=mem<unsigned>(p+0x88);
+    const auto t=id?reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id):0;
+    if (!t || mem<int>(t+0x38)!=1) return false;
+    const auto cls=tc_spotter::classifyUnit(mem<int>(t+0x74),1);
+    auto d=[&](int o) { return float(mem<int>(t+o)-mem<int>(p+o))/256; };
+    return fort.holds(std::hypot(d(0x40),d(0x48)),cls==tc_spotter::TargetClass::Mbt || cls==tc_spotter::TargetClass::Ifv,
+                      id==mem<unsigned>(addr::g_PlayerVehicleId) ? tc_gun::exposed() : coop::heavyGunHeard(id),now);
+}
+
 // Both native vehicle AI updates call 0x416b50 with one object pointer.
 // Keep the real 16-round bursts and ammo checks. A tracking Shilka can
 // rescan between bursts without repeating the full initial search delay.
@@ -354,13 +368,24 @@ static void __cdecl UpdateGunner(uint32_t p) {
         auto td=mem<unsigned>(p+0x288);
         if (!td || !mem<uint8_t>(td+0x30) || !bunker::beltFed(mem<int>(td+0x34))) return update(p);
         unsigned now=mem<unsigned>(addr::g_GameTicks);
+        if (fort.shotAt && now-fort.shotAt>=100) fort.firingAt=fort.shotAt=0;
         if (fort.empty || fort.reloading(now) || range::holdFire(reinterpret_cast<void*>(p),false)) return;
         fort.reloadUntil=0;
         // Stock infantry waits 5-12 seconds between scans. This range gunner
         // remains on watch, retaining native acquisition, aim and line of sight.
         auto& next=mem<unsigned>(td+8);
         int before=mem<int>(td+0x4c);
+        auto& burst=mem<int>(td+0x74);
+        auto& cooldown=mem<unsigned>(p+(mem<int>(td+0xfc)?0x7e0:0x144));
+        if (NestHolds(fort,p,now)) {
+            burst=0; // looks for other targets meanwhile
+            if (int(cooldown-now)<20) cooldown=now+20;
+        }
+        // Crews open fire up to a quarter beyond the range in the weapon table. Only this gun gets the longer one.
+        auto& listed=mem<int>(kWeaponTableAddr+mem<int>(td+0x34)*kWeaponStride+8);
+        const int stock=std::exchange(listed,bunker::Site::gunReach*256*4/5);
         update(p);
+        listed=stock;
         int left=mem<int>(td+0x4c);
         if (left==before) {
             if (int(next-now)>40) next=now+40;
@@ -368,8 +393,8 @@ static void __cdecl UpdateGunner(uint32_t p) {
         }
         // FireWeapon decrements actual ammunition and its per-actor burst
         // counter. Never modify the shared PKM row or replenish ammunition.
-        auto& burst=mem<int>(td+0x74);
-        auto& cooldown=mem<unsigned>(p+(mem<int>(td+0xfc)?0x7e0:0x144));
+        fort.firingAt=mem<unsigned>(p+0x88);
+        fort.shotAt=now;
         fort.empty=left<=0;
         burst=fort.empty?0:left%bunker::Site::beltSize;
         if (burst) {
