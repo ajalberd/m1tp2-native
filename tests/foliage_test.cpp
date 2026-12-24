@@ -1199,12 +1199,25 @@ static void checkDamage() {
         {   // Laid, then looking elsewhere: one reminder after the grace period, silent re-lay.
             Tracker t{};
             assert(t.update(100, true, 42, 2.f, aligned) == Cue::None && aligned);
-            assert(t.update(200, true, 42, 2.f, aligned) == Cue::Identified);
+            assert(t.update(200, true, 42, 2.f, aligned) == Cue::None); // nobody called it, so there is nothing to answer
             assert(t.update(300, true, 42, 25.f, aligned) == Cue::None && !aligned);
             assert(t.update(880, true, 42, 25.f, aligned) == Cue::None);
             assert(t.update(920, true, 42, 25.f, aligned) == Cue::Remind);
             assert(t.update(2000, true, 42, 25.f, aligned) == Cue::None);
             assert(t.update(2100, true, 42, 2.f, aligned) == Cue::None && aligned);
+        }
+        {   // "Identified" once for each vehicle the commander calls, and never twice within 20 s.
+            Tracker t{};
+            auto lay = [&](uint32_t now, uint32_t id) { // called at 30 degrees, then laid on
+                t.update(now, true, id, 30.f, aligned);
+                int n = 0;
+                for (uint32_t k = now + 200; k < now + 600; k += 2) n += t.update(k, true, id, 0.f, aligned) == Cue::Identified;
+                return n;
+            };
+            assert(lay(1000, 42) == 1 && lay(4000, 43) == 1);
+            assert(lay(5000, 44) == 0);                       // too soon after the last one
+            assert(lay(8000, 42) == 0 && lay(12000, 43) == 0); // the same tanks again
+            assert(lay(15000, 45) == 1);
         }
         // Fire command wording: keep a suitable selected round, else the best one carried.
         assert(pickRound(1, Round::Heat, 7u) == Round::Sabot && pickRound(1, Round::Staff, 15u) == Round::Staff);
@@ -2869,6 +2882,11 @@ static void checkCombatAI() {
         assert(OpforLowVisFactor(8,  false) == 0.55f);        // Deep twilight
         assert(OpforLowVisFactor(11, false) == 0.55f);        // Sandstorm
         assert(OpforLowVisFactor(10, true)  == 1.0f);         // Full night
+
+        // The IVIS map: the line reports what is in front of it, not a garrison 5 km out.
+        assert(ReportsToMap(false, false, 2900.f) && !ReportsToMap(false, false, 3600.f));
+        assert(ReportsToMap(true, false, 3900.f) && !ReportsToMap(true, false, 5100.f));
+        assert(ReportsToMap(false, true, 7000.f)); // aircraft are still called at any range
 
         NightSpotContext c{};
         c.lowVisFactor = 1.0f; c.observerIsOpfor = true; c.distM = 1100.f;

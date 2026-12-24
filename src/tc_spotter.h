@@ -302,6 +302,11 @@ struct Tracker {
     bool     everOn         = false;     // true once gunner has settled on targetId
     bool     saidIdentified = false;
     bool     remindedOff    = false;
+    // "Identified" answers the commander: only for a vehicle he called, once each, and not back to back.
+    struct Heard { uint32_t id = 0; bool answered = false; };
+    Heard    heard[16]{};
+    uint32_t heardNext      = 0;
+    uint32_t lastIdentified = 0;
 
     static constexpr float    kMaxCalloutRangeM    = 2500.0f; // visual TC identification range
     static constexpr float    kOnDeg               = 3.5f;
@@ -322,6 +327,7 @@ struct Tracker {
     static constexpr uint32_t kCallGapTicks        = 60u;
     static constexpr uint32_t kFlipGapTicks        = 120u;
     static constexpr uint32_t kIdentifiedDelayTicks = 90u;
+    static constexpr uint32_t kIdentifiedGapTicks = 2000u;
     static constexpr uint32_t kStaleTicks          = 150u;    // a cue the crew talked over is dropped
     static constexpr uint32_t kOffTargetGraceTicks = 600u;
     static constexpr uint32_t kFarOffGraceTicks    = 300u;
@@ -396,7 +402,16 @@ struct Tracker {
 
 private:
     bool gap(uint32_t now, uint32_t ticks) const { return lastCallTick == 0 || now - lastCallTick >= ticks; }
-    Cue speak(uint32_t now, Cue c) { lastCallTick = now; lastSpoken = c; return c; }
+    Cue speak(uint32_t now, Cue c) {
+        lastCallTick = now; lastSpoken = c;
+        if (targetId && (c == Cue::Target || c == Cue::TraverseLeft || c == Cue::TraverseRight) && !called())
+            heard[heardNext++ % 16] = {targetId, false};
+        return c;
+    }
+    Heard* called() {
+        for (auto& h : heard) if (h.id == targetId) return &h;
+        return nullptr;
+    }
     float onLead() const { return std::clamp(closingDps * kOnLeadSec, kOnDeg, kOnMaxDeg); }
 
     // Short time-critical words talk over our own "Traverse", never over the crew or a fire command.
@@ -448,6 +463,10 @@ private:
         if (everOn && !saidIdentified && held >= kIdentifiedDelayTicks && voice == Voice::Idle &&
             gap(now, kCallGapTicks)) {
             saidIdentified = true;
+            auto* h = called();
+            if (!h || h->answered || (lastIdentified && now - lastIdentified < kIdentifiedGapTicks)) return Cue::None;
+            h->answered = true;
+            lastIdentified = now;
             return speak(now, Cue::Identified);
         }
         return Cue::None;

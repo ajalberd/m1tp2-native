@@ -42,6 +42,7 @@ void testFire(unsigned vehicle,Fire kind);
 // from hits stays on, but does not put this fire out.
 bool canDrill(uint32_t id);
 void drill(uint32_t id,Fire kind,bool bail);
+void throwTrack(uint32_t id); // practice range too, to try the repair
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);
 // Campaign autopilot only: trigger native vehicle destruction via 0x408FC0.

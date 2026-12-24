@@ -52,6 +52,7 @@ uint32_t savedFiles;
 int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
+bool drillRun; // order halted wingmen to move
 int holdRun; // 1: only shoot up the garrison ahead of a hold, 2: win and take it
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
 bool started, ending;
@@ -648,6 +649,33 @@ void checkHold(unsigned ticks) {
     ++step;
 }
 
+// Halt the wingmen as a player does, then give each a battle drill 300 m away.
+void checkDrill(unsigned ticks) {
+    static int step;
+    static int fromX[4],fromZ[4];
+    if (ticks<300) step=0;
+    if (!drillRun || step>3 || ticks<400u+(step==3 ? 3400u : step==2 ? 420u : 400u*step)) return;
+    using Order=void(__cdecl*)(unsigned,int,int,unsigned,int,int,int,int);
+    blueSlots([&](uint32_t p,uint32_t,int slot) {
+        if (slot<0 || slot>3 || mem<unsigned>(p)==mem<unsigned>(addr::g_PlayerVehicleId)) return;
+        const auto id=mem<unsigned>(p);
+        const int px=mem<int>(p+0x40), pz=mem<int>(p+0x48);
+        if (step==0) {
+            reinterpret_cast<Order>(0x457740)(id,0x4b,0,mem<unsigned>(p+0x4c),0,0,0,0);
+            reinterpret_cast<void(__cdecl*)(unsigned,int,int,int)>(0x419630)(id,3,px,pz); // S
+        }
+        if (step==1) {
+            fromX[slot]=px; fromZ[slot]=pz;
+            LogPrintf("[AUTOPILOT] Drill for tank %d, speed order %d\n",slot+1,mem<int>(p+0x3d0));
+            reinterpret_cast<void(__cdecl*)(unsigned,int,int,int)>(0x4195a0)(id,0x36,px,pz+300*256);
+        }
+        if (step==2 && slot==3) mem<int>(p+0x3d0)=3; // as the stock game leaves it, to compare
+        if (step==3) LogPrintf("[AUTOPILOT] Tank %d moved %.0f m on the drill, speed order %d\n",slot+1,
+                               std::hypot(double(px-fromX[slot]),double(pz-fromZ[slot]))/256,mem<int>(p+0x3d0));
+    });
+    ++step;
+}
+
 bool wanted() {
     return GetFileAttributesA(".campaign-worker")!=INVALID_FILE_ATTRIBUTES &&
            GetEnvironmentVariableA("M1TP2_CAMPAIGN_SCRIPT",nullptr,0);
@@ -716,6 +744,7 @@ void install() {
         if (!done) ExitProcess(2);
     }
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
+    drillRun=GetEnvironmentVariableA("M1TP2_CAMPAIGN_DRILL",text,sizeof text)!=0;
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLD",text,sizeof text)) holdRun=std::atoi(text);
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_BAIL",text,sizeof text)) {
         bailAt=std::max(1,std::atoi(text));
@@ -777,6 +806,7 @@ void frame() {
         });
     }
     checkHold(now-startTick);
+    checkDrill(now-startTick);
     if (bailAt && now-startTick>=unsigned(bailAt)*100 && now>=bailNext) {
         static int press;
         const unsigned player=mem<unsigned>(addr::g_PlayerVehicleId);

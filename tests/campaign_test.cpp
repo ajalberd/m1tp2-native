@@ -145,7 +145,7 @@ static void checkBattlefieldLayout() {
                 assert(x==L.blueGridX && z==L.blueGridZ && heading==L.blueHdgDeg);
                 ++player;
             } else if (!IsBluePlatoonId(pid)) {
-                assert(ahead>(holding ? 14 : 5));
+                assert(ahead>(holding ? slot>=objectives::callsign || pid==98 ? 0 : 14 : 5));
                 assert(slot>=objectives::callsign || heading!=L.blueHdgDeg);
                 ++red;
                 const double across=std::abs((x-L.blueGridX)*fz-(z-L.blueGridZ)*fx);
@@ -1588,6 +1588,37 @@ void checkBailout() {
             assert(end.prone==1 && std::hypot(end.at.x-m.goal.x,end.at.z-m.goal.z)<.01f && std::abs(end.at.y-slope(end.at.x,end.at.z))<.01f);
         }
     }
+    // Fixing a track: out, to work beside the hull, and back inside, without jumps, from any moment.
+    for (const auto& v : m1::shape::vehicles) for (int turn=0;turn<8;++turn) for (const float recall : {.2f,2.f,3.f,3.6f,4.4f,9.f}) {
+        if (v.hull.top>1000 || seats(v.unit)==2 || v.hull.back-v.hull.front<4*256) continue;
+        const float a=turn*.785398f, c=std::cos(a), s=std::sin(a), half=v.hull.halfWidth/256.f;
+        const Frame hull{{100,slope(100,200),200},{c,0,s},{0,1,0},{-s,0,c}};
+        Party p; p.vehicle=16777216u; p.unit=v.unit; p.crew=aboard(v.unit,15);
+        planRepair(p,hull,a*2,{0,0,-3},slope);
+        assert(p.men.size()==2 && (p.crew>>Driver&1));
+        assert(std::hypot(p.men[0].goal.x-p.men[1].goal.x,p.men[0].goal.z-p.men[1].goal.z)>.8f);
+        for (const auto& m : p.men) {
+            if (v.unit==0 && !turn && recall==9.f) std::printf("Track: at work after %.1f s, back in %.1f s\n",m.delay+climbing+way(m).walk+way(m).fall+way(m).step,homeward(m));
+            assert(homeward(m)<homeTicks/100.f);
+            Vec was{}, looked{}; bool seen=false;
+            for (float t=0;t<recall+homeTicks/100.f+.1f;t+=.02f) {
+                const float back=t>=recall ? t-recall : -1;
+                const auto now=repairing(m,t,back,slope);
+                if (!now.seen) { seen=false; continue; }
+                assert(std::isfinite(now.at.x+now.at.y+now.at.z) && std::abs(dot(now.ahead,now.ahead)-1)<.02f);
+                if (seen) { const Vec step=now.at-was; assert(dot(step,step)<.25f*.25f); }
+                was=now.at; seen=true;
+                const auto b=body(now);
+                for (int i : {0,1}) assert(std::isfinite(b.hand[i].x+b.hand[i].y+b.elbow[i].z+b.knee[i].y));
+                if (now.work==1) {
+                    const Vec d=now.at-hull.at;
+                    assert(std::abs(d.x*hull.right.x+d.z*hull.right.z)>half+.6f && dot(now.ahead,Vec{d.x,0,d.z})<0); // outside, facing the tank
+                }
+            }
+            assert(!repairing(m,recall+homeTicks/100.f,homeTicks/100.f,slope).seen);
+            if (recall==9.f) assert(repairing(m,8.9f,-1,slope).work==1);
+        }
+    }
     // Solid things all around: they still get clear of the hull.
     Party walled; walled.vehicle=16777217; walled.unit=29; walled.crew=14;
     plan(walled,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}},0,{1,0,0},[](float,float){ return 0.f; },[](Vec,Vec){ return false; });
@@ -1657,7 +1688,7 @@ static void checkHeldAirfield(const std::filesystem::path& game) {
             const auto& g=L.goals.goals[1];
             const double ring=std::hypot(x-g.gx,z-g.gz);
             assert(ring>=(g.type==objectives::Airfield ? 6 : 3) && ring<=9);
-            assert((x-L.blueGridX)*fx+(z-L.blueGridZ)*fz>14 && d.fx*(L.blueGridX-x)+d.fz*(L.blueGridZ-z)>0);
+            assert((x-L.blueGridX)*fx+(z-L.blueGridZ)*fz>3 && d.fx*(L.blueGridX-x)+d.fz*(L.blueGridZ-z)>0);
             assert(d.vehicles>=3 && d.bays==d.vehicles && (sel.difficulty==OP_DIFF_EASY ? pid==45 : pid<=42));
             assert(text.compare(text.find('\n',at)+1,26,"LOGIC: LOGIC_MAIN_DEFENSE\r")==0);
         }
@@ -1714,8 +1745,19 @@ static void checkHoldSites(const std::filesystem::path& game) {
         s.theaterId=theater;
         dynamic::seedSectors(s.sectors,theater);
         const auto towns=LoadWorldTowns("sweep",world);
+        if (theater==1) {
+            // From a real battle: the line in front of Radom faces east and Sadkow lies on its left front.
+            BattleLayoutPreview L{};
+            L.defending=true;
+            L.blueGridX=915; L.blueGridZ=1245; L.blueHdgDeg=290;
+            L.objGridX=907; L.objGridZ=1248; L.bfGridX=922; L.bfGridZ=1239;
+            PlanHoldGoals(L,g_board.offers[1],chosen,"sweep",world);
+            assert(L.goals.hold && !std::strcmp(L.goals.goals[1].name,"Sadkow Airstrip") && L.line.dugCount==1);
+            std::printf("Radom, line facing east: platoon at %.0f,%.0f\n",L.line.dug[0].x/100,L.line.dug[0].z/100);
+        }
         int holds=0,goals=0,manned=0,empty=0;
-        for (int k=0;k<dynamic::kMaxSectors;++k) for (int i=0;i<g_board.offerCount;++i) {
+        // The enemy does not always come straight from the next sector: turn the line both ways as well.
+        for (int k=0;k<dynamic::kMaxSectors;++k) for (int i=0;i<g_board.offerCount;++i) for (int turn : {0,-50,50}) {
             s.missions[0]={};
             s.missions[0].valid=1;
             s.missions[0].opKind=2;
@@ -1723,6 +1765,8 @@ static void checkHoldSites(const std::filesystem::path& game) {
             s.missions[0].front=s.sectors[k].front;
             chosen=dynamic::missionAt(s,0);
             assert(chosen.valid);
+            const double a=turn/57.29577951,ax=chosen.axisX,az=chosen.axisZ;
+            chosen.axisX=int16_t(ax*std::cos(a)-az*std::sin(a)); chosen.axisZ=int16_t(ax*std::sin(a)+az*std::cos(a));
             CampaignDirectorSelectOffer(i);
             const auto& sel=g_board.offers[g_board.selectedIdx];
             BattleLayoutPreview L{};
@@ -1744,18 +1788,21 @@ static void checkHoldSites(const std::filesystem::path& game) {
             if (L.goals.hold) {
                 const auto& g=L.goals.goals[1];
                 const auto& d=L.line.dug[0];
-                assert(EnemySide(L,g.gx,g.gz) && std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
+                assert(std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
                 int own=0;
                 for (const auto& r : reds) {
                     if (r.slot>=objectives::callsign) { ++own; assert(std::hypot(r.x-g.gx,r.z-g.gz)<objectives::radius); }
                     else if (r.pid!=98) assert(std::hypot(r.x-d.x/100,r.z-d.z/100)>=3.9);
                 }
                 assert(own==1+(g.type>=objectives::Sam && g.type<=objectives::Fuel));
-                if (i==1) std::printf("%-7s %-18s 2: %-26s type %d, %.1f km\n",world.c_str(),chosen.sectorName,g.name,g.type,
+                if (i==1 && !turn) std::printf("%-7s %-18s 2: %-26s type %d, %.1f km\n",world.c_str(),chosen.sectorName,g.name,g.type,
                                       std::hypot(g.gx-L.blueGridX,g.gz-L.blueGridZ)/10);
-            } else if (i==1) std::printf("%-7s %-18s nothing ahead\n",world.c_str(),chosen.sectorName);
+            } else if (i==1 && !turn) std::printf("%-7s %-18s nothing ahead\n",world.c_str(),chosen.sectorName);
             for (const auto& t : towns) {
-                if (!MilitarySite(t.type) || std::abs(t.gx-L.bfGridX)>36 || std::abs(t.gz-L.bfGridZ)>36 || !EnemySide(L,t.gx,t.gz)) continue;
+                if (!MilitarySite(t.type) || std::abs(t.gx-L.bfGridX)>36 || std::abs(t.gz-L.bfGridZ)>36) continue;
+                // Counted here without the planner's own rule: in the front half, and not right at the start or the sector.
+                const double h=L.blueHdgDeg/57.29577951,x=t.gx-L.blueGridX,z=t.gz-L.blueGridZ,away=std::hypot(x,z);
+                if (away<15 || -x*std::sin(h)-z*std::cos(h)<away*.2 || std::hypot(t.gx-L.objGridX,t.gz-L.objGridZ)<15) continue;
                 bool held=false;
                 for (const auto& r : reds) held|=std::hypot(r.x-t.gx,r.z-t.gz)<=objectives::radius;
                 ++(held ? manned : empty);

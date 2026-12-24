@@ -64,7 +64,7 @@ const char* unitName(uint32_t p) {
 }
 
 unsigned autoSeconds;
-bool testFires, testBail, testDrive, testSabot, sabotFired, holdBlue;
+bool testFires, testBail, testRepair, testDrive, testSabot, sabotFired, holdBlue;
 unsigned driveStep;
 int testAlly;
 bool testCampaign, testBattle, coverPlaced;
@@ -278,6 +278,7 @@ void initWorker() {
     testDrive=GetEnvironmentVariableA("M1TP2_RANGE_DRIVE",nullptr,0)!=0;
     testFires=GetEnvironmentVariableA("M1TP2_RANGE_FIRES",nullptr,0)!=0;
     testBail=GetEnvironmentVariableA("M1TP2_RANGE_BAIL",nullptr,0)!=0;
+    testRepair=GetEnvironmentVariableA("M1TP2_RANGE_REPAIR",nullptr,0)!=0;
     g_cfg.fullscreen = g_cfg.vsync = false;
     g_cfg.skipIntro = g_cfg.disableJoystick = true;
     g_cfg.windowWidth = 1280;
@@ -819,6 +820,11 @@ void onFrame() {
         });
         damage::drill(mem<unsigned>(addr::g_PlayerVehicleId),damage::Fire::Contained,false);
     }
+    if (testRepair && elapsed>=200) {
+        testRepair=false;
+        damage::throwTrack(mem<unsigned>(addr::g_PlayerVehicleId));
+        damage::requestTrackRepair();
+    }
     if (testDrive && driveStep<4 && elapsed>=200+driveStep*550) {
         // Two presses in the same pump expose overwritten movement orders.
         constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_N,SDL_SCANCODE_S,SDL_SCANCODE_N};
@@ -1132,6 +1138,10 @@ static void drillControls() {
     ImGui::SameLine();
     ImGui::BeginDisabled(!enemy || !damage::canDrill(enemy));
     if (ImGui::Button("Enemy crew bails out")) damage::drill(enemy,damage::Fire::None,true);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!crew || !mem<uint8_t>(crew+0x30) || !damage::canDrill(own));
+    if (ImGui::Button("Throw my track")) { damage::throwTrack(own); OverlayShowToast("Track thrown. Ctrl+R sends two men out to fix it",5000); }
     ImGui::EndDisabled();
     ImGui::TextDisabled(NetLanSessionActive() && !NetLanIsHost() ? "Only the host can do this to the enemy." :
                                                                    "Works on protected vehicles too. Close F12 to watch.");

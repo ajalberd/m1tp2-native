@@ -230,6 +230,15 @@ inline float OpforLowVisFactor(int32_t skyPreset, bool isNightFlag, float fogSta
     return 0.0f;                                              // Clear daylight
 }
 
+// How far off a friendly vehicle may be and still put an enemy on the IVIS map. The stock game reported anything
+// in clear view out to 8 km, so one tank on a rise or a helicopter marked targets far behind the front.
+// Crews still see and engage at their own ranges.
+inline constexpr float kGroundReportM = 3500.0f;
+inline constexpr float kAirReportM    = 4000.0f;
+inline bool ReportsToMap(bool observerIsAir, bool targetIsAir, float distM) {
+    return targetIsAir || distM <= (observerIsAir ? kAirReportM : kGroundReportM);
+}
+
 struct NightSpotContext {
     float lowVisFactor    = 0.f;   // 0=day, 0.25=dawn/overcast, 0.55=twilight/sandstorm, 1.0=full night
     bool  observerIsOpfor = false;

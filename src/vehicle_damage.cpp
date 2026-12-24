@@ -33,6 +33,7 @@ struct Vehicle {
     int strikes{};
     unsigned adjustedReload{};
     bool lost{}, abandoned{};
+    bool outside{};     // two of the crew are at the track
     int crew[4]{};      // as they left an abandoned vehicle
     unsigned leaveAt{}; // the crew gives up a vehicle that is out of action
     unsigned leftAt{};
@@ -145,6 +146,7 @@ void share(const Vehicle& s) {
         r.age=now()-s.leftAt;
         for (int j=0;j<4;j++) if (s.crew[j]!=-1) r.spare|=1u<<j; // who got out
     }
+    else if (s.outside) r.spare=16u|15u;
     std::memcpy(r.spent,s.panels.spent,sizeof r.spent);
     coop::shareDamage(r);
 }
@@ -655,6 +657,14 @@ void runDrills() {
 } // namespace
 
 bool canDrill(uint32_t id) { return enabled() && range::active() && ours(id); }
+void throwTrack(uint32_t id) {
+    const auto p=canDrill(id) ? object(id) : 0;
+    const auto td=data(p);
+    if (!alive(td)) return;
+    mem<unsigned>(td+0xb4)|=1u;
+    trackRepairsDone=0;
+    event(p,"track thrown");
+}
 void drill(uint32_t id,Fire kind,bool bail) { if (canDrill(id)) drills.push_back({id,kind,bail}); }
 
 void start() {
@@ -703,6 +713,7 @@ void testKill(unsigned p) {
     if (!campaign_worker::active() || !data(p)) return;
     lose(p,data(p),Fire::BurnOut);
 }
+static void callBack(unsigned id); // the men at the track
 void requestBailOut() {
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
     if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) {
@@ -725,7 +736,7 @@ void requestBailOut() {
         return;
     }
     bailConfirmUntil = 0;
-    trackRepairActive = false;
+    if (std::exchange(trackRepairActive, false)) callBack(trackRepairId);
     auto s = state(p, true);
     const bool burning = s && s->burn.active();
     const int zone = burning ? s->burn.zone : -1;
@@ -739,6 +750,17 @@ void requestBailOut() {
     lossToast(self, survivors ? "Crew bailed out" : "Tank abandoned");
 }
 
+static void sendOut(unsigned p, unsigned td) {
+    unsigned men = 0;
+    for (int j = 0; j < 4; ++j) if (mem<int>(td + 0x20 + 4 * j) != -1) men |= 1u << j;
+    if (auto s = state(p, true)) { s->outside = true; share(*s); }
+    bailout::repair(mem<unsigned>(p), mem<int>(p + 0x74), men);
+}
+static void callBack(unsigned id) {
+    for (unsigned i = 0; i < used; ++i) if (fleet[i].id == id && fleet[i].outside) { fleet[i].outside = false; share(fleet[i]); }
+    bailout::goHome(id);
+}
+
 void requestTrackRepair() {
     if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
@@ -746,7 +768,8 @@ void requestTrackRepair() {
     if (!td || !mem<uint8_t>(td + 0x30)) return;
     if (trackRepairActive) {
         trackRepairActive = false;
-        OverlayShowToast("Track repair cancelled - crew back inside", 2600);
+        callBack(trackRepairId);
+        OverlayShowToast("Track repair cancelled - crew climbing back in", 2600);
         event(p, "track repair cancelled");
         return;
     }
@@ -786,6 +809,7 @@ void requestTrackRepair() {
                   trackRepairDur / 100u);
     OverlayShowToast(msg, 3600);
     event(p, "track repair start");
+    sendOut(p, td);
 }
 
 static void tickMpatProximity() {
@@ -898,6 +922,7 @@ void frame() {
             (ss && ss->burn.active()) || aliveCrewCount(std_) < trackRepairCrewBefore ||
             (mem<unsigned>(std_ + 0xB4) & ~trackRepairDmgBefore) != 0) {
             trackRepairActive = false;
+            callBack(trackRepairId);
             OverlayShowToast("Track repair aborted!", 2800);
             if (sp) event(sp, "track repair aborted");
         } else if (now() - trackRepairStart >= trackRepairDur) {
@@ -908,6 +933,8 @@ void frame() {
             OverlayShowToast("Track repaired - mobile again!", 3400);
             event(sp, "track repaired");
         } else {
+            // The tank must not drive off before both are back inside.
+            if (now() - trackRepairStart + bailout::homeTicks >= trackRepairDur) callBack(self);
             // Keep main gun from loading while crew works outside on the track.
             auto& reload = mem<unsigned>(sp + 0x144);
             if (int(reload - now()) < 120) reload = now() + 120;
@@ -969,6 +996,10 @@ void hear(const Report& r) {
     if (r.abandoned && !s->abandoned) { s->leftAt=now()-r.age; if (burning) s->blaze=s->burn.zone; }
     // Not for a wreck that was there before this player joined.
     if (r.abandoned && !s->abandoned && r.age<300) bailout::leave(r.id,int(r.unit),r.spare&15u,burning);
+    const bool outside=!r.lost && !r.abandoned && (r.spare&16u);
+    if (outside && !s->outside) bailout::repair(r.id,int(r.unit),r.spare&15u);
+    else if (!outside && s->outside) bailout::goHome(r.id);
+    s->outside=outside;
     s->unit=int(r.unit); s->strikes=int(r.strikes); s->wear=r.wear;
     s->lost=r.lost; s->abandoned=r.abandoned;
     std::memcpy(s->panels.spent,r.spent,sizeof r.spent);
@@ -982,7 +1013,7 @@ void resend() {
     if (!enabled()) return;
     for (unsigned i=0;i<used;i++) {
         const auto& s=fleet[i];
-        if (s.strikes || s.lost || s.burn.active() || hullDamage(s.wear)) share(s);
+        if (s.strikes || s.lost || s.outside || s.burn.active() || hullDamage(s.wear)) share(s);
     }
 }
 void remember(int slot,uint32_t id) { if (slot>=0 && slot<4 && !platoon[slot]) platoon[slot]=id; }

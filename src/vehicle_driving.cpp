@@ -790,9 +790,27 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (*yield > 0 && !waitFor(self, *yield)) *yield = 0;
     return turn;
 }
+
+// A battle drill on the map (message 0x36, slot 6) gives a vehicle a new place to go but keeps the speed of its last
+// order. A tank that was halted, or that stood still when you drove it, still has Stop (3) there: it took the drill
+// and never moved. Ordering it somewhere means it should go, at the speed a new waypoint gets.
+using Message = void(__cdecl*)(uint32_t, int, int, int, int, int, int, int);
+constexpr uint32_t kVehicleMessage = 0x42B880, kVehicleMessageSet = 0x42E605;
+void __cdecl vehicleMessage(uint32_t self, int message, int kind, int slot, int a, int b, int c, int d) {
+    reinterpret_cast<Message>(kVehicleMessage)(self, message, kind, slot, a, b, c, d);
+    if (message != 0x36 || slot != 6 || mem<int>(self + 0x38) != 1 || mem<int>(self + 0x3d0) != 3) return;
+    const auto td = mem<uint32_t>(self + 0x288);
+    if (!td || (mem<uint32_t>(td + 0x30) & 0xc000) != (mem<uint32_t>(0x486E50) & 0xc000)) return;
+    mem<int>(self + 0x3d0) = 5;
+    LogPrintf("[DRIVING] %08X was halted, moves out on the battle drill\n", mem<uint32_t>(self));
+}
 } // namespace driving
 
 void VehicleDrivingInstallHooks() {
+    const uint32_t handler = reinterpret_cast<uint32_t>(&driving::vehicleMessage);
+    const bool drills = mem<uint32_t>(driving::kVehicleMessageSet) == driving::kVehicleMessage &&
+                        WriteBytes(driving::kVehicleMessageSet, &handler, sizeof handler);
+    LogPrintf("[DRIVING] Battle drills for halted vehicles %s\n", drills ? "OK" : "SKIP");
     int ok = InstallCallVerified(0x41BEAC, 0x41B320, reinterpret_cast<void*>(&driving::driver));
     for (uint32_t site : {0x41B3CC, 0x41B7A2, 0x41B8C3, 0x41B9CD})
         ok += InstallCallVerified(site, 0x43FDF0, reinterpret_cast<void*>(&driving::probe));

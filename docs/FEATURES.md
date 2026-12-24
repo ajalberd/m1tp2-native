@@ -67,6 +67,8 @@ What each part of the mod does and which game code it touches. The addresses are
 - **Platoon Radio Chatter & Radio Subtitles**:
   - Friendly platoons now speak the platoon-net radio lines that shipped with the game but were never used: **CONTACT / SPOTREP**, **SHELLREP**, **CASREP**, **"taking heavy fire"**, **"cease fire, you just shot a friendly"** and **"FRAGO received, wilco"** after your orders. Calls are queued so they never talk over your crew, and a contact is only reported while it's visible on your map.
   - Optional **radio subtitles** keep the last 5 radio calls as text in the top-left corner, including the game's own artillery, air support and HQ traffic.
+  - The IVIS map shows an enemy ground unit only while a friendly vehicle within 3,500 m, or an aircraft within 4,000 m, has it in sight, or for 20 seconds after you lase it. The 1998 game reported anything in clear view out to 8 km.
+  - A battle drill also moves a tank that was halted. In the 1998 game it took the order but kept its Stop setting and never left.
   - The map's platoon boxes are titled with the radio callsign the platoons use on the air, e.g. `TROLL (MBT 3)`.
 - **LAN Co-op Campaign (up to 4 players)**:
   - Replaces the 1998 DirectPlay 3A layer (16 wrappers at `0x419B00`–`0x41ABC0`) with a native Winsock2 LAN transport: UDP auto-discovery, TCP host relay, main-thread dispatch (no more receive-thread race on the sim ring buffer), no legacy Windows features or pop-up dialogs. Any connection type in the Multiplayer menu now uses it.

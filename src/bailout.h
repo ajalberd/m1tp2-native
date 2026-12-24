@@ -1,6 +1,7 @@
 #pragma once
 #include "crewman.h"
 #include "vehicle_shape.h"
+#include <utility>
 #include <vector>
 
 // The crew leaves an abandoned vehicle: out of the hatches, over the side, away from the enemy and down flat.
@@ -28,6 +29,12 @@ struct Party {
     std::vector<Man> men;
 };
 inline std::vector<Party> parties;
+// Two men outside to fix a track. They climb back in when the job is done.
+struct Repair {
+    Party party;
+    uint32_t home = 0;  // when they start back, 0 while they work
+};
+inline std::vector<Repair> repairs;
 
 inline int seats(int unit) { // men in the vehicle, without passengers
     switch (unit) {
@@ -110,6 +117,7 @@ struct Act {
     bool seen = false;
     Vec at{}, ahead{0, 0, -1};
     float stride = 0, run = 0, crouch = 0, air = 0, prone = 0;
+    float work = 0, beat = 0;    // hands on the track
 };
 inline float smooth(float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3 - 2 * t); }
 constexpr float climbing = 1.f, dropping = .65f;
@@ -171,6 +179,78 @@ Act act(const Man& m, float t, Ground ground) {
     return a;
 }
 
+// The driver and one more, on the side the enemy does not see, a metre or two apart along the track.
+template <class Ground>
+void planRepair(Party& party, const Frame& hull, float turret, Vec away, Ground ground) {
+    const auto* v = shape::of(party.unit);
+    unsigned two = 0;
+    int n = 0;
+    for (const int seat : {Driver, Loader, Gunner, Commander}) if (n < 2 && party.crew >> seat & 1) { two |= 1u << seat; ++n; }
+    party.crew = two;
+    party.burning = false;
+    plan(party, hull, turret, away, ground, [](Vec, Vec) { return true; });
+    if (!v) return;
+    constexpr float m = 1 / 256.f;
+    const float half = v->hull.halfWidth * m, front = v->hull.front * m, back = v->hull.back * m;
+    const float deck = (v->turret.halfWidth > 0 ? std::min(v->hull.top, v->mount[1]) : v->hull.top) * m;
+    const float side = dot(party.run, unit(Vec{hull.right.x, 0, hull.right.z})) >= 0 ? 1.f : -1.f;
+    auto world = [&](float x, float y, float z) { return hull.at + hull.right * x + hull.up * y + hull.back * z; };
+    int i = 0;
+    for (auto& man : party.men) {
+        const float z = front + (back - front) * (i ? .62f : .36f); // the driver is the last in the plan and works in the rear
+        man.edge = world(side * (half - .15f), deck, z);
+        man.land = world(side * (half + 1.1f), 0, z);
+        man.goal = world(side * (half + .78f), 0, z);
+        for (Vec* p : {&man.land, &man.goal}) p->y = ground(p->x, p->z);
+        man.delay = .5f + 1.3f * i;
+        ++i;
+    }
+}
+// Seconds a man needs for each part of the way.
+struct Way { float walk, fall, step = .8f; };
+inline Way way(const Man& m) {
+    const Vec path = m.edge - m.hatch;
+    return {std::max({std::sqrt(path.x * path.x + path.z * path.z) / 2.6f, std::abs(path.y) / 1.5f, .1f}),
+            std::clamp(std::sqrt(std::max(0.f, m.edge.y - m.land.y) / 4.6f), .4f, 1.1f)};
+}
+constexpr float hoist = 2.2f; // getting up on the deck takes this much longer than jumping off
+inline float homeward(const Man& m) { const Way w = way(m); return w.step + w.fall * hoist + w.walk + climbing; }
+// t: since they were told to get out. back: since they were told to return, negative while they work.
+template <class Ground>
+Act repairing(const Man& m, float t, float back, Ground ground) {
+    const Way w = way(m);
+    const float down = m.delay + climbing + w.walk + w.fall, there = down + w.step;
+    const bool homing = back >= 0;
+    float s = homing ? std::min(t - back, there) : t; // how far along the way out he is
+    if (homing) for (const auto [from, slow] : {std::pair{down, 1.f}, {down - w.fall, hoist}, {0.f, 1.f}}) {
+        const float room = std::max(0.f, s - from) * slow;
+        if (back < room) { s -= back / slow; break; }
+        s -= room / slow; back -= room;
+    }
+    const Vec go = unit(Vec{m.land.x - m.edge.x, 0, m.land.z - m.edge.z});
+    if (s < down) {
+        Act a = act(m, s, ground);
+        if (homing && a.seen) {
+            a.stride = -a.stride;
+            a.ahead = a.ahead * -1.f;
+            if (s >= down - w.fall) { a.air = 0; a.crouch = .7f; }
+        }
+        return a;
+    }
+    // He turns to the track, gets down to it and works.
+    Act a;
+    a.seen = true;
+    const float k = smooth((s - down) / w.step), angle = homing ? 3.1415927f : 3.1415927f * k;
+    a.ahead = go * std::cos(angle) + Vec{-go.z, 0, go.x} * std::sin(angle);
+    a.at = mix(m.land, m.goal, k);
+    a.at.y = ground(a.at.x, a.at.z);
+    a.crouch = std::max(.5f * (1 - k), .9f * smooth(k * 2 - 1));
+    if (homing) a.crouch = std::max(a.crouch, .7f * (1 - k));
+    a.work = homing ? smooth(k * 3 - 2) : smooth((s - there) / .5f);
+    a.beat = t * 5.5f;
+    return a;
+}
+
 // Joints of a man 1.8 m tall: x to his right, y up, z ahead. Index 0 is the left side.
 struct Body { Vec pelvis, chest, neck, head, shoulder[2], elbow[2], hand[2], hip[2], knee[2], foot[2], toe[2]; };
 inline Vec joint(Vec from, Vec& to, float upper, float lower, Vec toward) { // elbow or knee
@@ -204,6 +284,7 @@ inline Body body(const Act& a) {
         Vec hand = elbow + unit(Vec{-side * .2f, -std::cos(pull + 1.35f * (.25f + .75f * a.run)), std::sin(pull + 1.35f * (.25f + .75f * a.run))}) * .27f;
         const Vec low{side * .24f, .16f, .38f}, wide{side * .62f, b.shoulder[i].y + .10f, .12f};
         hand = mix(mix(hand, low, a.crouch * (1 - a.run)), wide, a.air);
+        if (a.work > 0) hand = mix(hand, Vec{side * .13f, .52f + .07f * std::sin(a.beat + i * 2.4f), .60f + .05f * std::cos(a.beat * .7f + i)}, a.work);
         b.elbow[i] = joint(b.shoulder[i], hand, .29f, .28f, elbow - b.shoulder[i] + Vec{side * .1f, 0, -.35f});
         b.hand[i] = hand;
     }
@@ -314,4 +395,8 @@ void reset();
 void frame();
 // crew: one bit per seat. Called on the PC that owns the vehicle, and on the others from its report.
 void leave(uint32_t vehicle, int unit, unsigned crew, bool burning);
+// Two of the crew get out to fix a track, and climb back in after goHome.
+void repair(uint32_t vehicle, int unit, unsigned crew);
+void goHome(uint32_t vehicle);
+constexpr uint32_t homeTicks = 650; // enough for both to be inside again
 } // namespace m1::bailout

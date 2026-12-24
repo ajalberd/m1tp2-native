@@ -2218,7 +2218,7 @@ bool WorldPoleInPicture(plants::Vec from,plants::Vec subject) {
 
 bool WorldInfraReady() {
     using namespace world_dyn;
-    if (g_wireProg && (!tc_gun::bodies().empty() || !bailout::parties.empty())) return true;
+    if (g_wireProg && (!tc_gun::bodies().empty() || !bailout::parties.empty() || !bailout::repairs.empty())) return true;
     if ((!bunker::sites.empty() || !fieldworks::active.empty() || !installations::active.empty()) && g_wireProg) return true;
     return g_poleProg != 0 && g_wireProg != 0 && g_cfg.worldPowerlines && infra.loaded &&
            (infra.totalPylons > 0 || infra.totalPoles > 0 ||
@@ -2775,13 +2775,17 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
         crewman::mesh(ring,{b.rise,b.aim,b.look},{scene.sky.sun,thermal,night,dry},
                       dx*dx+dy*dy+dz*dz<3600.f*zoom*zoom,g_wireBatch);
     }
-    for (const auto& party:bailout::parties) if (party.set) for (const auto& man:party.men) {
-        const auto a=bailout::act(man,(mem<uint32_t>(addr::g_GameTicks)-party.start)/100.f,ground);
+    auto drawMan=[&](const bailout::Act& a,bool west) {
         const float reach=1500.f*zoom;
-        if (!a.seen || !inFrustum(a.at,2,3,reach*reach)) continue;
+        if (!a.seen || !inFrustum(a.at,2,3,reach*reach)) return;
         const float dx=eye.x-a.at.x,dy=eye.y-a.at.y,dz=eye.z-a.at.z;
-        bailout::mesh(a,party.west,{scene.sky.sun,thermal,night,dry},dx*dx+dy*dy+dz*dz<6400.f*zoom*zoom,ground,g_wireBatch);
-    }
+        bailout::mesh(a,west,{scene.sky.sun,thermal,night,dry},dx*dx+dy*dy+dz*dz<6400.f*zoom*zoom,ground,g_wireBatch);
+    };
+    const uint32_t clock=mem<uint32_t>(addr::g_GameTicks);
+    for (const auto& party:bailout::parties) if (party.set) for (const auto& man:party.men)
+        drawMan(bailout::act(man,(clock-party.start)/100.f,ground),party.west);
+    for (const auto& r:bailout::repairs) if (r.party.set) for (const auto& man:r.party.men)
+        drawMan(bailout::repairing(man,(clock-r.party.start)/100.f,r.home ? (clock-r.home)/100.f : -1.f,ground),r.party.west);
     const GLsizei crewVerts=GLsizei(g_wireBatch.size())-fortVerts;
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);
     int x0 = infra.clampTile(eye.x - radius, infra.x0), x1 = infra.clampTile(eye.x + radius, infra.x0);

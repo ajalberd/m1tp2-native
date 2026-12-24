@@ -1055,6 +1055,13 @@ static bool EnemySide(const BattleLayoutPreview& L, int gx, int gz) {
     const float dx = -std::sin(L.blueHdgDeg / 57.29577951f), dz = -std::cos(L.blueHdgDeg / 57.29577951f);
     return (gx - L.blueGridX) * dx + (gz - L.blueGridZ) * dz >= (L.defending ? 15.f : 6.f);
 }
+// What the enemy holds around a line: anything in front of it, out to the flanks, and clear of both
+// the start and the sector. The attack can come from any side, so "straight ahead" is too narrow.
+static bool FacesLine(const BattleLayoutPreview& L, int gx, int gz) {
+    const float dx = -std::sin(L.blueHdgDeg / 57.29577951f), dz = -std::cos(L.blueHdgDeg / 57.29577951f);
+    const float x = float(gx - L.blueGridX), z = float(gz - L.blueGridZ), range = std::hypot(x, z);
+    return range >= 15 && x * dx + z * dz >= range * .17f && std::hypot(float(gx - L.objGridX), float(gz - L.objGridZ)) >= 15;
+}
 
 // Fewer stock platoons on easier battles, which also keeps the 512-object pool healthy.
 static int MaxRedPlatoons(int difficulty, int opKind) {
@@ -1907,7 +1914,7 @@ static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidat
         const int x = place.gx + u, z = place.gz + v;
         const float ring = std::hypot(float(u), float(v)), range = std::hypot(float(x - L.blueGridX), float(z - L.blueGridZ));
         if (ring < (place.type == objectives::Airfield ? 6 : 3) || ring > 9 || range < 20 ||
-            std::abs(x - L.bfGridX) > 38 || std::abs(z - L.bfGridZ) > 38 || !EnemySide(L, x, z) ||
+            std::abs(x - L.bfGridX) > 38 || std::abs(z - L.bfGridZ) > 38 || !FacesLine(L, x, z) ||
             ClampGrid(x) != x || ClampGrid(z) != z || !terrain.isOpenSite(x, z, 120.f)) continue;
         bool clear = true;
         for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
@@ -1937,7 +1944,7 @@ static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, co
     float top = -1e9f;
     for (const auto& c : PlacesOnMap(marks, towns)) {
         const float gx = float(c.gx - L.blueGridX), gz = float(c.gz - L.blueGridZ), range = std::hypot(gx, gz);
-        if (std::abs(c.gx - L.bfGridX) > 38 || std::abs(c.gz - L.bfGridZ) > 38 || !EnemySide(L, c.gx, c.gz) ||
+        if (std::abs(c.gx - L.bfGridX) > 38 || std::abs(c.gz - L.bfGridZ) > 38 || !FacesLine(L, c.gx, c.gz) ||
             (c.type && theater.IsSiteCleared(c.gx, c.gz, c.type))) continue;
         const float score = (c.type == Airfield ? 40.f : MilitarySite(c.type) ? 30.f : 0.f) + (c.name[0] ? 18.f : 0.f) +
                             (gx * dx + gz * dz) / range * 14.f - std::abs(range - 28) * .8f;
@@ -2558,7 +2565,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             if (std::abs(tw.gx - finalBfX) > 36 || std::abs(tw.gz - finalBfZ) > 36) continue;
             const int dBlue2 = (tw.gx - finalBlueX) * (tw.gx - finalBlueX) + (tw.gz - finalBlueZ) * (tw.gz - finalBlueZ);
             if (dBlue2 < 12 * 12) continue; // keep >= 1.2 km clear of player spawn
-            if (!EnemySide(layout, tw.gx, tw.gz)) continue;
+            if (!(defending && MilitarySite(tw.type) ? FacesLine(layout, tw.gx, tw.gz) : EnemySide(layout, tw.gx, tw.gz))) continue;
             const int dObj2 = (tw.gx - finalObjX) * (tw.gx - finalObjX) + (tw.gz - finalObjZ) * (tw.gz - finalObjZ);
             if (dObj2 < 3 * 3) continue; // objective center already has its own primary garrison
             cands.push_back({dObj2, tw.gx, tw.gz, tw.type});

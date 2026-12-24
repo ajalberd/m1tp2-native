@@ -33,12 +33,41 @@ Vec cover(uint32_t p, const Frame& hull) {
 }
 } // namespace
 
-void reset() { parties.clear(); }
+void reset() { parties.clear(); repairs.clear(); }
+void repair(uint32_t vehicle, int type, unsigned crew) {
+    crew = aboard(type, crew);
+    if (!crew || !shape::of(type) || !find(vehicle)) return;
+    std::erase_if(repairs, [&](const Repair& r) { return r.party.vehicle == vehicle; });
+    Repair r;
+    r.party.vehicle = vehicle; r.party.unit = type; r.party.crew = crew;
+    r.party.start = mem<uint32_t>(addr::g_GameTicks);
+    repairs.push_back(r);
+}
+void goHome(uint32_t vehicle) {
+    for (auto& r : repairs) if (r.party.vehicle == vehicle && !r.home) r.home = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
+}
+void frameRepairs(uint32_t now) {
+    std::erase_if(repairs, [&](const Repair& r) {
+        const auto td = data(find(r.party.vehicle));
+        return !td || !mem<uint8_t>(td + 0x30) || (r.home && (!r.party.set || now - r.home > homeTicks));
+    });
+    for (auto& r : repairs) if (!r.party.set) {
+        const auto p = find(r.party.vehicle);
+        const Frame hull = crewman::hullFrame(p);
+        r.party.west = (mem<uint32_t>(data(p) + 0x30) & 0xc000) == 0x8000;
+        planRepair(r.party, hull, float(int32_t(mem<uint32_t>(p + 0x78) - mem<uint32_t>(p + 0x4c)) * (6.28318530718 / 4294967296.)),
+                   cover(p, hull), ground);
+        r.party.start = now;
+        r.party.set = true;
+        LogPrintf("[REPAIR] tick=%u id=%u, %d man/men out at the track\n", now, r.party.vehicle, int(r.party.men.size()));
+    }
+}
 void leave(uint32_t vehicle, int type, unsigned crew, bool burning) {
     crew = aboard(type, crew);
     if (!crew || !shape::of(type)) return;
     if (const auto p = find(vehicle); !p || mem<int>(p + 0x38) != 1) return; // nobody climbs out of an aircraft in flight
     for (const auto& p : parties) if (p.vehicle == vehicle) return;
+    std::erase_if(repairs, [&](const Repair& r) { return r.party.vehicle == vehicle; });
     if (parties.size() >= most) parties.erase(parties.begin());
     Party p;
     p.vehicle = vehicle; p.unit = type; p.crew = crew; p.burning = burning;
@@ -49,6 +78,7 @@ void leave(uint32_t vehicle, int type, unsigned crew, bool burning) {
 }
 void frame() {
     const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
+    frameRepairs(now);
     std::erase_if(parties, [&](const Party& p) { return !p.set && !find(p.vehicle); });
     for (auto& party : parties) {
         const auto p = find(party.vehicle);

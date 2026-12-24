@@ -454,8 +454,46 @@ static void __cdecl UpdateGunner(uint32_t p) {
     }
 }
 
+// Seeing an enemy and reporting it are one step in the stock game: the sighting tick (+0x148) and message 0x47,
+// which tells the other machines. The map, the radio and the fire support lists all read that tick.
+constexpr uint32_t kReportSite = 0x415EC9u, kPostMessage = 0x457740u;
+static bool g_keepQuiet = false;
+
+static int32_t __cdecl Hook_PostSighting(uint32_t id, int32_t msg, int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f) {
+    using PostFn = int32_t(__cdecl*)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+    return g_keepQuiet ? 0 : reinterpret_cast<PostFn>(kPostMessage)(id, msg, a, b, c, d, e, f);
+}
+
+static bool IsAir(const uint8_t* obj) {
+    const int32_t type = *reinterpret_cast<const int32_t*>(obj + 0x38);
+    return type == 9 || type == 0xE;
+}
+
+static int32_t SpotAndReport(void* targetObj, void* observerObj, int32_t forceSpot) {
+    using SpotFn = int32_t(__cdecl*)(void*, void*, int32_t);
+    const auto spot = reinterpret_cast<SpotFn>(kCanSpotTarget);
+    if (!ValidPtr(targetObj) || !ValidPtr(observerObj)) return spot(targetObj, observerObj, forceSpot);
+    auto* tgt = static_cast<uint8_t*>(targetObj);
+    const auto* obs = static_cast<const uint8_t*>(observerObj);
+    const auto at = [](const uint8_t* o, int axis) { return *reinterpret_cast<const int32_t*>(o + 0x40 + axis * 4) / 256.0; };
+    const float dist = static_cast<float>(std::hypot(at(tgt, 0) - at(obs, 0), at(tgt, 2) - at(obs, 2)));
+    auto& sighted = *reinterpret_cast<int32_t*>(tgt + 0x148);
+    const int32_t before = sighted;
+    g_keepQuiet = !combat_ai::ReportsToMap(IsAir(obs), IsAir(tgt), dist);
+    const int32_t seen = spot(targetObj, observerObj, forceSpot);
+    if (g_keepQuiet) sighted = before;
+    g_keepQuiet = false;
+    // Name the spotter when an enemy comes (back) onto the map.
+    const uint8_t* data = *reinterpret_cast<const uint8_t* const*>(obs + 0x288);
+    if (sighted != before && sighted - before > 2000 && ValidPtr(data)
+        && (*reinterpret_cast<const uint32_t*>(data + 0x30) & 0xC000u) == (mem<uint32_t>(0x486E50u) & 0xC000u))
+        LogPrintf("[IVIS] target %08X (unit %d) reported by %08X (unit %d) at %.0f m\n",
+                  *reinterpret_cast<const uint32_t*>(tgt), *reinterpret_cast<const int32_t*>(tgt + 0x74),
+                  *reinterpret_cast<const uint32_t*>(obs), *reinterpret_cast<const int32_t*>(obs + 0x74), dist);
+    return seen;
+}
+
 static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, int32_t forceSpot) {
-    using SpotFn   = int32_t(__cdecl*)(void*, void*, int32_t);
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
     float lowVis = CombatAIActive() ? CurrentOpforLowVis() : 0.0f;
@@ -505,7 +543,7 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
             }
         }
     }
-    return reinterpret_cast<SpotFn>(kCanSpotTarget)(targetObj, observerObj, forceSpot);
+    return SpotAndReport(targetObj, observerObj, forceSpot);
 }
 
 } // namespace
@@ -948,6 +986,8 @@ void CombatAIInstallHooks() {
     for (uint32_t site : kCanSpotSites) {
         spotOk += InstallCallVerified(site, kCanSpotTarget, reinterpret_cast<void*>(&Hook_CanSpotTarget)) ? 1 : 0;
     }
+    const bool reportOk = InstallCallVerified(kReportSite, kPostMessage, reinterpret_cast<void*>(&Hook_PostSighting));
+    LogPrintf("[COMBAT-AI] Map report range: %s\n", reportOk ? "OK" : "SKIP");
     int atgmOk = 0;
     atgmOk += InstallCallVerified(kAtgmWireSite,  kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
     atgmOk += InstallCallVerified(kAtgmLaserSite, kAtgmSteerFn, reinterpret_cast<void*>(&Hook_AtgmSteer)) ? 1 : 0;
