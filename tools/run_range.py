@@ -77,6 +77,7 @@ def bail_report(log, native):
     text = native.read_text(encoding="cp1252", errors="replace")
     ticks = {i: int(t) for t, i in re.findall(r"\[DAMAGE\] tick=(\d+) id=(\d+) unit=\d+ abandoned", text)}
     exits = {i: int(t) for t, i in re.findall(r"\[BAILOUT\] tick=(\d+) id=(\d+)", text)}
+    alive = {i: int(n) for i, n in re.findall(r"id=(\d+) crew out, survivors before=\d+ after=(\d+)", text)}
     for left in (r for r in rows if r["event"] == "abandoned"):
         mine = [r for r in rows if r["id"] == left["id"]]
         after = [r for r in mine if int(r["tick"]) > int(left["tick"])]
@@ -85,6 +86,7 @@ def bail_report(log, native):
                                shots_after=sum(r["event"] == "shot" for r in after),
                                rolled_m=round(((float(last["x_m"])-float(left["x_m"]))**2 +
                                                (float(last["z_m"])-float(left["z_m"]))**2)**.5, 1),
+                               survivors=alive.get(left["id"], 0),
                                crew_out_s=(exits[left["id"]]-ticks[left["id"]])/100 if left["id"] in exits else None)
     return out
 
@@ -347,7 +349,9 @@ def main():
             wrecks = report["bail"].values()
             assert wrecks and any(w["shots_before"] for w in wrecks), "The enemy never fired"
             for w in wrecks:
-                assert not w["shots_after"] and w["rolled_m"] < 60 and w["crew_out_s"] is not None, report["bail"]
+                # The game keeps a loader even for three-man crews. If only he is left, nobody climbs out.
+                out = w["crew_out_s"] is not None or w["survivors"] < 2
+                assert not w["shots_after"] and w["rolled_m"] < 60 and out, report["bail"]
             assert any(e[0] == "extinguished" for e in report["fire_events"]), "The player's fire was not put out"
 
 
