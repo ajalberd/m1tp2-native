@@ -64,7 +64,7 @@ struct LauncherCfg {
     bool  checkForUpdates       = true;
     bool  enableMods            = true;
     int   campaignMode          = 2;    // 0=Original, 2=Dynamic
-    int   campaignStyle         = 0;
+    int   campaignStyle         = 6; // Classic 98
     int   campaignZoom          = 100;
     int   ammoLoad[4]           = {20, 12, 4, 4};
     int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct

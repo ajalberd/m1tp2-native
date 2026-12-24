@@ -417,7 +417,7 @@ struct Config {
     bool campaignIntelHud      = true;  // Show Campaign Win/Loss & Front Intel on campaign screens
     bool interactiveOpsBoard   = true;  // Interactive Pre-Battle Ops Tasking Board with selectable missions & persistent Theater State
     int  campaignMode          = CAMPAIGN_DYNAMIC; // 0=Original, 2=Dynamic
-    int  campaignStyle = 0; // See campaign_ui::Style
+    int  campaignStyle = 6; // Classic 98. See campaign_ui::Style
     int  campaignZoom = 100;
     int  ammoLoad[4] = {20, 12, 4, 4}; // sabot, HEAT, MPAT, STAFF per tank, see loadout.h
     bool treelineSpotting      = false; // 0 = 3D treelines block spotting & AI fire control (default), 1 = native 2D gaps
