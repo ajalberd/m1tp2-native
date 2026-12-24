@@ -22,7 +22,7 @@ MicroProse's 1998 tank sim, rebuilt for modern Windows. **Fight a living campaig
 
 ## One platoon, four players
 
-![Task force page of the co-op campaign, with the host's operations, loadout and crews](docs/previews/v2_coop.jpg)
+![Co-op campaign in Poland: the war map, four operations to choose from and the four crews of the platoon](docs/previews/v2_coop.jpg)
 
 The co-op campaign works on Windows 10 and 11, with no DirectPlay to install.
 
