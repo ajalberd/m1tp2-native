@@ -4,9 +4,9 @@
 
 MicroProse's 1998 tank sim, rebuilt for modern Windows. **Fight a living campaign, crew one platoon with up to three friends on your LAN, and take on dug-in armor, bunkers and burning oilfields in HD widescreen.**
 
-[![Watch the 2.0 clip (MP4, 34 s, 720p, with sound)](docs/previews/v2_demo_poster.jpg)](docs/previews/v2_demo.mp4)
+https://github.com/user-attachments/assets/cfd40253-48ad-437b-816c-de0d9bafd5e1
 
-*Click to watch: 34 seconds of 2.0 with the game's own sound.*
+*34 seconds of 2.0 with the game's own sound. The player starts muted, so turn the sound on. No player? [Open the clip](docs/previews/v2_demo.mp4).*
 
 - **LAN co-op campaign** for up to 4 players, each in their own Abrams
 - **Dynamic campaign** in Iraq and Poland, where losses, ground and fuel carry over from battle to battle
@@ -80,13 +80,13 @@ More in the [campaign guide](docs/CAMPAIGN_GUIDE.md).
 
 ### Action camera
 
-[![Watch the action camera (MP4, 22 s, 720p, with sound)](docs/previews/v2_action_camera_poster.jpg)](docs/previews/v2_action_camera.mp4)
+https://github.com/user-attachments/assets/ad4f0168-0c04-4689-bc35-2c888ceee134
 
 Press **U** and the camera goes where the fight is: over the shoulder of a tank about to fire, behind a missile on its way in, on the target as it burns. It picks every angle itself, and your crew keeps fighting. **U** again puts you back in your seat.
 
 ### Bail out!
 
-[![Watch crews bail out (MP4, 27 s, 720p, with sound)](docs/previews/v2_crew_bailout_poster.jpg)](docs/previews/v2_crew_bailout.mp4)
+https://github.com/user-attachments/assets/f6f564fe-01b2-4306-a4f6-7ceb8fcd84df
 
 When a tank is finished, its crew is not. The survivors climb out of the hatches, jump off the side away from the enemy, run for it and lie flat. Press **Ctrl+B** twice to get your own crew out.
 
