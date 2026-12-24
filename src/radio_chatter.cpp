@@ -554,6 +554,17 @@ uint8_t* SpeechSlot(int i) { return reinterpret_cast<uint8_t*>(static_cast<uintp
 bool SlotActive(int i) { return *reinterpret_cast<int32_t*>(SpeechSlot(i)) != 0; }
 int32_t& SlotEnd(int i) { return *reinterpret_cast<int32_t*>(SpeechSlot(i) + 4); }
 int32_t& TokenTick(int i, int t) { return *reinterpret_cast<int32_t*>(SpeechSlot(i) + 8 + 12 * t + 4); }
+// "On the way!" ends with FIRNGSEQ, 4.4 s of the breech and the loader at work. That is noise, not talk,
+// so the crew may speak over it: a kill called after it would come too late.
+constexpr uint32_t kClipTable = 0x563300; // rows of 16 bytes, length in ticks at +12
+constexpr int      kLoadingNoise = 382;
+int32_t TalkEnd(int i) {
+    const int32_t noise = mem<int32_t>(kClipTable + kLoadingNoise * 16 + 12);
+    for (int t = 15; t > 0; --t)
+        if (*reinterpret_cast<int32_t*>(SpeechSlot(i) + 8 + 12 * t))
+            return noise > 0 && SlotEnd(i) - TokenTick(i, t) == noise ? TokenTick(i, t) : SlotEnd(i);
+    return SlotEnd(i);
+}
 uint32_t SpeechBusyMask() {
     uint32_t m = 0;
     for (int i = 0; i < 8; ++i) if (SlotActive(i)) m |= 1u << i;
@@ -581,7 +592,7 @@ int32_t SpeechTail(int except, bool startedOnly) {
     for (int i = 0; i < 8; ++i) {
         if (i == except || !SlotActive(i)) continue;
         if (startedOnly && TokenTick(i, 0) > now) continue;
-        tail = std::max(tail, SlotEnd(i));
+        tail = std::max(tail, TalkEnd(i));
     }
     // The TC's spotter lines go through our own mixer, not a speech slot.
     if (int32_t left = SpatialAudioVoiceTicksLeft()) tail = std::max(tail, now + left);
@@ -1537,7 +1548,7 @@ void RadioObjectiveComplete(bool won) {
 
 bool SpeechCrewTalking(int32_t aheadTicks) {
     for (int i = 0; i < 8; ++i)
-        if (SlotActive(i) && TokenTick(i, 0) <= RealNow() + aheadTicks) return true;
+        if (SlotActive(i) && TokenTick(i, 0) <= RealNow() + aheadTicks && TalkEnd(i) > RealNow()) return true;
     return false;
 }
 

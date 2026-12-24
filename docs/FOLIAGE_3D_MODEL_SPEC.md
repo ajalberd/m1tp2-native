@@ -38,7 +38,7 @@ To keep runtime loading zero-dependency, deterministic, and fast (< 5 ms total a
 - **Geometry:** Standard ASCII **Wavefront `.obj`** (`v`, `vn`, `f`, `usemtl`, `mtllib`).
   - **Triangulated faces only** (`f v1//vn1 v2//vn2 v3//vn3` or `f v1/vt1/vn1 ...`; quads are accepted and fan-triangulated, but pre-triangulated meshes are preferred).
   - **Outward-facing vertex normals (`vn`)** required on every face; counter-clockwise (CCW) front-face winding.
-  - **Flat or gently faceted normals** look sharp and cohesive alongside M1TP2's 1998 tank & building 3DZ geometry (think *GHPC* / *Steel Beasts* / *Tiny Combat Arena* rather than blurry alpha-cards).
+  - **Flat or gently faceted normals** look sharp and cohesive alongside M1TP2's 1998 tank & building 3DZ geometry (think *Steel Beasts* / *Tiny Combat Arena* rather than blurry alpha-cards).
   - **No negative/relative face indices** (`f -1 ...`) if avoidable (positive 1-based indices preferred, though standard parser handles both).
 - **Materials:** Companion **Wavefront `.mtl`** referenced by `mtllib <name>.mtl` (same directory).
   - **Untextured solid/faceted vertex-lit materials (`Kd r g b`) are strongly preferred** for v1! They render with zero alpha-halo artifacts, stay razor-sharp at 4× MSAA / 3440×1440 ultrawide, and integrate cleanly with per-instance color variation, directional sunlight, atmospheric fog, and Thermal FLIR shading.

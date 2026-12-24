@@ -432,6 +432,7 @@ struct Config {
     bool radioChatter          = true;  // Friendly units make platoon-net radio calls (unused V5 phrases)
     bool commanderGun          = true;  // the commander fires the .50 cal while the player is in the gunner's sight
     bool commanderVoice        = true;  // TC calls targets, traverse, steady/on and over/short in the gunner's sight
+    int  muteCrewOutside       = 1;     // crew and radio: 0 = always heard, 1 = silent in the action camera, 2 = silent in every outside view
     bool radioSubtitles        = true;  // Show the last 5 radio calls as text, top-left
     bool disableJoystick       = true;  // Ignore joysticks/HOTAS/gamepads unless enabled
     char  joyDeviceName[128]   = "Auto"; // "Auto" or exact SDL3 joystick hardware name

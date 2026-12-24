@@ -277,7 +277,7 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImFont* font = ImGui::GetFont();
 
-    // GHPC-style TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
+    // TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
     // Safe from pre-start F3 map spotting because this overlay only executes in GPS (3) / GAS (4) when unpaused.
     // An enemy is eligible if EITHER the game spotted it (obj+0x148 within 20 s) OR the TC's independent CITV scan
     // maintains real line-of-sight (terrain, buildings, forests, groves, treelines) for a short dwell window.

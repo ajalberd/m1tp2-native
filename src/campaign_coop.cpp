@@ -869,7 +869,7 @@ void collectLabels(range::Project project) {
     for (int i = 0; i < count && g_tagCount < 4; ++i) {
         const uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4u * i);
         if (!isReadable(p, 0x290) || mem<int32_t>(p + 0x38) != 1) continue;
-        if (view != 8 && p == myObj) continue;
+        if (p == myObj) continue;
         const uint32_t td = mem<uint32_t>(p + 0x288);
         if (!isReadable(td, 0xEC)) continue;
         if ((mem<uint32_t>(td + 0x30) & 0xC000u) != side || !mem<uint8_t>(td + 0x30)) continue;
@@ -903,11 +903,13 @@ void drawLabels(int height) {
     Box placed[4]{};
     int n = 0;
     const ImU32 color = IM_COL32(143, 213, 255, 255);
+    auto* font = ImGui::GetFont();
+    const float px = std::max(ImGui::GetFontSize(), height * .026f), pad = px * .4f; // readable at 4K too
     for (unsigned i = 0; i < count; ++i) {
         const auto& tag = g_tags[i];
         float x = vx + sx * tag.at.x, y = top + sy * tag.at.y;
-        auto size = ImGui::CalcTextSize(tag.text);
-        float hw = size.x * .5f + 6.f, bottom = y - 10.f, line = size.y + 6.f;
+        auto size = font->CalcTextSizeA(px, FLT_MAX, 0.f, tag.text);
+        float hw = size.x * .5f + pad, bottom = y - px * .7f, line = size.y + pad;
         for (int j = 0; j < n; ++j) {
             const auto& a = placed[j];
             if (a.l < x + hw + 2.f && x - hw - 2.f < a.r && bottom > a.t - 2.f && bottom - line < a.b + 2.f) {
@@ -927,12 +929,12 @@ void drawLabels(int height) {
             if (!inLens(x, y) || !inLens(box.l, box.t) || !inLens(box.r, box.t)) continue;
         }
         placed[n++] = box;
-        draw->AddLine({ x, bottom }, { x, y }, color, 1.4f);
+        draw->AddLine({ x, bottom }, { x, y }, color, px * .1f);
     }
     for (int i = 0; i < n; ++i) {
         const auto& box = placed[i];
         draw->AddRectFilled({ box.l, box.t }, { box.r, box.b }, IM_COL32(8, 13, 17, 204), 4.f);
-        draw->AddText({ box.l + 6.f, box.t + 3.f }, color, box.text);
+        draw->AddText(font, px, { box.l + pad, box.t + pad * .5f }, color, box.text);
     }
 }
 

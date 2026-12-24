@@ -1220,7 +1220,7 @@ static void checkDamage() {
         assert(observeMiss(0.f, 1003.f, 0.f, 1000.f) == Cue::None);
         assert(observeMiss(60.f, 1400.f, 0.f, 1000.f) == Cue::None); // wide, not over
 
-        // GHPC-style threat prioritization checks (verified M1TP2 unit IDs).
+        // Threat prioritization checks (verified M1TP2 unit IDs).
         assert(tc_spotter::classifyUnit(27, 1) == tc_spotter::TargetClass::Mbt);        // T-90E
         assert(tc_spotter::classifyUnit(38, 1) == tc_spotter::TargetClass::Atgm);       // BRDM-3 TD
         assert(tc_spotter::classifyUnit(31, 1) == tc_spotter::TargetClass::Ifv);        // BMP-3

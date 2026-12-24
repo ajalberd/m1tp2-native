@@ -72,6 +72,7 @@ struct LauncherCfg {
     bool  lockMouse             = true;
     bool  commanderGun          = true;
     bool  commanderVoice        = true;
+    int   muteCrewOutside       = 1;
     bool  radioSubtitles        = true;
     bool  disableJoystick       = true;
     std::string joyDeviceName   = "Auto";

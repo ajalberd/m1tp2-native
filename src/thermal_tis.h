@@ -7,7 +7,7 @@ namespace tis {
 // Models the 180/200-row scanned HgCdTe linear detector array feeding a green-phosphor LED display:
 //  - Consistent detector pixelation at both 3x and 10x zoom (no crisp 1440p thermal cheat)
 //  - Horizontal LED scanlines + subtle horizontal analog scanout & phosphor bloom on hot targets
-//  - Classic M1IP/GHPC green-phosphor tone ramp (deep dark-green ambient -> vivid emerald -> mint-white hot)
+//  - Classic M1IP green-phosphor tone ramp (deep dark-green ambient -> vivid emerald -> mint-white hot)
 //  - Post-shot hot propellant-gas muzzle-blast flash & billowing thermal cloud blinding the optic
 inline const char* kTisVS = R"GLSL(
 #version 330 core
@@ -183,7 +183,7 @@ void main() {
     }
     vec3 col = phosphorRamp(display);
 
-    // Crisp horizontal LED scanlines (~200 rows, ~20% dark inter-line gap matching GHPC M1IP)
+    // Crisp horizontal LED scanlines (~200 rows, ~20% dark inter-line gap of the M1IP display)
     float scanWave = 0.5 + 0.5 * cos(vUV.y * grid.y * 6.2831853);
     float scanMod  = mix(0.79, 1.03, pow(scanWave, 0.65));
     col *= scanMod;

@@ -5,6 +5,7 @@
 #include "net_lan.h"
 #include "patch.h"
 #include "strongpoint.h"
+#include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -751,11 +752,29 @@ bool remotePlayer(uint32_t self) {
     const auto td = mem<uint32_t>(self + 0x288);
     return td && mem<uint32_t>(td + 0xe8) == owner;
 }
+// Stock turns every halted unit to +98, which is 0 (north) until an order changes it. A squad that has
+// taken its positions then stands with its back to an enemy in the south. A halted soldier faces his
+// target, or the way his platoon faced when it came into the battle.
+void faceFront(uint32_t self) {
+    static std::unordered_map<uint32_t, uint32_t> front;
+    static uint32_t last = 0;
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
+    if (now < last) front.clear(); // another battle
+    last = now;
+    const uint32_t deployed = front.try_emplace(mem<uint32_t>(self), mem<uint32_t>(self + 0x4c)).first->second;
+    if (mem<int>(self + 0x70)) return;
+    const uint32_t id = mem<uint32_t>(self + 0x88);
+    const uint32_t target = id && id != ~0u ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id) : 0;
+    mem<uint32_t>(self + 0x98) = !target ? deployed : uint32_t(int64_t(
+        std::atan2(double(mem<int>(self + 0x40)) - mem<int>(target + 0x40), double(mem<int>(self + 0x48)) - mem<int>(target + 0x48)) *
+        (4294967296. / 6.28318530718)));
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (holdEmplacement(self) || strongpoint::hold(self)) {
         *yield = *contact = 0;
         return 0;
     }
+    if (mem<int>(self + 0x38) == 13) faceFront(self);
     if (installed && mem<unsigned>(self)==mem<unsigned>(addr::g_PlayerVehicleId) &&
         mem<int>(self+0x294)==0x22) {
         auto td=mem<unsigned>(self+0x288);

@@ -841,6 +841,8 @@ static void DrawSettingsWindow() {
             ImGui::EndDisabled();
             changed |= ImGui::Checkbox("Commander's gunnery calls", &g_cfg.commanderVoice);
             tip("Your commander calls targets and turret corrections, and where your misses land.");
+            changed |= ImGui::Combo("Mute crew and radio", &g_cfg.muteCrewOutside, "Never\0In the action camera\0In all outside views\0");
+            tip("Crew and radio stop talking while you watch from outside, for a cleaner picture or a recording.");
             changed |= ImGui::Checkbox("Radio subtitles", &g_cfg.radioSubtitles);
             tip("Shows the last five radio calls in the top left corner.");
             if (audio) {
@@ -1418,7 +1420,7 @@ void OverlayRender(int winW, int winH) {
     bool showHvtPill = g_stats.inGlide3D && hvtStatus.active && hvtStatus.total > 0 && !action_cam::on();
 
     RadioSubtitle anySub[1];
-    bool showRadioSubs = g_cfg.radioSubtitles && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
+    bool showRadioSubs = g_cfg.radioSubtitles && !AudioCrewMuted() && g_stats.inGlide3D && RadioGetSubtitles(anySub, 1) > 0;
 
     float quickToastAlpha = 0.0f;
     if (g_quickToastUntilMs > 0 && g_quickToastText[0]) {

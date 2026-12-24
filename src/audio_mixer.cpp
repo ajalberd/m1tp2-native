@@ -1,7 +1,9 @@
 #include "audio_mixer.h"
+#include "action_cam.h"
 #include "common.h"
 #include "patch.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -28,6 +30,8 @@ bool         g_audioPaused = false;
 using MpsLoadFn   = int(__cdecl*)(int slot, const char* path, void* params);
 using MpsPlayFn   = int(__cdecl*)(int slot, void* params);
 using MpsSetVolFn = int(__cdecl*)(int slot, int32_t vol);
+
+static std::atomic<bool> g_crewMuted{false}; // read by the audio thread too
 
 static std::string ToLowerStr(const char* s) {
     std::string out;
@@ -79,7 +83,7 @@ static float GetChannelGain(AudioChannel ch) {
     switch (ch) {
         case AUDIO_MUSIC:  sub = std::clamp(g_cfg.audioMusicVol,  0.0f, 1.0f); break;
         case AUDIO_ENGINE: sub = std::clamp(g_cfg.audioEngineVol, 0.0f, 1.0f); break;
-        case AUDIO_VOICE:  sub = std::clamp(g_cfg.audioVoiceVol,  0.0f, 1.0f); break;
+        case AUDIO_VOICE:  sub = g_crewMuted ? 0.0f : std::clamp(g_cfg.audioVoiceVol, 0.0f, 1.0f); break;
         case AUDIO_SFX:
         default:           sub = std::clamp(g_cfg.audioSfxVol,    0.0f, 1.0f); break;
     }
@@ -184,6 +188,16 @@ int __cdecl Hook_SndSetVol(int slot, int32_t vol) {
 }
 
 } // namespace
+
+bool AudioCrewMuted() { return g_crewMuted; }
+
+void AudioFollowView(bool inBattle) {
+    const bool muted = inBattle && (g_cfg.muteCrewOutside >= 1 && action_cam::on() ||
+                                    g_cfg.muteCrewOutside == 2 && mem<int32_t>(addr::g_CurrentView) >= 8);
+    if (muted == g_crewMuted) return;
+    g_crewMuted = muted;
+    AudioApplySettings();
+}
 
 void AudioApplySettings() {
     uint32_t state = mem<uint32_t>(addr::g_SndInitState);

@@ -1,4 +1,5 @@
 #include "spatial_audio.h"
+#include "audio_mixer.h"
 #include "common.h"
 #include "patch.h"
 #include <SDL3/SDL.h>
@@ -441,7 +442,7 @@ static void SDLCALL AudioStreamCallback(void* /*userdata*/, SDL_AudioStream* str
                         const auto& pcm = g_voiceClips[g_voiceIdx].clip.pcm;
                         if (g_voicePos < pcm.size()) {
                             float vg = std::clamp(g_cfg.audioMasterVol, 0.f, 1.f) *
-                                       std::clamp(g_cfg.audioVoiceVol, 0.f, 1.f);
+                                       (AudioCrewMuted() ? 0.f : std::clamp(g_cfg.audioVoiceVol, 0.f, 1.f));
                             float vs = pcm[g_voicePos++] * vg;
                             sL += vs;
                             sR += vs;
@@ -755,6 +756,7 @@ void SpatialAudioOnMissionStart() {
 }
 
 void SpatialAudioOnMissionEnd() {
+    AudioFollowView(false);
     std::lock_guard<std::mutex> lock(g_mtx);
     ClearSpatialVoicesLocked();
 }
@@ -769,6 +771,7 @@ bool SpatialLoadRecording(const char* name, std::vector<float>& pcm) {
 }
 
 void SpatialAudioUpdateListener() {
+    AudioFollowView(true);
     SpatialListener L;
     L.x = mem<int32_t>(addr::g_CameraPosition + 0u) / kUnitsPerM;
     L.y = mem<int32_t>(addr::g_CameraPosition + 4u) / kUnitsPerM;

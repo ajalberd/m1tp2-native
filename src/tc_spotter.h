@@ -115,7 +115,7 @@ inline float wrapDeg180(float deg) {
     return deg;
 }
 
-// GHPC-style target classification based on verified M1TP2 UnitTypeTable IDs (0x479A08).
+// Target classification based on verified M1TP2 UnitTypeTable IDs (0x479A08).
 enum class TargetClass : uint8_t {
     Soft = 0,
     LightApc,
@@ -280,7 +280,7 @@ inline int chooseTargetIndex(const Candidate* cands, int count, uint32_t current
 // Who is on the intercom right now.
 enum class Voice : uint8_t { Idle, Own, Crew }; // nobody / one of the spotter lines / the game's crew or radio
 
-// Pure GHPC-style commander/spotter state machine (ticks at 100 Hz).
+// Pure commander/spotter state machine (ticks at 100 Hz).
 // Positive yawErrDeg = target is clockwise (RIGHT) of gun; negative = LEFT.
 // "Steady" and "On" are timed from how fast the sight is closing on the target, and may cut "Traverse" short.
 struct Tracker {

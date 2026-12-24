@@ -1315,9 +1315,10 @@ static void checkSettings(const std::filesystem::path& work) {
     for (auto old:{"CampaignMode = 1","CampaignMode = 2"}) { m1::Config u{}; u.campaignMode=0; feed(u,old); assert(u.campaignMode==m1::CAMPAIGN_DYNAMIC); }
     assert(fresh.commanderGun && again.commanderGun);
     assert(fresh.commanderVoice && again.commanderVoice); // on unless the player turns it off
-    again.commanderVoice=false;
+    assert(fresh.muteCrewOutside==1 && again.muteCrewOutside==1); // the action camera is quiet unless the player wants the crew
+    again.commanderVoice=false; again.muteCrewOutside=2;
     f=std::fopen(ini.c_str(),"w"); assert(f); m1::settings::write(f,again); std::fclose(f);
-    { std::ifstream off(ini); std::string s((std::istreambuf_iterator<char>(off)),{}); m1::Config u{}; feed(u,s.c_str()); assert(!u.commanderVoice); }
+    { std::ifstream off(ini); std::string s((std::istreambuf_iterator<char>(off)),{}); m1::Config u{}; feed(u,s.c_str()); assert(!u.commanderVoice && u.muteCrewOutside==2); }
     { m1::Config u{}; feed(u,"CampaignMode = 0"); assert(u.campaignMode==m1::CAMPAIGN_ORIGINAL); }
 
     // game.cfg: music is the player's, the renderer is not, and the names behind them stay.
