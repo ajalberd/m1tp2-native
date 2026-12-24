@@ -1,6 +1,8 @@
 # M1 Tank Platoon II: Native 2.0
 
-![An M1A2 fires at a T-72 platoon in the Basra refinery at dusk](docs/previews/v2_hero.jpg)
+[![Watch the Native 2.0 video on YouTube](https://i.ytimg.com/vi/4QOPGrZAX9c/maxresdefault.jpg)](https://youtu.be/4QOPGrZAX9c)
+
+**[Watch the full 2.0 video on YouTube](https://youtu.be/4QOPGrZAX9c)** (5 minutes, 4K)
 
 MicroProse's 1998 tank sim, rebuilt for modern Windows. **Fight a living campaign, crew one platoon with up to three friends on your LAN, and take on dug-in armor, bunkers and burning oilfields in HD widescreen.**
 
