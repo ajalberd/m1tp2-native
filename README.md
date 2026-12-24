@@ -16,8 +16,6 @@ MicroProse's 1998 tank sim, rebuilt for modern Windows. **Fight a living campaig
 
 **[Download](https://github.com/ajalberd/m1tp2-native/releases)** · [Install](#install) · [Play co-op](#play-co-op) · [Campaign guide](docs/CAMPAIGN_GUIDE.md) · [Keys](#keys)
 
-> **2.0 is in testing.** Release candidates are on the Releases page. This page describes the current source, so the newest features may not be in the latest download yet.
->
 > **You need your own copy of the game** (GOG.com or retail CD, v1.2). This repository contains no copyrighted game assets or original executables.
 
 ---
