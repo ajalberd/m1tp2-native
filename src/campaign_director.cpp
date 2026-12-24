@@ -1908,7 +1908,7 @@ static bool MilitarySite(int type) {
 // Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings,
 // and far enough out that the battle does not open with a duel.
 static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidate& place, const WorldTerrainMap& terrain,
-                        const std::vector<TownSite>& towns, strongpoint::Dug& d) {
+                        const std::vector<TownSite>& towns, strongpoint::Dug& d, const strongpoint::Dug* other = nullptr) {
     float best = 1e9f;
     for (int u = -9; u <= 9; ++u) for (int v = -9; v <= 9; ++v) {
         const int x = place.gx + u, z = place.gz + v;
@@ -1918,8 +1918,10 @@ static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidat
             ClampGrid(x) != x || ClampGrid(z) != z || !terrain.isOpenSite(x, z, 120.f)) continue;
         bool clear = true;
         for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
-        const float score = range + ring * 2;
-        if (!clear || score >= best) continue;
+        // A second platoon stands well apart from the first.
+        const float apart = other ? std::hypot(x - other->x / 100, z - other->z / 100) : 0;
+        const float score = range + ring * 2 - std::min(apart, 12.f) * 2;
+        if (!clear || score >= best || (other && apart < 5)) continue;
         best = score;
         d.x = x * 100.f; d.z = z * 100.f;
         d.fx = (L.blueGridX - x) / range; d.fz = (L.blueGridZ - z) / range;
@@ -2668,7 +2670,25 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                objectives::callsign, "LOGIC: LOGIC_MAIN_DEFENSE");
         // It belongs to the attacking unit, which feels every vehicle lost there.
         if (dynamicBattle) manifest.add(dynamic::Side::Red, objectives::callsign, d.pid, true);
-        LogPrintf("[DIRECTOR] %s is enemy held: platoon %d dug in at grid(%d,%d)\n", layout.goals.goals[1].name, d.pid, gx, gz);
+        // Infantry in the place itself, from Medium a BMP platoon on its other side, on Hard riflemen with the tanks too.
+        const auto& site = layout.goals.goals[1];
+        const int heading = HeadingTo(d.fx, d.fz), skill = sel.difficulty == OP_DIFF_EASY ? 1 : 2;
+        addPlt(98, site.gx, site.gz, heading, 9, site.gx, site.gz, skill, objectives::callsign + 2, "LOGIC: LOGIC_MAIN_DEFENSE");
+        int bx = 0, bz = 0;
+        if (sel.difficulty != OP_DIFF_EASY) {
+            const auto towns = LoadWorldTowns(gameRoot, battle.world);
+            const auto ground = LoadWorldTerrain(gameRoot, battle.world);
+            strongpoint::Dug post;
+            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, post, &d)) {
+                bx = strongpoint::cell(post.x); bz = strongpoint::cell(post.z);
+            }
+            if (bx) addPlt(45, bx, bz, HeadingTo(float(finalBlueX - bx), float(finalBlueZ - bz)), 6, bx, bz, skill,
+                           objectives::callsign + 3, "LOGIC: LOGIC_MAIN_DEFENSE");
+        }
+        if (sel.difficulty == OP_DIFF_HARD)
+            addPlt(98, gx, gz, heading, 9, gx, gz, skill, objectives::callsign + 4, "LOGIC: LOGIC_MAIN_DEFENSE");
+        LogPrintf("[DIRECTOR] %s is enemy held: platoon %d dug in at grid(%d,%d), infantry in the place, BMPs at (%d,%d)\n",
+                  site.name, d.pid, gx, gz, bx, bz);
     }
     if (layout.line.trenchCount) LogPrintf("[STRONGPOINT] Manned %d map trench(es)\n", layout.line.trenchCount);
     if (layout.line.count)
@@ -3969,7 +3989,7 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     }
 
     if (layout.goals.hold)
-        goalLines += "   An enemy platoon is dug in at objective 2. Every vehicle you destroy there counts, even if you don't take it.\n";
+        goalLines += "   Armor is dug in at objective 2, with infantry. Every vehicle you destroy there counts, even if you don't take it.\n";
 
     const bool isDefenseOrder = dynHold || (!hasDynMission && (sel.opKind == 6 || sel.opKind == 9));
 

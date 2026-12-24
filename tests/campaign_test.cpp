@@ -1755,7 +1755,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
             assert(L.goals.hold && !std::strcmp(L.goals.goals[1].name,"Sadkow Airstrip") && L.line.dugCount==1);
             std::printf("Radom, line facing east: platoon at %.0f,%.0f\n",L.line.dug[0].x/100,L.line.dug[0].z/100);
         }
-        int holds=0,goals=0,manned=0,empty=0;
+        int holds=0,goals=0,manned=0,empty=0,armored=0,wanted=0;
         // The enemy does not always come straight from the next sector: turn the line both ways as well.
         for (int k=0;k<dynamic::kMaxSectors;++k) for (int i=0;i<g_board.offerCount;++i) for (int turn : {0,-50,50}) {
             s.missions[0]={};
@@ -1789,12 +1789,16 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 const auto& g=L.goals.goals[1];
                 const auto& d=L.line.dug[0];
                 assert(std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
-                int own=0;
+                int own=0,foot=0,bmps=0;
                 for (const auto& r : reds) {
+                    if (r.slot==objectives::callsign+3) { ++bmps; assert(r.pid==45 && std::hypot(r.x-d.x/100,r.z-d.z/100)>=4.9); }
+                    if (r.slot>=objectives::callsign && r.pid==98) ++foot;
                     if (r.slot>=objectives::callsign) { ++own; assert(std::hypot(r.x-g.gx,r.z-g.gz)<objectives::radius); }
                     else if (r.pid!=98) assert(std::hypot(r.x-d.x/100,r.z-d.z/100)>=3.9);
                 }
-                assert(own==1+(g.type>=objectives::Sam && g.type<=objectives::Fuel));
+                assert(own==1+foot+bmps+(g.type>=objectives::Sam && g.type<=objectives::Fuel));
+                assert(foot==(sel.difficulty==OP_DIFF_HARD ? 2 : 1) && bmps<=(sel.difficulty!=OP_DIFF_EASY));
+                armored+=bmps; wanted+=sel.difficulty!=OP_DIFF_EASY;
                 if (i==1 && !turn) std::printf("%-7s %-18s 2: %-26s type %d, %.1f km\n",world.c_str(),chosen.sectorName,g.name,g.type,
                                       std::hypot(g.gx-L.blueGridX,g.gz-L.blueGridZ)/10);
             } else if (i==1 && !turn) std::printf("%-7s %-18s nothing ahead\n",world.c_str(),chosen.sectorName);
@@ -1809,6 +1813,8 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 if (!held) std::printf("  empty: %s %s, difficulty %d, type %d at %d,%d\n",world.c_str(),chosen.sectorName,sel.difficulty,t.type,t.gx,t.gz);
             }
         }
+        std::printf("%s: BMPs at %d of %d\n",world.c_str(),armored,wanted);
+        assert(armored*10>=wanted*9);
         std::printf("%s: %d holds, %d with a second objective, %d sites held, %d empty\n",world.c_str(),holds,goals,manned,empty);
     }
     CampaignDirectorSelectOffer(offer);
