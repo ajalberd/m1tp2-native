@@ -140,6 +140,16 @@ SoundClip       g_clips[kSoundCount];
 Voice           g_oneShots[kMaxOneShots];
 Voice           g_loops[kSoundCount]; // indexed by soundIdx for O(1) Update/Stop
 SpatialListener g_listener;
+
+// Aircraft heard as they pass. The game itself only plays the engine of the vehicle the camera follows.
+constexpr int kMaxFlyers = 4;
+struct Flyer {
+    uint32_t id = 0;
+    float    dist = 0.f, closing = 0.f; // meters, m/s
+    uint32_t tick = 0;
+    Voice    voice;
+};
+Flyer g_flyers[kMaxFlyers];
 StereoDelayBus  g_interiorBus;
 StereoDelayBus  g_exteriorBus;
 // Cached drop-in crew intercom voice lines (Sound\tc_spotter\<name>).
@@ -414,6 +424,12 @@ static void SDLCALL AudioStreamCallback(void* /*userdata*/, SDL_AudioStream* str
                     ++nLoops;
                     MixVoiceBlock(v, g_clips[i], L, mixBuf, intBuf, extBuf, n);
                 }
+                for (Flyer& f : g_flyers) {
+                    if (!f.voice.active) continue;
+                    ++nLoops;
+                    MixVoiceBlock(f.voice, g_clips[f.voice.soundIdx], L, mixBuf, intBuf, extBuf, n);
+                    if (f.voice.volScale == 0.f && f.voice.smoothGainL == 0.f) f.voice.active = false; // faded out
+                }
                 // Process global interior metallic resonance & outdoor terrain slap-back echo.
                 for (int i = 0; i < n; ++i) {
                     float iL = 0.f, iR = 0.f, eL = 0.f, eR = 0.f;
@@ -487,8 +503,78 @@ static void StopAllMpsLoops() {
 static void ClearSpatialVoicesLocked() {
     for (auto& v : g_oneShots) v.active = false;
     for (auto& v : g_loops) v.active = false;
+    for (auto& f : g_flyers) f = Flyer{};
     g_interiorBus.Clear();
     g_exteriorBus.Clear();
+}
+
+static float FlyerVolume(int32_t sound) {
+    return g_clips[sound].defaultVol * (sound == 21 ? 1.8f : 1.f); // jets have to cut through gunfire
+}
+
+// Gives the nearest aircraft an engine voice each.
+static void UpdateFlyersLocked(const SpatialListener& L) {
+    constexpr uint32_t kFollowing = 0x4C9514, kFollowedId = 0x4C9518; // the vehicle whose engine the game plays
+    constexpr uint32_t kUnitLoop = 0x480650;                          // 12 bytes a unit: its loop sound
+    struct Heard { uint32_t id; int32_t sound; float x, y, z, dist; };
+    Heard near4[kMaxFlyers + 1];
+    int count = 0;
+    const uint32_t followed = mem<int32_t>(kFollowing) ? mem<uint32_t>(kFollowedId) : 0;
+    const int n = std::clamp(mem<int32_t>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const uint32_t p = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (p < 0x10000 || p >= 0x80000000) continue;
+        const int32_t type = mem<int32_t>(p + 0x38);
+        if (type != 9 && type != 14) continue;
+        const uint32_t td = mem<uint32_t>(p + 0x288);
+        const int32_t unit = mem<int32_t>(p + 0x74);
+        if (td < 0x10000 || td >= 0x80000000 || !mem<uint8_t>(td + 0x30) || unit < 55 || unit > 71) continue;
+        Heard h{ mem<uint32_t>(p), mem<int32_t>(kUnitLoop + 12 * unit), mem<int32_t>(p + 0x40) / kUnitsPerM,
+                 mem<int32_t>(p + 0x44) / kUnitsPerM, mem<int32_t>(p + 0x48) / kUnitsPerM, 0.f };
+        if (h.id == followed || (h.sound != 21 && h.sound != 22)) continue;
+        h.dist = std::sqrt((h.x - L.x) * (h.x - L.x) + (h.y - L.y) * (h.y - L.y) + (h.z - L.z) * (h.z - L.z));
+        if (h.dist >= 2600.f) continue;
+        int at = count;
+        while (at > 0 && near4[at - 1].dist > h.dist) { near4[at] = near4[at - 1]; --at; }
+        near4[at] = h;
+        count = std::min(count + 1, kMaxFlyers);
+    }
+
+    const uint32_t tick = mem<uint32_t>(addr::g_GameTicks);
+    bool placed[kMaxFlyers] = {};
+    for (Flyer& f : g_flyers) {
+        int k = 0;
+        while (k < count && (placed[k] || near4[k].id != f.id)) ++k;
+        if (!f.voice.active || k == count) { f.voice.volScale = 0.f; continue; }
+        const Heard& h = near4[k];
+        placed[k] = true;
+        const uint32_t dt = tick - f.tick;
+        if (dt) {
+            // A jump means the camera cut to another place, not a fast aircraft.
+            const float speed = (f.dist - h.dist) * 100.f / dt;
+            if (dt < 100 && std::fabs(speed) < 400.f) f.closing += (speed - f.closing) * std::min(1.f, dt / 15.f);
+            f.dist = h.dist;
+            f.tick = tick;
+        }
+        f.voice.srcX = h.x; f.voice.srcY = h.y; f.voice.srcZ = h.z;
+        f.voice.volScale = FlyerVolume(h.sound);
+        f.voice.pitchStep = SpatialDoppler(f.closing);
+    }
+    for (int k = 0; k < count; ++k) {
+        if (placed[k] || !EnsureClipLoadedLocked(near4[k].sound)) continue;
+        for (Flyer& f : g_flyers) {
+            if (f.voice.active) continue;
+            const Heard& h = near4[k];
+            f = Flyer{ h.id, h.dist, 0.f, tick, Voice{} };
+            f.voice.active = f.voice.looping = true;
+            f.voice.soundIdx = h.sound;
+            f.voice.srcX = h.x; f.voice.srcY = h.y; f.voice.srcZ = h.z;
+            f.voice.volScale = FlyerVolume(h.sound);
+            f.voice.playPos = g_clips[h.sound].pcm.size() * RandUnit(); // a pair must not play in step
+            LogPrintf("[AUDIO3D] Aircraft %u heard at %.0f m\n", h.id, h.dist);
+            break;
+        }
+    }
 }
 
 static void TriggerOneShotInternal(int32_t soundIdx, int32_t x, int32_t y, int32_t z,
@@ -673,6 +759,15 @@ void SpatialAudioOnMissionEnd() {
     ClearSpatialVoicesLocked();
 }
 
+bool SpatialLoadRecording(const char* name, std::vector<float>& pcm) {
+    std::string path;
+    char exe[MAX_PATH] = {}; // battles run with Game as the current directory
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    path = exe;
+    path = path.substr(0, path.find_last_of('\\') + 1) + "SOUND\\" + name;
+    return (FileExistsA(path.c_str()) || ResolveWavPath(name, path)) && LoadWavTo48kMono(path.c_str(), pcm);
+}
+
 void SpatialAudioUpdateListener() {
     SpatialListener L;
     L.x = mem<int32_t>(addr::g_CameraPosition + 0u) / kUnitsPerM;
@@ -715,6 +810,7 @@ void SpatialAudioUpdateListener() {
 
     std::lock_guard<std::mutex> lock(g_mtx);
     g_listener = L;
+    if (g_cfg.spatialAudio3D && g_audioReady && !g_paused) UpdateFlyersLocked(L);
 }
 
 void SpatialAudioSetPaused(bool paused) {

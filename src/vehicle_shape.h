@@ -104,6 +104,18 @@ inline const Vehicle* of(int unit) {
     return nullptr;
 }
 
+// Gun ahead of the turret front, for its shadow. 0 for guns too thin to show.
+inline int gunLength(int unit) {
+    switch (unit) {
+        case 0: return 860;                                      // M1A2
+        case 27: case 28: case 29: case 30: case 88: return 960; // T-90, T-80, T-72
+        case 51: case 53: return 900;                            // Challenger 2, Leopard 2
+        case 19: case 45: return 1100;                           // 155 and 152 mm howitzers
+        case 1: case 2: case 9: case 31: case 32: case 52: case 54: case 80: case 81: return 420; // 25 to 40 mm, BMP-3
+        default: return 0;
+    }
+}
+
 struct V3 { double x, y, z; };
 inline double dot(V3 a, V3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 struct Pose { V3 at, right, up, back; }; // right, up and back are unit vectors

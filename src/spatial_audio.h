@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -68,7 +69,7 @@ inline void SpatialCategoryRange(SpatialCategory cat, float& refDistM, float& ma
         case SpatialCategory::HeavyBlast: refDistM = 62.f; maxDistM = 5800.f; break;
         case SpatialCategory::Missile:    refDistM = 40.f; maxDistM = 3600.f; break;
         case SpatialCategory::Autocannon: refDistM = 70.f; maxDistM = 3800.f; break;
-        case SpatialCategory::SmallArms:  refDistM = 24.f; maxDistM = 1800.f; break;
+        case SpatialCategory::SmallArms:  refDistM = 60.f; maxDistM = 2600.f; break;
         case SpatialCategory::HullImpact: refDistM = 22.f; maxDistM = 900.f;  break;
         case SpatialCategory::AirLoop:    refDistM = 55.f; maxDistM = 2600.f; break;
         case SpatialCategory::EngineLoop: refDistM = 28.f; maxDistM = 950.f;  break;
@@ -97,6 +98,11 @@ inline float SpatialVolPctToGain(int32_t volPct) {
     // Smooth fade to 0 over 0..10% so low loop volumes never step abruptly from -40 dB.
     if (volPct < 10) g *= static_cast<float>(volPct) * 0.1f;
     return g;
+}
+
+// Engine pitch of a passing aircraft. closingMps > 0 means it is coming closer.
+inline float SpatialDoppler(float closingMps) {
+    return std::clamp(343.f / (343.f - std::clamp(closingMps, -250.f, 150.f)), 0.6f, 1.7f);
 }
 
 // Pure binaural + distance + interior/exterior acoustic solver (48 kHz sample rate).
@@ -269,5 +275,8 @@ struct SpatialAudioStats {
     bool buttonedUp = true;
 };
 SpatialAudioStats SpatialAudioGetStats();
+
+// One of the game's own recordings as 48 kHz mono.
+bool SpatialLoadRecording(const char* name, std::vector<float>& pcm);
 
 } // namespace m1

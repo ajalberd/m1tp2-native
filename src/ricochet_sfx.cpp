@@ -1,9 +1,12 @@
 #include "ricochet_sfx.h"
 #include "common.h"
+#include "spatial_audio.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace m1 {
@@ -15,6 +18,7 @@ constexpr float kTwoPi = 6.2831853f;
 
 SDL_AudioDeviceID g_dev = 0;
 SDL_AudioStream* g_voices[kVoices] = {};
+SDL_AudioStream* g_strikes[6] = {}; // bullets have their own voices, so a burst never cuts off a ricochet
 bool g_triedInit = false;
 uint32_t g_seed = 0x9E3779B9u;
 
@@ -44,6 +48,10 @@ bool EnsureAudio() {
     for (auto& v : g_voices) {
         v = SDL_CreateAudioStream(&spec, &spec);
         if (v && SDL_BindAudioStream(g_dev, v)) ++bound;
+    }
+    for (auto& v : g_strikes) {
+        v = SDL_CreateAudioStream(&spec, &spec);
+        if (v) SDL_BindAudioStream(g_dev, v);
     }
     SDL_ResumeAudioDevice(g_dev);
     g_seed ^= static_cast<uint32_t>(SDL_GetTicks());
@@ -207,15 +215,55 @@ void Synthesize(std::vector<float>& out, float pan, float gain, bool internal) {
     }
 }
 
-} // namespace
+// Recorded blows on steel (assets/armor_hits), one set of takes for each side of the armor.
+constexpr int kTakes = 12;
+std::vector<float> g_takes[2][kTakes];
 
-void RicochetPlay(float pan, float gain, bool internal) {
+bool LoadArmorHits() {
+    static int state = 0;
+    if (!state) {
+        state = 1;
+        for (int side = 0; side < 2; ++side)
+            for (int i = 0; i < kTakes; ++i) {
+                char name[40];
+                std::snprintf(name, sizeof name, "armor_hits\\%s_%02d.wav", side ? "in" : "out", i + 1);
+                if (!SpatialLoadRecording(name, g_takes[side][i]) || g_takes[side][i].size() < 2) {
+                    if (state == 1) LogPrintf("[HITFX] cannot load SOUND\\%s, using the game's own hit sound\n", name);
+                    state = 2;
+                }
+            }
+        if (state == 1) LogPrintf("[HITFX] armor hits loaded\n");
+    }
+    return state == 1;
+}
+
+void ArmorHit(std::vector<float>& out, float pan, float gain, bool internal) {
+    static int last = -1;
+    int k = int(Rand01() * (last < 0 ? kTakes : kTakes - 1)); // never the same take twice running
+    if (last >= 0 && k >= last) ++k;
+    last = k;
+    const auto& p = g_takes[internal][k];
+    const float speed = RandRange(.88f, 1.14f), level = std::clamp(gain, 0.f, 1.f) * RandRange(.35f, 1.f);
+    const size_t wait = size_t(RandRange(0.f, .045f) * kRate), n = size_t((p.size() - 1) / speed);
+    float pl, pr;
+    PanGains(pan * (internal ? .6f : .85f), pl, pr);
+    out.assign((wait + n) * 2, 0.f);
+    for (size_t i = 0; i < n; ++i) {
+        const float pos = i * speed;
+        const size_t j = std::min(size_t(pos), p.size() - 2);
+        const float s = (p[j] + (p[j + 1] - p[j]) * (pos - j)) * level;
+        out[2 * (wait + i)] = s * pl;
+        out[2 * (wait + i) + 1] = s * pr;
+    }
+}
+
+template <size_t N, class Make> void Play(SDL_AudioStream* (&voices)[N], float pan, float gain, bool internal, Make make) {
     if (g_cfg.audioMute) return;
     gain *= std::clamp(g_cfg.audioMasterVol, 0.f, 1.f) * std::clamp(g_cfg.audioSfxVol, 0.f, 1.f);
     if (gain <= 0.005f || !EnsureAudio()) return;
     SDL_AudioStream* voice = nullptr;
     int leastQueued = 0x7FFFFFFF;
-    for (auto* v : g_voices) {
+    for (auto* v : voices) {
         if (!v) continue;
         int q = SDL_GetAudioStreamQueued(v);
         if (q < leastQueued) { leastQueued = q; voice = v; }
@@ -223,8 +271,17 @@ void RicochetPlay(float pan, float gain, bool internal) {
     if (!voice) return;
     if (leastQueued > 0) SDL_ClearAudioStream(voice); // all voices busy: steal the one nearest its end
     std::vector<float> buf;
-    Synthesize(buf, pan, gain, internal);
+    make(buf, pan, gain, internal);
     SDL_PutAudioStreamData(voice, buf.data(), static_cast<int>(buf.size() * sizeof(float)));
+}
+
+} // namespace
+
+void RicochetPlay(float pan, float gain, bool internal) { Play(g_voices, pan, gain, internal, Synthesize); }
+bool BulletStrikePlay(float pan, float gain, bool internal) {
+    if (!LoadArmorHits()) return false;
+    Play(g_strikes, pan, gain, internal, ArmorHit);
+    return true;
 }
 
 void RicochetSetPaused(bool paused) {
@@ -234,6 +291,10 @@ void RicochetSetPaused(bool paused) {
 
 void RicochetShutdown() {
     for (auto& v : g_voices) {
+        if (v) SDL_DestroyAudioStream(v);
+        v = nullptr;
+    }
+    for (auto& v : g_strikes) {
         if (v) SDL_DestroyAudioStream(v);
         v = nullptr;
     }

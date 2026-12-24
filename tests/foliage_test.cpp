@@ -3251,6 +3251,9 @@ int main(int argc, char** argv) {
 
         // Buttoned-up interior acoustics: armor muffles exterior cannon, keeps own-tank gunfire loud & crisp,
         // matches stock logarithmic engine loop volumes, and calms engines slightly in F3 map view.
+        assert(SpatialDoppler(0.f) == 1.f);
+        assert(SpatialDoppler(150.f) > 1.5f && SpatialDoppler(-150.f) < 0.75f); // A-10 coming in and going away
+        assert(SpatialDoppler(9999.f) <= 1.7f && SpatialDoppler(-9999.f) >= 0.55f);
         assert(SpatialVolPctToGain(100) > 0.99f);
         assert(SpatialVolPctToGain(38) > 0.04f && SpatialVolPctToGain(38) < 0.08f);  // TurbineIdle -24.8 dB
         assert(SpatialVolPctToGain(50) > 0.08f && SpatialVolPctToGain(50) < 0.12f);  // TurretLoop -20 dB

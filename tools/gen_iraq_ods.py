@@ -23,20 +23,15 @@ WORLD_MIN_M = 2000
 WORLD_MAX_M = 190000
 
 # Additional TOWN entries in exact meters (type, x_m, z_m, note).
-# Types: 4=Airfield, 5=Desert Town/District, 6=SAM Site, 7=Depot/FOB,
+# Types: 1=City block, 2=Town block, 4=Airfield, 5=Desert Town/District, 6=SAM Site, 7=Depot/FOB,
 #        8=Industrial/Oilfield, 9=Oasis/Checkpoint, 10=Hull-Down Berm Line
 EXTRA_TOWNS: list[tuple[int, int, int, str]] = [
     # --- Kuwait City (168000, 159300) ---
-    # 3x3 tight urban core (0..0.34 km)
-    (5, 167760, 159060, "Kuwait City NW block"),
-    (5, 168000, 159060, "Kuwait City N block"),
-    (5, 168240, 159060, "Kuwait City NE block"),
-    (5, 167760, 159300, "Kuwait City W block"),
-    (5, 168000, 159300, "Kuwait City central block"),
-    (5, 168240, 159300, "Kuwait City E block"),
-    (5, 167760, 159540, "Kuwait City SW block"),
-    (5, 168000, 159540, "Kuwait City S block"),
-    (5, 168240, 159540, "Kuwait City SE block"),
+    # Four districts around the SAM site, avenues meeting end to end (0..0.7 km)
+    (1, 168040, 158935, "Kuwait City north district"),
+    (1, 168040, 159815, "Kuwait City south district"),
+    (2, 167600, 159375, "Kuwait City west gate"),
+    (2, 168480, 159375, "Kuwait City harbor side"),
     # Outer defensive berm ring (~1.6-1.8 km west of city)
     (10, 166400, 158800, "Kuwait Western Berm N"),
     (10, 166400, 159800, "Kuwait Western Berm S"),
@@ -195,15 +190,17 @@ EXTRA_ROADS: list[tuple[int, int, int, int, int]] = [
     (1, 141200, 146100, 143700, 146300),
     (1, 143700, 146300, 147100, 125200),
     (1, 143700, 146300, 166000, 160900),
-    (1, 166000, 160900, 168000, 159300),
+    (1, 166000, 160900, 167415, 159375),
     # Kuwait City tight street grid + causeway to Kuwait Fuel Pier (2.6 km ESE)
-    (2, 167600, 159060, 168400, 159060),
-    (2, 167600, 159300, 168400, 159300),
-    (2, 167600, 159540, 168400, 159540),
-    (2, 167760, 158900, 167760, 159700),
-    (2, 168000, 158900, 168000, 159700),
-    (2, 168240, 158900, 168240, 159700),
-    (1, 168240, 159300, 170500, 159900),
+    (2, 167785, 159375, 167808, 159215),
+    (2, 167808, 159215, 167830, 159055),
+    (2, 167785, 159375, 167808, 159535),
+    (2, 167808, 159535, 167830, 159695),
+    (2, 168295, 159375, 168272, 159215),
+    (2, 168272, 159215, 168250, 159055),
+    (2, 168295, 159375, 168272, 159535),
+    (2, 168272, 159535, 168250, 159695),
+    (1, 168665, 159375, 170500, 159900),
     # Basra tight street grid + spurs to Petrochemical Plant & Rail Depot
     (2, 174520, 18760, 175280, 18760),
     (2, 174520, 19000, 175280, 19000),

@@ -37,9 +37,9 @@
 # Second objectives (gen_poland_sites.py)
 1|sam|1410|1657|Chelm SAM|SAM battery
 1|industrial|342|834|Powidz Fuel Farm|Fuel and storage tanks
-1|sam|332|865|Gniezno SAM|SAM battery
+1|sam|333|867|Gniezno SAM|SAM battery
 1|depot|440|361|Torun Rail Depot|Supply depot
-1|airbase|448|375|Chelmza Airstrip|Forward airstrip
+1|airbase|452|375|Chelmza Airstrip|Forward airstrip
 1|airbase|1021|314|Mragowo Airstrip|Forward airstrip
 1|industrial|1046|300|Olsztyn Fuel Depot|Fuel and storage tanks
 1|sam|1328|268|Suwalki SAM|SAM battery
@@ -48,10 +48,10 @@
 1|industrial|446|1016|Lubon Refinery|Fuel and storage tanks
 1|industrial|818|743|Konin Refinery|Fuel and storage tanks
 1|sam|811|757|Kolo SAM|SAM battery
-1|industrial|943|964|Plock Refinery|Fuel and storage tanks
-1|sam|933|993|Gostynin SAM|SAM battery
+1|industrial|938|958|Plock Refinery|Fuel and storage tanks
+1|sam|935|992|Gostynin SAM|SAM battery
 1|depot|1176|746|Ostroleka Ammo Depot|Supply depot
-1|airbase|1174|769|Lomza Airstrip|Forward airstrip
+1|airbase|1169|764|Lomza Airstrip|Forward airstrip
 1|airbase|1629|865|Krywlany Airstrip|Forward airstrip
 1|industrial|1645|854|Bialystok Fuel Depot|Fuel and storage tanks
 1|depot|462|1369|Olawa Ammo Depot|Supply depot
@@ -60,12 +60,12 @@
 1|industrial|755|1309|Zgierz Refinery|Fuel and storage tanks
 1|depot|933|1260|Radom Ammo Depot|Supply depot
 1|airbase|921|1224|Sadkow Airstrip|Forward airstrip
-1|sam|1169|1165|Siedlce SAM|SAM battery
-1|depot|1162|1150|Lukow Rail Depot|Supply depot
+1|sam|1168|1164|Siedlce SAM|SAM battery
+1|depot|1161|1154|Lukow Rail Depot|Supply depot
 1|depot|1612|1361|Brest Railhead|Supply depot
-1|sam|1618|1348|Terespol SAM|SAM battery
-1|industrial|622|1616|Kedzierzyn Refinery|Fuel and storage tanks
-1|airbase|608|1622|Brzeg Airstrip|Forward airstrip
+1|sam|1619|1348|Terespol SAM|SAM battery
+1|industrial|621|1619|Kedzierzyn Refinery|Fuel and storage tanks
+1|airbase|602|1629|Brzeg Airstrip|Forward airstrip
 1|sam|890|1620|Kielce SAM|SAM battery
 1|depot|896|1610|Skarzysko Ammo Works|Supply depot
 1|industrial|1134|1658|Jaslo Refinery|Fuel and storage tanks

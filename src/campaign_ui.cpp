@@ -666,18 +666,16 @@ void Screen::missions(Box b) {
         if (hover) {
             const int match = matchDirectorOffer(board, m);
             const auto& offer = board.offers[match];
-            std::string tip = fmt("%s\n%s\n%s operation   /   Enemy air - %s", m.title, m.consequence,
-                                  difficultyName(offer), board.air.plan(offer.difficulty, m.sectorIdx, m.opKind == 2).name());
-            if (m.redFormation < kMaxFormations && s->formations[m.redFormation].valid) {
-                const auto& rf = s->formations[m.redFormation];
-                char fullEst[96]{};
-                formatForceEstimate(rf, m.intelConfidence, fullEst, sizeof fullEst, false);
-                tip += fmt("\nEst. OPFOR (%s, %d%% intel): %s", formationThreatBadge(rf), m.intelConfidence, fullEst);
-            }
+            // Only what the card leaves out.
+            std::string tip = fmt("%s operation   /   Enemy air: %s", difficultyName(offer),
+                                  board.air.plan(offer.difficulty, m.sectorIdx, m.opKind == 2).name());
+            if (m.redFormation < kMaxFormations && s->formations[m.redFormation].valid)
+                tip += fmt("\nEnemy %s, %d%% intel", formationThreatBadge(s->formations[m.redFormation]), m.intelConfidence);
+            tip += fmt("\n%s", m.consequence);
             if (m.opKind == 1) tip += fmt("\n%s\n%s", offer.title, offer.rewardNote);
             if (m.redFormation < kMaxFormations && !s->formations[m.redFormation].combatCapable())
                 tip += "\nA rearguard can respond to several fronts. You fight it only where you deploy.";
-            tooltip(tip + "\nDouble-click for orders");
+            tooltip(tip);
         }
         ImGui::PopID();
         y += h + gap;
@@ -883,8 +881,6 @@ void Screen::details(Box b) {
         if (board.useStockAllies)
             text(p.muted, "The game assigns up to two supporting platoons from your service branch.");
         else {
-            text(p.muted, fmt("Up to %d extra points at %d CP each. Right-click to remove.",
-                                  spending::kMaxExtra, spending::kCpPerPoint));
             int cols = std::max(1, int(ImGui::GetContentRegionAvail().x / (15.5f * em)));
             if (ImGui::BeginTable("catalog", cols, ImGuiTableFlags_SizingStretchSame)) {
                 for (int i = 0; i < in.units; ++i) {
@@ -924,6 +920,7 @@ void Screen::details(Box b) {
                 }
                 ImGui::EndTable();
             }
+            text(p.muted, fmt("Up to %d extra points, %d CP each. Right-click to remove.", spending::kMaxExtra, spending::kCpPerPoint));
         }
         ammo();
         if (selected >= 0 && s->missions[selected].valid) {
@@ -965,8 +962,6 @@ void Screen::details(Box b) {
                       known ? "Exact enemy numbers, UAV over the battle" : "Exact enemy numbers and a UAV. Paid now") && !known)
                 act.recon = true;
         }
-        if (!in.damaged)
-            text(p.muted, fmt("Rush repairs cost %d salvage when tanks need work.", spending::kRepairCost));
         text(p.gold, fmt("Cost after battle   %d of %d CP   /   %d salvage",
                          used * spending::kCpPerPoint + supportCp, int(s->economy.commandPoints), in.rushRepairs ? spending::kRepairCost : 0));
         auto plural = [](int n, const char* one, const char* many) { return n == 1 ? one : many; };
@@ -1392,7 +1387,8 @@ void Screen::intel(Box b) {
         return lo == hi ? fmt("%d%s", lo, unit) : fmt("%d to %d%s", lo, hi, unit);
     };
 
-    // What it means, first.
+    // What it means, first. The small print goes under the graph.
+    std::string note;
     float y = b.y + 2.25f * e;
     auto line = [&](Color c, const std::string& text, float scale = 1) {
         label({b.x, y, b.w, 1.4f * e}, text, c, scale);
@@ -1406,11 +1402,21 @@ void Screen::intel(Box b) {
         else if (s->fuelShort(Side::Red)) line(p.ink, "The enemy is short of fuel.");
         else if (daily <= -3) line(p.ink, fmt("The enemy burns about %d%% a day more than it gets.", (1 - daily) / 3 * 3));
         else line(p.ink, "The enemy gets the fuel it needs. Take its fuel sites or raid them.");
-        if (s->fuelShort(Side::Blue)) line(warn, "NATO is short too: slow refits, and 1 point less for allies.");
-        else line(p.muted, "Short means slow refits, and for the enemy older tanks and fewer aircraft.", .94f);
-    } else if (measure == Vehicles) line(p.muted, "All tanks and carriers left, reserves included.");
-    else if (measure == Supply) line(p.muted, "Units under 55% get no replacement vehicles.");
-    else line(p.muted, "NATO needs 15 to fight for the capital. At 15 the enemy wins.");
+        if (s->fuelShort(Side::Blue)) line(warn, "NATO is short too.");
+        note = "Below the dashed line refits slow down and fewer vehicles and aircraft turn up.";
+    } else if (measure == Vehicles) {
+        const float ours = value(now, 0), gap = enemy(now).mid - ours;
+        const int share = int(std::lround(std::abs(gap) * 20 / std::max(1.f, std::min(ours, ours + gap)))) * 5;
+        line(p.ink, share < 10 ? "The two sides are about even." : fmt("%s has about %d%% more vehicles.", gap > 0 ? "The enemy" : "NATO", share));
+        note = "Tanks and carriers, reserves included.";
+    } else if (measure == Supply) {
+        const float ours = value(now, 0), gap = enemy(now).mid - ours;
+        line(p.ink, std::abs(gap) < 8 ? "Both sides are supplied about equally." : gap > 0 ? "The enemy is better supplied." : "NATO is better supplied.");
+        note = "A unit under 55% gets no replacement vehicles.";
+    } else {
+        line(p.ink, fmt("NATO holds %.0f sectors, the enemy %.0f.", value(now, 0), value(now, 1)));
+        note = "At 15 NATO can fight for the capital. At 15 the enemy wins.";
+    }
     y += .8f * e;
 
     // Rows under the graph.
@@ -1441,12 +1447,12 @@ void Screen::intel(Box b) {
             const bool red = f.side == uint8_t(Side::Red);
             const int full = measure == Vehicles ? f.totalMax() : 100;
             int n = measure == Vehicles ? f.totalAlive() : f.supply;
-            std::string note = !f.totalAlive() ? "destroyed" : measure == Vehicles ? fmt("%d of %d", n, full) : fmt("%d%%", n);
+            std::string count = !f.totalAlive() ? "destroyed" : measure == Vehicles ? fmt("%d of %d", n, full) : fmt("%d%%", n);
             if (red && f.totalAlive()) {
                 n = std::max(1, int(std::lround(estimate(float(n), float(full), s->economy.intelAccuracy, key + 97u * uint32_t(i + 1), now.tick).mid)));
-                note = s->economy.intelAccuracy >= 98 ? note : measure == Vehicles ? fmt("about %d of %d", n, full) : fmt("about %d%%", n);
+                count = s->economy.intelAccuracy >= 98 ? count : measure == Vehicles ? fmt("about %d of %d", n, full) : fmt("about %d%%", n);
             }
-            cols[red ? 2 : 0].push_back({f.name, note});
+            cols[red ? 2 : 0].push_back({f.name, count});
         }
     }
     const bool three = !cols[1].empty();
@@ -1457,7 +1463,7 @@ void Screen::intel(Box b) {
 
     // The graph. One axis, days along the bottom.
     const float axis = 2.5f * e, side = std::min(9.2f * e, b.w * .27f);
-    const Box g{b.x + axis, y + .3f * e, b.w - axis - side, bottom - y - under - 2.3f * e};
+    const Box g{b.x + axis, y + .3f * e, b.w - axis - side, bottom - y - under - 3.7f * e};
     if (g.h < 3 * e || g.w < 6 * e) return;
     const int first = rows.front().tick, last = std::max(int(now.tick), first + 4);
     auto X = [&](float tick) { return g.x + g.w * (tick - first) / float(last - first); };
@@ -1471,6 +1477,7 @@ void Screen::intel(Box b) {
     const int days = (last - first) / 4, every = std::max(1, int(std::ceil(days * 4.2f * e / g.w)));
     for (int t = (first + 3) / 4 * 4; t <= last; t += 4 * every)
         label({X(float(t)) - 2 * e, g.y + g.h + .15f * e, 4 * e, 1.2f * e}, fmt("Day %d", t / 4 + 1), p.muted, .8f, false, .5f);
+    label({b.x, g.y + g.h + 1.55f * e, b.w, 1.2f * e}, note, p.muted, .85f);
     auto mark = [&](float v, const char* text) {
         for (float x = g.x; x < g.x + g.w; x += .9f * e) dl->AddLine({x, Y(v)}, {std::min(x + .5f * e, g.x + g.w), Y(v)}, p.gold, std::max(1.f, .07f * e));
         label({g.x + .3f * e, Y(v) + .05f * e, g.w * .5f, 1.1f * e}, text, p.muted, .8f);

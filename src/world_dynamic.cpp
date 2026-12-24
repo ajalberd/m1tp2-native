@@ -1548,14 +1548,57 @@ static std::vector<PlannedRoad> planRoadNetwork(TerrainQuery terrain) {
     };
 
     const bool hadStockHighways = !extRoads.empty();
-
-    // Mark towns already served by an external highway passing within streetR + 140m
-    for (auto& t : towns) {
-        float rx, rz;
-        if (nearestExtRoadPt(t.x, t.z, rx, rz) <= t.streetR + 140.f) {
-            t.connected = true;
+    // A map file joins a site to where a highway should be, but the game bends long highways at
+    // random, so the link often stops in a field. Such loose ends do not count as a way out.
+    if (hadStockHighways) {
+        const int n = int(extRoads.size());
+        std::vector<int> group(n);
+        for (int i = 0; i < n; ++i) group[i] = i;
+        auto root = [&](int i) { while (group[i] != i) i = group[i] = group[group[i]]; return i; };
+        auto onto = [](float px, float pz, const RSeg& s) {
+            const float dx = s.bx - s.ax, dz = s.bz - s.az;
+            const float u = std::clamp(((px - s.ax) * dx + (pz - s.az) * dz) / std::max(1.f, dx * dx + dz * dz), 0.f, 1.f);
+            return std::hypot(px - s.ax - dx * u, pz - s.az - dz * u) < 14.f;
+        };
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < i; ++j) {
+                const auto &a = extRoads[i], &b = extRoads[j];
+                if (std::min(a.ax, a.bx) > std::max(b.ax, b.bx) + 14 || std::max(a.ax, a.bx) < std::min(b.ax, b.bx) - 14 ||
+                    std::min(a.az, a.bz) > std::max(b.az, b.bz) + 14 || std::max(a.az, a.bz) < std::min(b.az, b.bz) - 14) continue;
+                if (onto(a.ax, a.az, b) || onto(a.bx, a.bz, b) || onto(b.ax, b.az, a) || onto(b.bx, b.bz, a)) group[root(i)] = root(j);
+            }
+        std::vector<float> length(n, 0.f);
+        for (int i = 0; i < n; ++i) length[root(i)] += std::hypot(extRoads[i].bx - extRoads[i].ax, extRoads[i].bz - extRoads[i].az);
+        if (*std::max_element(length.begin(), length.end()) >= 1500.f) {
+            std::vector<RSeg> highways;
+            for (int i = 0; i < n; ++i) if (length[root(i)] >= 1500.f) highways.push_back(extRoads[i]);
+            extRoads = std::move(highways);
         }
     }
+
+    // A town is served when a highway crosses its streets or meets the end of one. One that only
+    // passes by gets joined below. Blocks whose avenues meet share their highway.
+    for (auto& t : towns) {
+        float rx, rz;
+        const float d = nearestExtRoadPt(t.x, t.z, rx, rz);
+        t.connected = d <= (t.type <= 3 && !t.anchors.empty() ? t.streetR * .45f : t.streetR + 140.f);
+        for (const auto& a : t.anchors) t.connected |= nearestExtRoadPt(a.first, a.second, rx, rz) < 35.f;
+    }
+    auto shareRoads = [&] {
+        for (bool more = true; more;) {
+            more = false;
+            for (auto& t : towns) {
+                if (t.connected) continue;
+                for (const auto& o : towns) {
+                    if (!o.connected || std::hypot(o.x - t.x, o.z - t.z) > o.streetR + t.streetR + 60.f) continue;
+                    for (const auto& a : t.anchors)
+                        for (const auto& b : o.anchors) t.connected |= std::hypot(a.first - b.first, a.second - b.second) < 35.f;
+                }
+                more |= t.connected;
+            }
+        }
+    };
+    shareRoads();
 
     std::vector<std::pair<float, float>> poly;
     int routesBuilt = 0;
@@ -1627,12 +1670,47 @@ static std::vector<PlannedRoad> planRoadNetwork(TerrainQuery terrain) {
             }
             if (bestIdx < 0) break;
             auto a = pickTownAnchor(towns[bestIdx], tx, tz);
-            if (routeRoad(a.first, a.second, tx, tz, poly)) {
+            bool routed = routeRoad(a.first, a.second, tx, tz, poly);
+            if (!routed && std::hypot(tx - a.first, tz - a.second) < 300.f) {
+                poly = {a, {tx, tz}}; // too close for the route grid
+                routed = segmentClear(a.first, a.second, tx, tz, false);
+            }
+            if (routed) {
                 int rType = (towns[bestIdx].type <= 2 || towns[bestIdx].type >= 7 || bestDist > 1600.f) ? 1 : 2;
                 emitPolyline(rType, poly);
                 ++routesBuilt;
             }
             towns[bestIdx].connected = true;
+            shareRoads();
+        }
+        // A refinery has a road in and a road out.
+        for (const auto& t : towns) {
+            if (std::none_of(installations::active.begin(), installations::active.end(), [&](const auto& s) {
+                    const auto c = s.world(0, 0);
+                    return s.kind == installations::Kind::Refinery && std::hypot(c.x - t.x, c.z - t.z) < 60.f;
+                })) continue;
+            float rx, rz;
+            nearestExtRoadPt(t.x, t.z, rx, rz);
+            for (const auto& s : extRoads) // the way it leaves, not where it touches the gate
+                for (auto [px, pz] : {std::pair{s.ax, s.az}, std::pair{s.bx, s.bz}})
+                    if (const float d = std::hypot(px - t.x, pz - t.z); d > 300.f && d < 700.f) { rx = px; rz = pz; }
+            const float fx = rx - t.x, fz = rz - t.z, fl = std::max(1.f, std::hypot(fx, fz));
+            float best = 4200.f, ex = 0, ez = 0;
+            for (const auto& s : extRoads) {
+                const float mx = (s.ax + s.bx) * .5f, mz = (s.az + s.bz) * .5f, d = std::hypot(mx - t.x, mz - t.z);
+                if (d < 420.f || d >= best || ((mx - t.x) * fx + (mz - t.z) * fz) / (d * fl) > .3f) continue;
+                best = d; ex = mx; ez = mz;
+            }
+            bool already = false; // a road that side of the site at its gate
+            for (const auto& s : extRoads)
+                for (auto [px, pz] : {std::pair{s.ax, s.az}, std::pair{s.bx, s.bz}})
+                    already |= std::hypot(px - t.x, pz - t.z) < 420.f && (px - t.x) * fx + (pz - t.z) * fz < -60.f * fl;
+            if (best >= 4200.f || already) continue;
+            const auto a = pickTownAnchor(t, ex, ez);
+            if (routeRoad(a.first, a.second, ex, ez, poly)) {
+                emitPolyline(1, poly);
+                ++routesBuilt;
+            }
         }
     }
 

@@ -54,3 +54,11 @@ SOFTWARE.
    License: MIT License / Public Domain (Unlicense)
 
 Copyright (c) 2017 Sean Barrett
+
+
+4. Armor hit recordings (Sound\armor_hits)
+   License: CC0 1.0 (public domain)
+   100 CC0 metal and wood SFX, by rubberduck
+   https://opengameart.org/content/100-cc0-metal-and-wood-sfx
+   Metal Impact Sounds, by BMacZero
+   https://opengameart.org/content/metal-impact-sounds

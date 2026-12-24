@@ -1,8 +1,8 @@
 """Give every Poland sector its named second objectives.
 
-Places each site on open, level ground 2 to 3 km from the sector, away from towns, links it to
-the nearest road and adds it to objects.txt and landmarks.txt. Running it again gives the same
-result.
+Places each site on open, level ground 2 to 3 km from the sector, away from towns, and adds it to
+objects.txt and landmarks.txt. The game lays the roads to it (WorldDynamicBuildRoadSpurs). It also
+moves the stock city blocks apart. Running it again gives the same result.
 
     python tools/gen_poland_sites.py --game "D:/GOG Games/M1 Tank Platoon II"
 """
@@ -59,6 +59,84 @@ def nearest_on(px, pz, road):
     return x1 + vx * t, z1 + vz * t
 
 
+# Half the length of the main avenues of each town type. They run north-south and east-west.
+STREETS = {1: 255, 2: 185, 3: 125}
+
+
+def spread(towns, terrain):
+    """The stock cities are up to seven towns dropped on one crossroads, each with its own streets.
+
+    Keeps the block nearest the middle where it is and sets the others around it, so that the main
+    avenues meet end to end and the blocks read as one town.
+    """
+    out, done, groups = list(towns), set(), []
+    near = lambda a, b: math.hypot(towns[a][1] - towns[b][1], towns[a][2] - towns[b][2]) < 650
+    for i in range(len(towns)):
+        if i in done or towns[i][0] not in STREETS:
+            continue
+        group, todo = {i}, [i]
+        while todo:
+            a = todo.pop()
+            for b in range(len(towns)):
+                if b not in group and towns[b][0] in STREETS and near(a, b):
+                    group.add(b)
+                    todo.append(b)
+        done |= group
+        groups.append(sorted(group))
+        if len(group) < 2:
+            continue
+        mx = sum(towns[k][1] for k in group) / len(group)
+        mz = sum(towns[k][2] for k in group) / len(group)
+        order = sorted(group, key=lambda k: (towns[k][0], math.hypot(towns[k][1] - mx, towns[k][2] - mz), k))
+        placed = [order[0]]
+        for k in order[1:]:
+            t, x, z = towns[k]
+            spots = []
+            for p in placed:
+                pt, px, pz = out[p]
+                reach = STREETS[t] + STREETS[pt]
+                for dx, dz in ((reach, 0), (-reach, 0), (0, reach), (0, -reach)):
+                    spots.append((math.hypot(px + dx - x, pz + dz - z), px + dx, pz + dz))
+            best = None
+            for _, px, pz in sorted(spots):
+                if any(max(abs(px - out[p][1]), abs(pz - out[p][2])) < STREETS[t] + STREETS[out[p][0]] for p in placed):
+                    continue
+                if any(terrain(px + dx, pz + dz) in (6, 7, 14) for dx in (-180, 0, 180) for dz in (-180, 0, 180)):
+                    continue
+                best = t, px, pz
+                break
+            if best:
+                out[k] = best
+                placed.append(k)
+    return out, groups
+
+
+def rejoin(roads, towns, moved, groups, terrain):
+    """The stock highways all run to the middle of a city. Ends each one at an avenue on its edge instead."""
+    blocks = [(moved[k][1], moved[k][2], STREETS[moved[k][0]]) for g in groups for k in g]
+
+    def crossed(a, b):
+        points = [(a[0] + (b[0] - a[0]) * i / 200, a[1] + (b[1] - a[1]) * i / 200) for i in range(1, 200)]
+        return sum(any(max(abs(x - bx), abs(z - bz)) < r - 25 for x, z in points) for bx, bz, r in blocks)
+
+    out = []
+    for road in roads:
+        ends = [road[:2], road[2:]]
+        for e in (0, 1):
+            home = next((g for g in groups if any(towns[k][0] < 3 and math.hypot(towns[k][1] - ends[e][0], towns[k][2] - ends[e][1]) < 300
+                                                  for k in g)), None)
+            if home is None or road[:2] == road[2:]:
+                continue
+            gates = [(moved[k][1] + dx * STREETS[moved[k][0]], moved[k][2] + dz * STREETS[moved[k][0]])
+                     for k in home for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+            gates = [g for g in gates if gates.count(g) == 1 and terrain(*g) not in (6, 7, 14)]
+            if gates:
+                far = ends[1 - e]
+                ends[e] = min(gates, key=lambda g: math.hypot(g[0] - far[0], g[1] - far[1]) + 1500 * crossed(g, far))
+        out.append((*ends[0], *ends[1]))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--game", type=Path, required=True)
@@ -88,6 +166,20 @@ def main():
         lines = lines[:lines.index(OBJ_MARK)]
     while lines and not lines[-1].strip():
         lines.pop()
+    # The stock towns come first in the file and keep their order, so a second run finds them again.
+    original = [tuple(map(int, l.split()[1:4])) for l in (stock / "objects.txt").read_text(errors="ignore").splitlines()
+                if l.split()[:1] == ["TOWN"]]
+    at = [i for i, l in enumerate(lines) if l.split()[:1] == ["TOWN"]][:len(original)]
+    moved, groups = spread(original, terrain)
+    for i, t in zip(at, moved):
+        lines[i] = f"TOWN {t[0]} {t[1]} {t[2]}"
+    print(sum(a != b for a, b in zip(original, moved)), "city blocks moved apart")
+    stock_roads = [l.split() for l in (stock / "objects.txt").read_text(errors="ignore").splitlines() if l.split()[:1] == ["ROAD"]]
+    ends = [tuple(map(int, r[2:6])) for r in stock_roads]
+    joined = rejoin(ends, original, moved, groups, terrain)
+    for i, r, t in zip([i for i, l in enumerate(lines) if l.split()[:1] == ["ROAD"]], stock_roads, joined):
+        lines[i] = "ROAD %s %d %d %d %d" % (r[1], *t)
+    print(sum(a != b for a, b in zip(ends, joined)), "highways joined to an avenue")
     towns = [tuple(map(int, l.split()[1:4])) for l in lines if l.startswith("TOWN")]
     roads = [tuple(map(int, l.split()[2:6])) for l in lines if l.startswith("ROAD")]
     where = sectors()
@@ -131,8 +223,6 @@ def main():
             _, x, z, link, gap, relief, wet = best
             placed.append((x, z))
             new_objects.append(f"TOWN {kind} {x:.0f} {z:.0f}")
-            if not wet and gap < 4000:
-                new_objects.append(f"ROAD 2 {x:.0f} {z:.0f} {link[0]:.0f} {link[1]:.0f}")
             marks.append(f"1|{KIND[kind][0]}|{x / 100:.0f}|{z / 100:.0f}|{name}|{KIND[kind][1]}")
             print(f"{sector:2} {name:22} {x / 100:.0f},{z / 100:.0f} relief {relief:.0f} road {gap:.0f} m{' WET' if wet else ''}")
     old = (OUT / "landmarks.txt").read_text(encoding="utf-8").splitlines()

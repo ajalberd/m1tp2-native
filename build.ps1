@@ -268,6 +268,9 @@ if (-not [string]::IsNullOrWhiteSpace($GameDir) -and (Test-Path $GameDir)) {
     $voiceDst = Join-Path $GameDir "Sound\tc_spotter"
     New-Item -ItemType Directory -Force -Path $voiceDst | Out-Null
     Copy-Item -Path (Join-Path $repoRoot "assets\voice\*.wav") -Destination $voiceDst -Force
+    $hitDst = Join-Path $GameDir "Sound\armor_hits"
+    New-Item -ItemType Directory -Force -Path $hitDst | Out-Null
+    Copy-Item -Path (Join-Path $repoRoot "assets\armor_hits\*.wav") -Destination $hitDst -Force
     $foliageSrc = Join-Path $repoRoot "assets\foliage"
     if (Test-Path -LiteralPath $foliageSrc) {
         $foliageDst = Join-Path $GameDir "foliage"

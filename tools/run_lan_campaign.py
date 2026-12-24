@@ -297,7 +297,7 @@ def main():
                               rejoined: ["Asked to join the battle", "Received crews=1"]}.get(tank, [])
                 if args.range:
                     if tank == 2 and not rejoined and not args.gun:  # it finishes a target that lives on the host's PC
-                        wants += ["[SPOTTER] TARGET, CEASE FIRE", "Voice line V3007+V4016C: loaded"]
+                        wants += ["[SPOTTER] TARGET, CEASE FIRE", "Voice line target_cease.wav: loaded"]
                     wants += ["[RANGE] Co-op practice, " + ("host" if tank == 1 else "wingman")]
                     if tank == 1:
                         wants += ["[COOP] Practice over, campaign"]

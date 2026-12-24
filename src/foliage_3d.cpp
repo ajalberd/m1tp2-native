@@ -2,6 +2,7 @@
 #include "forest_cover.h"
 #include "foliage_mesh.h"
 #include "common.h"
+#include "vehicle_trace.h"
 #include "gl_loader.h"
 #include "world_dynamic.h"
 #include "world_lighting.h"
@@ -416,8 +417,9 @@ uniform vec2 clockWind;
 uniform bool thermal, night, brush;
 #ifdef SUN_PASS
 uniform bool overhead, solidCaster;
+uniform float sunWidth;
 vec4 projectCaster(vec3 p) {
-    return vec4((overhead ? aoCoord(p) : sunCoord(p))*2.-1.,1.);
+    return vec4((overhead ? aoCoord(p) : sunCoord(p,sunSnap,sunWidth))*2.-1.,1.);
 }
 #endif
 out vec3 rgb, surfaceNormal;
@@ -490,7 +492,9 @@ void main() {
         vec3 ambient=vec3(.31,.30,.43)+.26*value+.11*skyView;
         rgb=light*(ambient+vec3(.30,.29,.25)*moon)*mix(.78,1.,smoothstep(0.,1.8,pos.y));
     }
-    if(thermal) rgb=light*((material.x==1.0?.49:.32)+.06*diffuse+.04*variation);
+    // Low plants match the stock bushes' own heat texture, a shade warmer than the ground.
+    if(thermal) rgb=light*(brush?.61+.04*diffuse+.03*variation:
+                           (material.x==1.0?.49:.32)+.06*diffuse+.04*variation);
 }
 )GLSL";
 
@@ -507,7 +511,7 @@ vec3 leafColor() {
 )GLSL";
 
 constexpr auto FS = R"GLSL(
-uniform bool thermal, night;
+uniform bool thermal, night, brush;
 in vec3 rgb, surfaceNormal;
 in vec3 delta;
 in float depthW;
@@ -521,7 +525,7 @@ void main() {
     // lighting normals follow the shape of the tree, not the leaf plane.
     vec3 plane=cross(dFdx(delta),dFdy(delta));
     vec3 albedo=leafColor();
-    if(thermal) albedo=vec3(1.);
+    if(thermal) albedo=vec3(brush && leafUV.x>=0.?.80+.55*min(.7,dot(albedo,vec3(.33))):1.);
     else if(night) albedo=mix(vec3(1.),albedo,.25);
     float d=length(delta);
     float radius=detail>.5?min(atmosphere.w,detailRadius):atmosphere.w;
@@ -604,11 +608,11 @@ struct DepthMap {
             release();
         }
     }
-} sunlight, overhead;
+} sunlight, closelight, overhead;
 
 struct CasterPass {
     GLuint shader = 0, solidVao = 0, solidVbo = 0;
-    GLint eye, snap, wind, brush, sun, aoSnap, topDown, solid;
+    GLint eye, snap, wind, brush, sun, aoSnap, topDown, solid, width;
     std::vector<Vec> vertices;
 
     void init(const std::string& header) {
@@ -626,6 +630,7 @@ struct CasterPass {
         aoSnap = loc("aoSnap");
         topDown = loc("overhead");
         solid = loc("solidCaster");
+        width = loc("sunWidth");
         gl::GenVertexArrays(1, &solidVao);
         gl::BindVertexArray(solidVao);
         gl::GenBuffers(1, &solidVbo);
@@ -634,10 +639,12 @@ struct CasterPass {
         gl::VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vec), nullptr);
         gl::BindVertexArray(0);
         sunlight.init(lighting3d::shadowSize, true);
+        closelight.init(lighting3d::shadowSize, true);
         overhead.init(lighting3d::aoSize, false);
     }
     void release() {
         sunlight.release();
+        closelight.release();
         overhead.release();
         if (shader) gl::DeleteProgram(shader);
         if (solidVao) gl::DeleteVertexArrays(1, &solidVao);
@@ -652,6 +659,42 @@ struct CasterPass {
             float scale = i < 4 ? 1 : taper;
             float x = (i & 1 ? w : -w) * scale, z = (i & 2 ? d : -d) * scale;
             v[i] = {base.x + c * x + s * z, base.y + (i < 4 ? 0 : h), base.z - s * x + c * z};
+        }
+        constexpr int faces[] = {4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 1, 3, 7,
+                                 1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6};
+        for (int i : faces) vertices.push_back(v[i]);
+    }
+
+    static constexpr double Turn = 6.283185307179586 / 4294967296.;
+    // Hull, turret and gun at their true size and heading. Each is a little smaller than the model:
+    // the sloping plates would otherwise lie inside their own caster and shade themselves.
+    void addVehicle(uint32_t p, Vec at) {
+        const auto* v = shape::of(mem<int>(p + 0x74));
+        if (!v || shape::aircraft(v->unit)) return;
+        const double yaw = mem<uint32_t>(p + 0x4c) * Turn, turretYaw = mem<uint32_t>(p + 0x78) * Turn;
+        const shape::V3 middle{at.x * Units, at.y * Units, at.z * Units};
+        const auto level = shape::upright(middle, yaw);
+        const auto hull = mem<int>(p + 0x50) || mem<int>(p + 0x54) ? shape::hullPose(p, middle) : level;
+        addShape(v->hull, hull, .92f, .80f, .84f);
+        if (!v->turret.halfWidth) return;
+        shape::V3 m = hull.at;
+        for (auto [axis, k] : {std::pair{hull.right, v->mount[0]}, {hull.up, v->mount[1]}, {hull.back, v->mount[2]}})
+            m = {m.x + axis.x * k, m.y + axis.y * k, m.z + axis.z * k};
+        const auto turret = shape::upright(m, turretYaw);
+        addShape(v->turret, turret, .88f, .82f, .80f);
+        const int length = shape::gunLength(v->unit);
+        if (length) addShape({26, short(v->turret.front - length), v->turret.front, short(v->turret.top * .42f),
+                              short(v->turret.top * .42f + 52)}, turret, 1, 1, 1);
+    }
+    void addShape(const shape::Box& b, const shape::Pose& at, float side, float high, float taper) {
+        Vec v[8];
+        for (int i = 0; i < 8; ++i) {
+            const double k = i < 4 ? side : side * taper;
+            const double x = (i & 1 ? b.halfWidth : -b.halfWidth) * k, z = (i & 2 ? b.back : b.front) * k;
+            const double y = i < 4 ? b.bottom : b.bottom + (b.top - b.bottom) * high;
+            v[i] = {float((at.at.x + at.right.x * x + at.up.x * y + at.back.x * z) / Units),
+                    float((at.at.y + at.right.y * x + at.up.y * y + at.back.y * z) / Units),
+                    float((at.at.z + at.right.z * x + at.up.z * y + at.back.z * z) / Units)};
         }
         constexpr int faces[] = {4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 1, 3, 7,
                                  1, 7, 5, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6};
@@ -681,12 +724,8 @@ struct CasterPass {
             if (p < 0x10000 || p >= 0x80000000u || mem<int>(p + 0x38) != 1) continue;
             Vec base{mem<int>(p + 0x40) / Units - origin.x, mem<int>(p + 0x44) / Units - origin.y,
                      mem<int>(p + 0x48) / Units - origin.z};
-            if (std::abs(base.x) > range + 4 || std::abs(base.z) > range + 4) continue;
-            float angle = mem<uint32_t>(p + 0x4c) * (6.28318530718f / 4294967296.f);
-            float c = std::cos(angle), s = std::sin(angle);
-            addBox(base, 1.75f, 3.55f, 1.5f, c, s, .91f);
-            base.y += 1.5f;
-            addBox(base, 1.35f, 1.85f, 1.f, c, s, .75f);
+            if (std::abs(base.x) > range + 6 || std::abs(base.z) > range + 6) continue;
+            addVehicle(p, base);
         }
         WorldInfraCollectCasters(origin, range, vertices);
         if (!vertices.empty()) {
@@ -911,21 +950,24 @@ void FoliagePrepare(bool plants, int& draws, int& triangles) {
         updateTrails(ticks);
     }
     auto& scene = lighting3d::scene;
-    bool useSun = scene.daylight && sunlight.fbo;
+    bool useSun = scene.daylight && sunlight.fbo && closelight.fbo;
     bool useAO = !scene.thermal && g_cfg.ambientOcclusion && overhead.fbo;
     if (!useSun && !useAO) return;
     constexpr float sunRange = lighting3d::shadowWidth * .5f + 80.f;
+    constexpr float closeRange = lighting3d::closeShadowWidth * .5f + 60.f;
     constexpr float aoRange = lighting3d::aoWidth * .5f + 20.f;
     Vec eye = scene.eye, sun = scene.sky.sun;
     casters.collectSolids(eye, useSun ? sunRange : aoRange);
     gl::UseProgram(casters.shader);
     gl::Uniform3f(casters.eye, eye.x, eye.y, eye.z);
     gl::Uniform3f(casters.sun, sun.x, sun.y, sun.z);
-    gl::Uniform2f(casters.snap, scene.snapX, scene.snapZ);
     gl::Uniform2f(casters.aoSnap, scene.aoX, scene.aoZ);
     gl::Uniform2f(casters.wind, ticks * .01f, g_cfg.foliageWind ? 1.f : 0.f);
     auto renderDepth = [&](const DepthMap& map, bool topDown) -> GLuint {
-        bool hasPlants = plants && gatherCasters(eye, topDown ? aoRange : sunRange);
+        const bool close = &map == &closelight;
+        gl::Uniform2f(casters.snap, close ? scene.closeSnapX : scene.snapX, close ? scene.closeSnapZ : scene.snapZ);
+        gl::Uniform1f(casters.width, close ? lighting3d::closeShadowWidth : lighting3d::shadowWidth);
+        bool hasPlants = plants && gatherCasters(eye, topDown ? aoRange : close ? closeRange : sunRange);
         if (!hasPlants && casters.vertices.empty()) return 0;
         gl::BindFramebuffer(GL_FRAMEBUFFER, map.fbo);
         glViewport(0, 0, map.size, map.size);
@@ -950,12 +992,16 @@ void FoliagePrepare(bool plants, int& draws, int& triangles) {
             drawPlants(casters.brush, true, draws, triangles);
         }
         gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
-        gl::ActiveTexture(topDown ? GL_TEXTURE2 : GL_TEXTURE1);
+        gl::ActiveTexture(topDown ? GL_TEXTURE2 : close ? GL_TEXTURE5 : GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, map.depth);
         gl::ActiveTexture(GL_TEXTURE0);
         return map.depth;
     };
-    if (useSun) scene.shadow = renderDepth(sunlight, false);
+    if (useSun) {
+        scene.shadow = renderDepth(sunlight, false);
+        // Bound even when nothing is close: an empty map means full sun.
+        scene.closeShadow = scene.shadow ? renderDepth(closelight, false) : 0;
+    }
     if (useAO) scene.occlusion = renderDepth(overhead, true);
 }
 

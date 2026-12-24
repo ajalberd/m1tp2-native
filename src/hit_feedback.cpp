@@ -489,16 +489,17 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
         }
         return;
     }
-    // A PKM strike is audible through the hull, with a brief sight vibration
-    // but no vehicle recoil. A volume of 45 mapped to only 0.079 gain.
+    // Bullets tick on the steel; the gun's own report arrives from where the gun is.
     int32_t now = Now();
-    if (now < g_lastPlinkSoundTick || now - g_lastPlinkSoundTick >= 9) {
+    const bool strike = weaponId == 67 && !splash;
+    if (now < g_lastPlinkSoundTick || now - g_lastPlinkSoundTick >= 6) {
         g_lastPlinkSoundTick = now;
-        if (weaponId==67 && !splash) {
-            PlayAt(kSndHitSmall,player,dirX,dirZ,3.f,88,145+(now%7)*5);
+        if (!BulletStrikePlay(ViewPan(player, srcXm, srcZm), strike ? .6f : .4f, mem<int32_t>(addr::g_CurrentView) <= 6))
+            PlayAt(kSndHitSmall, player, dirX, dirZ, strike ? 3.f : 4.f, strike ? 88 : 45, strike ? 145 + (now % 7) * 5 : 105 + (now % 4) * 8);
+        if (strike) {
             AddShake(player,srcXm,srcZm,.62f,true);
             KickSightEye(player,srcXm,srcZm,.68f,true);
-        } else PlayAt(kSndHitSmall, player, dirX, dirZ, 4.f, 45, 105 + (now % 4) * 8);
+        }
     }
     if (now < g_lastPlinkLogTick || now - g_lastPlinkLogTick >= 500) {
         g_lastPlinkLogTick = now;

@@ -13,6 +13,9 @@ using plants::Vec;
 constexpr int maxLights = 6;
 constexpr int shadowSize = 2048;
 constexpr float shadowWidth = 768.f;
+// A second, sharper map around the camera. At 37 cm a texel the wide map cannot follow a moving
+// tank: the light on its hull pulsed each time it crossed one.
+constexpr float closeShadowWidth = 128.f;
 constexpr int aoSize = 1024;
 constexpr float aoWidth = 256.f;
 
@@ -105,11 +108,11 @@ struct Light {
 
 struct Scene {
     Vec eye;
-    float camera[9], zoom, cx, cy, snapX, snapZ;
+    float camera[9], zoom, cx, cy, snapX, snapZ, closeSnapX, closeSnapZ;
     bool night, thermal, daylight;
     Light lights[maxLights];
     int count;
-    GLuint shadow, occlusion;
+    GLuint shadow, closeShadow, occlusion;
     Sky sky;
     float aoX, aoZ;
     float meanWorldY = 0.f;
@@ -121,7 +124,7 @@ struct Scene {
 
     void collect(float focalX) {
         count = 0;
-        shadow = occlusion = 0;
+        shadow = closeShadow = occlusion = 0;
         auto pos = &mem<int>(addr::g_CameraPosition);
         eye = {pos[0] / 256.f, pos[1] / 256.f, pos[2] / 256.f};
         auto fixed = &mem<int16_t>(addr::g_CameraMatrix);
@@ -136,6 +139,8 @@ struct Scene {
         // Snap the two projections independently to avoid crawling shadows.
         snapX = std::remainder(eye.x - eye.y * sky.sun.x / sky.sun.y, shadowWidth / shadowSize);
         snapZ = std::remainder(eye.z - eye.y * sky.sun.z / sky.sun.y, shadowWidth / shadowSize);
+        closeSnapX = std::remainder(eye.x - eye.y * sky.sun.x / sky.sun.y, closeShadowWidth / shadowSize);
+        closeSnapZ = std::remainder(eye.z - eye.y * sky.sun.z / sky.sun.y, closeShadowWidth / shadowSize);
         aoX = std::remainder(eye.x, aoWidth / aoSize);
         aoZ = std::remainder(eye.z, aoWidth / aoSize);
         if (thermal || (!g_cfg.effectLighting && !g_cfg.wreckLighting)) return;
@@ -247,14 +252,15 @@ uniform float directSun;
 vec3 aoCoord(vec3 p) {
     return vec3((p.xz+aoSnap)/256.,-p.y/1024.)+.5;
 }
-vec3 sunCoord(vec3 p) {
-    return vec3((p.xz-p.y*sunDirection.xz/sunDirection.y+sunSnap)/768.,-p.y/1024.)+.5;
+vec3 sunCoord(vec3 p, vec2 snap, float width) {
+    return vec3((p.xz-p.y*sunDirection.xz/sunDirection.y+snap)/width,-p.y/1024.)+.5;
 }
 )GLSL";
 
 inline constexpr char surfaceGLSL[] = R"GLSL(
 uniform bool daylight, castShadows;
-uniform sampler2DShadow sceneDepth;
+uniform sampler2DShadow sceneDepth, closeDepth;
+uniform vec2 closeSnap;
 uniform sampler2D overheadDepth;
 uniform bool ambientOcclusion;
 uniform vec3 weatherTint;
@@ -376,15 +382,29 @@ vec3 illuminate(vec3 base, vec3 p, vec3 normal, bool terrain) {
         base*=1.+clamp(slope*.33,-.16,.08)*directSun*smoothstep(.35,.8,normal.y);
     }
     if(castShadows) {
-        vec3 uv=sunCoord(p);
+        vec3 uv=sunCoord(p,sunSnap,768.), near=sunCoord(p,closeSnap,128.);
         float edge=max(abs(uv.x-.5),abs(uv.y-.5));
+        float closeEdge=max(abs(near.x-.5),abs(near.y-.5));
         if(edge<.49 && uv.z>0. && uv.z<1.) {
+            float vis=1.;
             uv.z-=.32/1024.;
-            vec2 stepUV=vec2(.62)/vec2(textureSize(sceneDepth,0));
-            float vis=.25*(texture(sceneDepth,uv+vec3(stepUV,0.))+
-                           texture(sceneDepth,uv-vec3(stepUV,0.))+
-                           texture(sceneDepth,uv+vec3(stepUV.x,-stepUV.y,0.))+
-                           texture(sceneDepth,uv+vec3(-stepUV.x,stepUV.y,0.)));
+            near.z=uv.z;
+            if(closeEdge>.40) {
+                vec2 stepUV=vec2(.62)/vec2(textureSize(sceneDepth,0));
+                vis=.25*(texture(sceneDepth,uv+vec3(stepUV,0.))+
+                         texture(sceneDepth,uv-vec3(stepUV,0.))+
+                         texture(sceneDepth,uv+vec3(stepUV.x,-stepUV.y,0.))+
+                         texture(sceneDepth,uv+vec3(-stepUV.x,stepUV.y,0.)));
+            }
+            if(closeEdge<.48) {
+                // Sixteen taps on a 30 cm spiral: a soft edge that moves smoothly with its caster.
+                float sharp=0.;
+                for(int i=0;i<16;++i) {
+                    float a=2.3999632*float(i);
+                    sharp+=texture(closeDepth,near+vec3(vec2(cos(a),sin(a))*sqrt((float(i)+.5)/16.)*(.30/128.),0.));
+                }
+                vis=mix(sharp/16.,vis,smoothstep(.40,.48,closeEdge));
+            }
             float shade=directSun*(1.-vis)*(1.-smoothstep(.38,.49,edge));
             base*=1.-vec3(.33,.30,.24)*shade;
         }
@@ -403,7 +423,7 @@ vec3 illuminate(vec3 base, vec3 p, vec3 normal, bool terrain) {
 )GLSL";
 
 struct Uniforms {
-    GLint daylight, shadows, snap, count, lamps[maxLights], power[maxLights];
+    GLint daylight, shadows, snap, closeSnap, count, lamps[maxLights], power[maxLights];
     GLint sun, direct, tint, air, ao, aoSnap, worldEye, terrainDetail, terrainHeightInfo;
     void init(GLuint program) {
         auto loc = [program](const char* name) { return gl::GetUniformLocation(program, name); };
@@ -419,6 +439,7 @@ struct Uniforms {
         daylight = loc("daylight");
         shadows = loc("castShadows");
         snap = loc("sunSnap");
+        closeSnap = loc("closeSnap");
         count = loc("lightCount");
         for (int i = 0; i < maxLights; ++i) {
             lamps[i] = loc(("lamps[" + std::to_string(i) + "]").c_str());
@@ -427,6 +448,7 @@ struct Uniforms {
         gl::UseProgram(program);
         gl::Uniform1i(loc("sceneDepth"), 1);
         gl::Uniform1i(loc("overheadDepth"), 2);
+        gl::Uniform1i(loc("closeDepth"), 5);
         GLint hLoc = loc("terrainHeightTex");
         if (hLoc >= 0) gl::Uniform1i(hLoc, 4);
     }
@@ -455,8 +477,9 @@ struct Uniforms {
             }
         }
         gl::Uniform1i(daylight, scene.daylight);
-        gl::Uniform1i(shadows, scene.shadow != 0);
+        gl::Uniform1i(shadows, scene.shadow && scene.closeShadow);
         gl::Uniform2f(snap, scene.snapX, scene.snapZ);
+        gl::Uniform2f(closeSnap, scene.closeSnapX, scene.closeSnapZ);
         gl::Uniform1i(count, scene.count);
         for (int i = 0; i < scene.count; ++i) {
             auto& a = scene.lights[i];

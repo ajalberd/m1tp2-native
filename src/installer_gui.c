@@ -489,7 +489,8 @@ static int DoUninstall(const char* gameDir, char* errMsg, size_t errCap) {
         "Sound\\tc_spotter\\short.wav",
         "Sound\\tc_spotter\\burning.wav",
         "Sound\\tc_spotter\\my_call.wav",
-        "Sound\\tc_spotter\\tc_hit.wav"
+        "Sound\\tc_spotter\\tc_hit.wav",
+        "Sound\\tc_spotter\\target_cease.wav"
     };
     for (size_t i = 0; i < sizeof(removeFiles) / sizeof(removeFiles[0]); ++i) {
         char p[MAX_PATH];
@@ -499,6 +500,13 @@ static int DoUninstall(const char* gameDir, char* errMsg, size_t errCap) {
     char voiceDir[MAX_PATH];
     snprintf(voiceDir, sizeof(voiceDir), "%s\\Sound\\tc_spotter", gameDir);
     RemoveDirectoryA(voiceDir); // stays if the player added clips
+    char hitDir[MAX_PATH];
+    for (int i = 0; i < 24; ++i) {
+        snprintf(hitDir, sizeof(hitDir), "%s\\Sound\\armor_hits\\%s_%02d.wav", gameDir, i < 12 ? "out" : "in", i % 12 + 1);
+        DeleteFileA(hitDir);
+    }
+    snprintf(hitDir, sizeof(hitDir), "%s\\Sound\\armor_hits", gameDir);
+    RemoveDirectoryA(hitDir);
 
     // Restore backups if present
     const char* bakFiles[] = { "ddraw.dll", "DDrawCompat.ini", "ddraw_readme.txt" };

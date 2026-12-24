@@ -5,14 +5,14 @@ How to add a line for the gunner or the commander. The spotter calls ("Gunner, s
 
 | Source | Where | Named in the code as |
 |---|---|---|
-| The game's own recordings, joined together | `Game\speech\V*.wav` | `"V3007+V4016C"` |
+| The game's own recordings, joined together | `Game\speech\V*.wav` | `"V4017+V4019"` |
 | New lines in a cloned voice | `assets/voice/*.wav`, installed to `Sound\tc_spotter\` | `"burning.wav"` |
 
 ## 1. Look for a real recording first
 
 `Game\speech\PHRASE.txt` lists every clip and its words, one `FILE:` row each. The first digit is the speaker:
 `V1` driver, `V2` loader, `V3` gunner, `V4` commander, `V5` and up radio voices. If the words are there, join the
-clips with `+` and skip to step 4. The player trims the silence between them and sets the level.
+clips with `+` and skip to step 4. Join clips of one speaker only: with no gap between them, two voices sound like a mistake. The player trims the silence between them and sets the level.
 
 ## 2. Generate takes
 
@@ -64,3 +64,4 @@ One or two words with an exclamation mark work best. A voice score of 0.3 to 0.5
 | `burning.wav` | gunner | He's burning! |
 | `my_call.wav` | commander | My call on the fifty! (`J`, automatic) |
 | `tc_hit.wav` | gunner | Commander's hit! |
+| `target_cease.wav` | commander | Target! Cease fire! |

@@ -92,11 +92,15 @@ $packArgs = @(
     "tools\m1tp2_modtool.py=$tools\m1tp2_modtool.py"
 )
 # Commander's gunnery calls that the stock game has no clip for
-$voices = "steady", "on", "over", "short", "burning", "my_call", "tc_hit" | ForEach-Object { Join-Path $repoRoot "assets\voice\$_.wav" }
+$voices = "steady", "on", "over", "short", "burning", "my_call", "tc_hit", "target_cease" | ForEach-Object { Join-Path $repoRoot "assets\voice\$_.wav" }
 foreach ($wav in $voices) {
     if (-not (Test-Path $wav)) { throw "Missing voice clip: $wav" }
     $packArgs += "Sound\tc_spotter\$(Split-Path -Leaf $wav)=$wav"
 }
+# Bullets on armor, heard from outside and inside
+$hits = @(Get-ChildItem (Join-Path $repoRoot "assets\armor_hits\*.wav") | ForEach-Object FullName)
+if ($hits.Count -ne 24) { throw "Expected 24 armor hit recordings, found $($hits.Count)" }
+$packArgs += $hits | ForEach-Object { "Sound\armor_hits\$(Split-Path -Leaf $_)=$_" }
 $popMod = Join-Path $repoRoot "mods_dist\populated_worlds"
 if (Test-Path $popMod) {
     Get-ChildItem $popMod -Recurse -File | ForEach-Object {
@@ -110,7 +114,7 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to pack installer!" }
 # 5. Build Portable ZIP
 $portDir = Join-Path $build "portable_stage"
 if (Test-Path $portDir) { Remove-Item -Recurse -Force $portDir }
-New-Item -ItemType Directory -Force -Path "$portDir\mods", "$portDir\tools", "$portDir\docs", "$portDir\Sound\tc_spotter" | Out-Null
+New-Item -ItemType Directory -Force -Path "$portDir\mods", "$portDir\tools", "$portDir\docs", "$portDir\Sound\tc_spotter", "$portDir\Sound\armor_hits" | Out-Null
 Copy-Item "$build\ddraw.dll"                "$portDir\ddraw.dll"
 Copy-Item "$build\m1tp2_recomp.dll"         "$portDir\m1tp2_recomp.dll"
 Copy-Item "$build\m1tp2_native.exe"         "$portDir\m1tp2_native.exe"
@@ -121,6 +125,7 @@ Copy-Item "$repoRoot\docs\M1TP2_Quickstart_Keys.png" "$portDir\docs\M1TP2_Quicks
 Copy-Item "$modsReadme"                     "$portDir\mods\README_MODS.txt"
 Copy-Item "$tools\m1tp2_modtool.py"         "$portDir\tools\m1tp2_modtool.py"
 Copy-Item $voices                          "$portDir\Sound\tc_spotter"
+Copy-Item $hits                            "$portDir\Sound\armor_hits"
 if (Test-Path $popMod) {
     Copy-Item -Recurse -Force $popMod "$portDir\mods\populated_worlds"
 }

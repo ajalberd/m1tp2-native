@@ -368,7 +368,10 @@ static void BuildExpandedTown(int x256, int z256, int type) {
     if (!InActiveBattleBox(x256, z256)) return;
     RegisterMapTownIcon(x256, z256, type);
 
-    const bool desert = IsCurrentWorldDesert();
+    // The loaded map decides. The campaign's world name is empty in training and on the range.
+    const WorldTheater theater = WorldDynamicGetTheater();
+    const bool desert = theater == WorldTheater::Auto ? IsCurrentWorldDesert()
+                                                      : theater == WorldTheater::GulfOil || theater == WorldTheater::NorthAfrica;
     uint32_t rng = static_cast<uint32_t>(x256 * 2654435761u) ^
                    static_cast<uint32_t>(z256 * 2246822519u) ^
                    static_cast<uint32_t>(type * 3266489917u);
@@ -395,10 +398,15 @@ static void BuildExpandedTown(int x256, int z256, int type) {
 
     auto tryRoad = [&](int roadType, float x1, float z1, float x2, float z2) {
         if (*reinterpret_cast<const int*>(kVaDecalPoolUsed) >= 3400) return;
-        int wx1 = toWorldX(x1, z1), wz1 = toWorldZ(x1, z1);
-        int wx2 = toWorldX(x2, z2), wz2 = toWorldZ(x2, z2);
-        if (getTerr(wx1, wz1) == 7 && getTerr(wx2, wz2) == 7) return;
-        reinterpret_cast<AddRoadFn>(kVaAddRoad)(roadType, wx1, wz1, wx2, wz2);
+        // The stock routine bends any road over 250 m at random. Short legs keep the streets straight.
+        const int legs = std::max(1, static_cast<int>(std::ceil(std::hypot(x2 - x1, z2 - z1) / 215.0f)));
+        for (int i = 0; i < legs; ++i) {
+            const float a = float(i) / legs, b = float(i + 1) / legs;
+            int wx1 = toWorldX(x1 + (x2 - x1) * a, z1 + (z2 - z1) * a), wz1 = toWorldZ(x1 + (x2 - x1) * a, z1 + (z2 - z1) * a);
+            int wx2 = toWorldX(x1 + (x2 - x1) * b, z1 + (z2 - z1) * b), wz2 = toWorldZ(x1 + (x2 - x1) * b, z1 + (z2 - z1) * b);
+            if (getTerr(wx1, wz1) == 7 && getTerr(wx2, wz2) == 7) continue;
+            reinterpret_cast<AddRoadFn>(kVaAddRoad)(roadType, wx1, wz1, wx2, wz2);
+        }
         ++roadsSpawned;
     };
 
@@ -444,7 +452,7 @@ static void BuildExpandedTown(int x256, int z256, int type) {
     };
     auto pickTree = [&]() -> int {
         if (desert) {
-            static constexpr int kDesT[] = { kBldgPalm1, kBldgPalm2, kBldgCyprs };
+            static constexpr int kDesT[] = { kBldgPalm1, kBldgPalm2, kBldgPalm1 };
             return kDesT[TownRngNext(rng) % 3];
         }
         // NOTE: Do NOT include kBldgTree5 (58, tree_5.3dz): stock 1998 3dz.cat ships tree_5.3dz
@@ -477,15 +485,15 @@ static void BuildExpandedTown(int x256, int z256, int type) {
         static constexpr float kQuad[4][2] = { {-1,-1}, {1,-1}, {-1,1}, {1,1} };
         for (int q = 0; q < 4; ++q) {
             float sx = kQuad[q][0], sz = kQuad[q][1];
-            // Along main E-W avenue (outer side of block)
-            tryBldg(pickUrban(), sx * 68.0f + jitter(3.0f), sz * 26.0f + jitter(2.0f), sz > 0 ? 0.0f : 180.0f);
-            tryBldg(pickHouse(), sx * 94.0f + jitter(3.0f), sz * 26.0f + jitter(2.0f), sz > 0 ? 0.0f : 180.0f);
-            // Along main N-S avenue
-            tryBldg(pickUrban(), sx * 26.0f + jitter(2.0f), sz * 68.0f + jitter(3.0f), sx > 0 ? 270.0f : 90.0f);
-            tryBldg(pickHouse(), sx * 26.0f + jitter(2.0f), sz * 94.0f + jitter(3.0f), sx > 0 ? 270.0f : 90.0f);
-            // Interior corner facing outer boulevards (+-120m)
-            tryBldg(pickHouse(), sx * 66.0f + jitter(3.0f), sz * 92.0f + jitter(2.0f), sz > 0 ? 180.0f : 0.0f);
-            tryBldg(pickHouse(), sx * 92.0f + jitter(2.0f), sz * 64.0f + jitter(3.0f), sx > 0 ? 90.0f : 270.0f);
+            // Houses front all four streets of the block, with gaps a tank can drive through
+            for (int k = 0; k < 3; ++k) {
+                const float d = 48.0f + k * 23.0f;
+                tryBldg(k ? pickHouse() : pickUrban(), sx * d + jitter(2.0f), sz * 26.0f + jitter(1.5f), sz > 0 ? 0.0f : 180.0f);
+                tryBldg(k ? pickHouse() : pickUrban(), sx * 26.0f + jitter(1.5f), sz * d + jitter(2.0f), sx > 0 ? 270.0f : 90.0f);
+                if (k == 2) continue; // one house on the outer corner, not two
+                tryBldg(pickHouse(), sx * d + jitter(2.0f), sz * 94.0f + jitter(1.5f), sz > 0 ? 180.0f : 0.0f);
+                tryBldg(pickHouse(), sx * 94.0f + jitter(1.5f), sz * d + jitter(2.0f), sx > 0 ? 90.0f : 270.0f);
+            }
             // Courtyard tree / greenery
             tryBldg(pickTree(),  sx * 62.0f + jitter(6.0f), sz * 58.0f + jitter(6.0f), 0.0f);
         }
@@ -493,9 +501,9 @@ static void BuildExpandedTown(int x256, int z256, int type) {
         // Outer Residential Strips along North, South, West suburbs (outside +-120m ring)
         for (int side = -1; side <= 1; side += 2) {
             // North & South outer frontage
-            for (int i = -3; i <= 3; ++i) {
-                if (i == 0) continue; // keep main N-S highway clear
-                float bx = i * 48.0f + jitter(4.0f);
+            for (int i = -7; i <= 7; ++i) {
+                if (std::abs(i) < 2) continue; // keep main N-S highway clear
+                float bx = i * 24.0f + jitter(2.0f);
                 if (std::abs(std::abs(bx) - 120.0f) < 22.0f) continue; // keep outer N-S street clear
                 tryBldg(pickHouse(), bx, side * 148.0f + jitter(3.0f), side > 0 ? 0.0f : 180.0f);
                 if ((TownRngNext(rng) % 3) != 0) {
@@ -503,9 +511,9 @@ static void BuildExpandedTown(int x256, int z256, int type) {
                 }
             }
             // West outer residential frontage
-            for (int i = -2; i <= 2; ++i) {
-                if (i == 0) continue;
-                float bz = i * 48.0f + jitter(4.0f);
+            for (int i = -4; i <= 4; ++i) {
+                if (std::abs(i) < 2) continue;
+                float bz = i * 24.0f + jitter(2.0f);
                 if (std::abs(std::abs(bz) - 120.0f) < 22.0f) continue;
                 if (side < 0) {
                     tryBldg(pickHouse(), -148.0f + jitter(3.0f), bz, 90.0f);

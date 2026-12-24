@@ -17,10 +17,16 @@ inline V3 turned(const void* mat, int32_t x, int32_t y, int32_t z) {
     return {v[0] / n, v[1] / n, v[2] / n};
 }
 
+// How the vehicle lies on its slope.
+inline Pose hullPose(uint32_t t, V3 at) {
+    uint8_t mat[64]{};
+    reinterpret_cast<BuildRotFn>(0x45918Fu)(mem<int32_t>(t + 0x54), mem<int32_t>(t + 0x50), mem<int32_t>(t + 0x4C), mat);
+    return {at, turned(mat, 0x100000, 0, 0), turned(mat, 0, 0x100000, 0), turned(mat, 0, 0, 0x100000)};
+}
+
 // First vehicle or aircraft on the line nearer than `best`, which it shortens. 0 for none.
 template <class Want> uint32_t trace(V3 from, V3 dir, double& best, Want want) {
     uint32_t hit = 0;
-    uint8_t mat[64]{};
     const int count = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
     for (int i = 0; i < count; ++i) {
         const uint32_t t = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
@@ -33,8 +39,7 @@ template <class Want> uint32_t trace(V3 from, V3 dir, double& best, Want want) {
         if (along < -reach || along > best + reach || dot(d, d) - along * along > reach * reach) continue;
         const auto* s = of(mem<int>(t + 0x74));
         if (!s || !want(t)) continue;
-        reinterpret_cast<BuildRotFn>(0x45918Fu)(mem<int32_t>(t + 0x54), mem<int32_t>(t + 0x50), mem<int32_t>(t + 0x4C), mat);
-        const Pose pose{at, turned(mat, 0x100000, 0, 0), turned(mat, 0, 0x100000, 0), turned(mat, 0, 0, 0x100000)};
+        const Pose pose = hullPose(t, at);
         const double r = enter(*s, pose, mem<int32_t>(t + 0x78) * (6.28318530718 / 4294967296.), from, dir);
         if (r > 0 && r < best) { best = r; hit = t; }
     }

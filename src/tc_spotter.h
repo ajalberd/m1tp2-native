@@ -89,7 +89,7 @@ inline std::string cueClip(Cue c, int32_t type = -1, Round round = Round::None) 
         case Cue::Identified:    return std::string("V3001+") + kGunnerType[t];
         case Cue::Over:          return "over.wav";
         case Cue::Short:         return "short.wav";
-        case Cue::Kill:          return "V3007+V4016C";
+        case Cue::Kill:          return "target_cease.wav";
         case Cue::Burning:       return "burning.wav";
         default:                 return {};
     }

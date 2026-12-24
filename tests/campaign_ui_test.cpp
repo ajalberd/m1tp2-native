@@ -288,10 +288,10 @@ int main(int argc, char** argv) {
     assert(click(175, 174).preset == 1);
     // Extra points must be affordable and only available on the Dynamic board.
     state.economy.commandPoints = 3;
-    assert(click(580, 240).delta == 0);
+    assert(click(580, 218).delta == 0);
     state.economy.commandPoints = 4;
-    assert(click(580, 240).delta == 1);
-    assert(click(580, 240, ImGuiMouseButton_Right).delta == -1);
+    assert(click(580, 218).delta == 1);
+    assert(click(580, 218, ImGuiMouseButton_Right).delta == -1);
     assert(state.economy.commandPoints == 4);
     input.damaged = true;
     state.economy.salvage = 3;
@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
     assert(state.economy.commandPoints == 4 && state.economy.salvage == 4);
     input.damaged = input.rushRepairs = false;
     board.reqSpent = 3;
-    assert(click(580, 240).pid == 2);
+    assert(click(580, 218).pid == 2);
     campaign_ui::reset();
     render(1024, 768, "standard");
     render(640, 480, "small");

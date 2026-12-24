@@ -331,7 +331,10 @@ void main() {
         // without turning faint haze or smoke clouds into an opaque white-out wall.
         float sl = dot(rgb, vec3(0.299, 0.587, 0.114));
         float hotMask = smoothstep(0.16, 0.50, sl);
+        // Smoke that has cooled lets heat through. It used to keep its full cover until the sprite
+        // was removed, so a tank behind it went from dim to bright in one frame.
         alpha = clamp(alpha * mix(1.0, 1.12, hotMask), 0.0, 0.78);
+        alpha *= smoothstep(0.03, 0.34, sl);
         rgb = mix(rgb, vec3(0.76), 0.14 * hotMask);
     }
 
@@ -2432,6 +2435,8 @@ static void DrawWorldPass(void* surface, void (__cdecl* draw)(void*)) {
         gl::ActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         gl::ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl::ActiveTexture(GL_TEXTURE5);
         glBindTexture(GL_TEXTURE_2D, 0);
         gl::ActiveTexture(GL_TEXTURE0);
     }
