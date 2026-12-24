@@ -292,7 +292,7 @@ LAN co-op campaigns (the crew and repair hooks already skip LAN sessions), deser
 
 ## 9. Known issues to resolve
 
-- Poland night engagement: a 211-second night test recorded no Red direct fire, while a closer daylight replay produced 59 Red shots. Needs a longer night test before night battles are generated from formations.
+- None open. Poland at night, checked 2026-12-23 over 300 seconds of the same Hold: 45 Red shots at night against 105 by day, the first after 168 seconds instead of 47. Red now closes in before it fires, as its night optics require.
 
 ## 10. Decision log
 

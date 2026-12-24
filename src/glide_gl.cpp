@@ -1950,6 +1950,14 @@ static int32_t __cdecl Hook_FireWeaponMuzzleSmoke(void* shooterVeh, int32_t x, i
     return ok;
 }
 
+// A burning wreck plays its opening burst once and then a steady column. The game changed over one
+// tick after the burst had run out, so the burst wrapped to its first small puff and the column
+// vanished for a frame. Changing over during the last picture hides the seam.
+static int32_t __cdecl Hook_WreckBurstLength(int32_t animation) {
+    const int32_t ticks = reinterpret_cast<int32_t(__cdecl*)(int32_t)>(0x44EF10)(animation);
+    return ticks > 24 ? ticks - 10 : ticks;
+}
+
 static void SetWorldClip(int& x, int& y, int& w, int& h) {
     VideoGetViewport(true, x, y, w, h);
     if (g_msaaFbo) {
@@ -2811,6 +2819,7 @@ void GlideGLInstallHooks() {
     InstallCallVerified(0x439809, 0x4503B0, reinterpret_cast<void*>(&HookMoon));
     bool muzzleHookOk = InstallCallVerified(addr::CallFireWeaponMuzzle, addr::SpawnSmokeEffect,
                                             reinterpret_cast<void*>(&Hook_FireWeaponMuzzleSmoke));
+    InstallCallVerified(0x42DBEC, 0x44EF10, reinterpret_cast<void*>(&Hook_WreckBurstLength));
     LogPrintf("[FOLIAGE] World hooks %d/6, wall hooks %d/9, muzzleSmoke=%s, %s\n",
               views, walls, muzzleHookOk ? "OK" : "SKIP", g_hooksReady ? "OK" : "stock fallback");
     InstallJump(addr::LoadGlide2x,           reinterpret_cast<void*>(&Hook_LoadGlide2x));
