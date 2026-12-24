@@ -257,6 +257,7 @@ uniform float     uFogFar;
 uniform float     uGamma;
 uniform sampler2D uTex;
 uniform int       uThermalSmokeBoost;
+const float roadTolerance = 0.04; // metres
 uniform int       uGroundDecal; // stock ground decal (roads, craters): lit like the terrain even when blended
 
 out vec4 FragColor;
@@ -334,10 +335,16 @@ void main() {
         rgb = mix(rgb, vec3(0.76), 0.14 * hotMask);
     }
 
-    // Compare road ribbons against the completed opaque surface. Allow a
-    // small interpolation error at grazing angles, capped at one world metre.
+    // Compare road ribbons against the completed opaque surface. The game rounds camera space to
+    // 1/32 m, so a road and the ground under it differ by a few centimetres in height, and by
+    // far more along a flat line of sight. Without this allowance whole pieces of road blink.
     float depthW = vW;
-    if (uGroundDecal == 2) depthW -= min(32.0, vW * 0.001);
+    if (uGroundDecal == 2) {
+        vec3 plane = cross(dFdx(worldDelta), dFdy(worldDelta));
+        plane *= inversesqrt(max(dot(plane, plane), 1e-18));
+        float height = max(abs(dot(plane, worldDelta)), 0.01); // of the eye above the road surface
+        depthW -= vW * clamp(roadTolerance / height, 0.001, 0.08);
+    }
     gl_FragDepth = log2(1.0 + clamp(depthW, 0.25, 524287.0)) / 19.0;
     FragColor = vec4(rgb, alpha);
 }
@@ -2623,6 +2630,20 @@ extern "C" void __cdecl Impl_Project3DVertex(M1Vertex3D* v) {
     v->flags = static_cast<uint16_t>(flags);
 }
 
+// Roads, tracks and craters are flagged as "behind the camera" first and only then scaled up four
+// times and clipped at 0x200. The game used 0x200 for both, so a corner 0.75 to 3 m in front of the
+// camera was clipped as if it were behind, which threw a one-frame sliver of road across the view.
+constexpr int32_t kDecalClipNear = 0x200;
+constexpr int32_t kDecalScale = 4;
+
+extern "C" void __cdecl Impl_ClassifyDecalVertex(M1Vertex3D* v) {
+    int32_t& nearZ = mem<int32_t>(addr::g_NearZ);
+    const int32_t saved = nearZ;
+    nearZ = kDecalClipNear / kDecalScale;
+    Impl_ClassifyFrustumVertex(v);
+    nearZ = saved;
+}
+
 // Hand-written MicroProse 3D assembly callers expect ECX and EDX preserved across 0x4599ED / 0x459A5D!
 __attribute__((naked)) static void Thunk_ClassifyFrustumVertex() {
     asm volatile(
@@ -2630,6 +2651,20 @@ __attribute__((naked)) static void Thunk_ClassifyFrustumVertex() {
         "pushl %%edx\n\t"
         "pushl 12(%%esp)\n\t"
         "call _Impl_ClassifyFrustumVertex\n\t"
+        "addl $4, %%esp\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+__attribute__((naked)) static void Thunk_ClassifyDecalVertex() {
+    asm volatile(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl 12(%%esp)\n\t"
+        "call _Impl_ClassifyDecalVertex\n\t"
         "addl $4, %%esp\n\t"
         "popl %%edx\n\t"
         "popl %%ecx\n\t"
@@ -2782,6 +2817,12 @@ void GlideGLInstallHooks() {
     InstallCall(addr::D3DInitCallSite,       reinterpret_cast<void*>(&Hook_D3DInitRedirect));
     InstallJump(addr::ClassifyFrustumVertex, reinterpret_cast<void*>(&Thunk_ClassifyFrustumVertex));
     InstallJump(addr::Project3DVertex,       reinterpret_cast<void*>(&Thunk_Project3DVertex));
+    int decals = 0;
+    for (uint32_t site : {0x442480, 0x443065, 0x44331F, 0x4435AF, 0x4435BC, 0x4435C9, 0x4435D9, 0x44474A})
+        decals += InstallCallVerified(site, 0x4423F0, reinterpret_cast<void*>(&Thunk_ClassifyDecalVertex));
+    // The triangle path clips at 0x400 instead of 0x200 like the others (operand of the mov at 0x442709).
+    if (mem<int32_t>(0x44270F) == 0x400) WriteBytes(0x44270F, &kDecalClipNear, sizeof(kDecalClipNear));
+    LogPrintf("[GLIDE-GL] Road near clip hooks %d/8\n", decals);
     InstallJump(addr::Patch3dzCullTail,      reinterpret_cast<void*>(&Thunk_Cull3dzTail));
     // In 0x432FF0 (Glide polygon submit), after the near-Z clip pass at 0x433143, skip the 4
     // hardcoded +-45 deg (|x|<=z, |y|<=z) 3D clip loops that slice/drop close-by tanks in the

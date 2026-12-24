@@ -2597,6 +2597,39 @@ static void checkGroundDecalOrder() {
         assert(pixel({true,false,false,2800}) == 0x00ff00); // nearer ridge occludes both
         assert(pixel({false,false,false,3199,true}) == 0xff0000); // original blue texture
         assert(g_retiredRoadTextures.empty());
+        // A road seen from a tank's height, on ground that rounding lifted a few centimetres above it.
+        struct Flat { float lift; };
+        auto flat = [](void* data) {
+            auto plane = [](float height, float r, float g) {
+                auto at = [&](float x, float y) { return GLVert{x, y, r, g, 0, 1, 0, 0, 32 * height / (-y * 240 / 512)}; };
+                GLVert v[] = {at(-1,-1), at(1,-1), at(1,-.1f), at(-1,-1), at(1,-.1f), at(-1,-.1f)};
+                GlideBatchState st;
+                st.mode = 1;
+                st.blend = false;
+                DrawVerts(GL_TRIANGLES, v, 6, st);
+            };
+            GlideBeginGroundDecals();
+            GlideSetGroundLayer(GroundLayer::Highway);
+            plane(2.1f, 1, 0);
+            GlideEndGroundDecals();
+            plane(2.1f - static_cast<Flat*>(data)->lift, 0, 1);
+        };
+        auto roadAt = [&](float lift, int y) {
+            Flat f{lift};
+            DrawWorldPass(&f, flat);
+            if (g_msaaFbo) {
+                gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                gl::BlitFramebuffer(0,0,640,480,0,0,640,480,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+            uint32_t color = 0;
+            glReadPixels(320,y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,&color);
+            return (color & 0xffffff) == 0x0000ff;
+        };
+        for (int y : {20, 120, 205}) { // 5 m to 30 m away
+            assert(roadAt(0, y) && roadAt(.03f, y)); // no blinking
+            assert(!roadAt(.12f, y));                // a real rise still covers the road
+        }
         glDeleteTextures(1, &g_texCache.at(0xfffffff0).glTex);
         g_texCache.erase(0xfffffff0);
     }
