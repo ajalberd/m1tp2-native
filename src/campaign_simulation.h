@@ -186,6 +186,16 @@ struct CampaignSimulation {
                     if (draw(100) < 60) battle.progress.done[1] = true;
                     else if (draw(100) < 33) { battle.progress.platoonLost = true; battle.blueTotal = 4; }
                 }
+            } else {
+                // A hold has a garrison ahead of the line. One win in three takes it, others shoot it up.
+                battle.goals.count = 2;
+                battle.goals.hold = true;
+                battle.goals.goals[1].kind = objectives::Kind::Site;
+                battle.goals.goals[1].type = objectives::Village;
+                battle.progress.done[0] = battle.progress.banked = battle.won;
+                battle.progress.garrison = 4;
+                battle.progress.hit = draw(battle.won ? 4 : 2);
+                if (battle.won && draw(100) < 33) { battle.progress.done[1] = true; battle.progress.hit = 4; }
             }
         } else {
             battle.won = order.win != 0;

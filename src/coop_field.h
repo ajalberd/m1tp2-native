@@ -36,12 +36,14 @@ struct Field {
     Note note = Note::Field;
     uint32_t ground = 0; // checksum of the relief, forests and roads
     uint32_t works = 0, bunkers = 0, goals = 0, banked = 0;
+    uint32_t hold = 0, garrison = 0, hit = 0; // see objectives::Progress
     Work work[maxWorks]{};
     Fort fort[maxBunkers]{};
     Goal goal[objectives::maxGoals]{};
 
     bool valid() const {
-        if (note != Note::Field || works > maxWorks || bunkers > maxBunkers || goals > uint32_t(objectives::maxGoals) || banked > 1)
+        if (note != Note::Field || works > maxWorks || bunkers > maxBunkers || goals > uint32_t(objectives::maxGoals) || banked > 1 ||
+            hold > 1 || garrison > 64 || hit > garrison)
             return false;
         auto coord = [](float v) { return v >= 0 && v <= 192000; };
         auto unit = [](float x, float z) { return std::abs(x * x + z * z - 1) < .02f; };
@@ -63,7 +65,7 @@ struct Field {
         return true;
     }
 };
-static_assert(sizeof(Field) == 24 + 64 * 24 + 32 * 48 + 3 * 64);
+static_assert(sizeof(Field) == 36 + 64 * 24 + 32 * 48 + 3 * 64);
 struct Hit { Note note = Note::Hit; uint32_t shelter = 0; int32_t weapon = 0; };
 struct Shot { Note note = Note::Shot; float x = 0, z = 0; };
 struct Flash { Note note = Note::Flash; uint32_t id = 0; }; // a wingman's main gun fired
@@ -151,6 +153,9 @@ inline Field describe(uint32_t ground) {
     const auto& plan = objectives::planned;
     out.goals = uint32_t(plan.count);
     out.banked = objectives::now.banked;
+    out.hold = plan.hold;
+    out.garrison = uint32_t(std::clamp(objectives::now.garrison, 0, 64));
+    out.hit = uint32_t(std::clamp(objectives::now.hit, 0, int(out.garrison)));
     for (int i = 0; i < plan.count; ++i) {
         const auto& g = plan.goals[i];
         auto& w = out.goal[i];

@@ -52,6 +52,7 @@ uint32_t savedFiles;
 int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
+int holdRun; // 1: only shoot up the garrison ahead of a hold, 2: win and take it
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
 bool started, ending;
 unsigned startTick;
@@ -613,6 +614,40 @@ void checkField(unsigned ticks) {
     else if (!std::exchange(told,true)) LogPrintf("[AUTOPILOT] Tank %d sees the main objective taken\n",tank);
 }
 
+// A hold with a garrison ahead of it. Half of the garrison dies first, and that has to count.
+// The full run then breaks the attack, finishes the garrison and puts a tank on the site.
+void checkHold(unsigned ticks) {
+    static int step;
+    if (ticks<300) step=0;
+    if (!holdRun || !objectives::planned.hold || step>=(holdRun==1 ? 1 : 4) || ticks<600u+500u*step) return;
+    const auto& site=objectives::planned.goals[1];
+    int hit=0;
+    bool spared=false;
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1) continue;
+        const auto td=mem<uint32_t>(p+0x288);
+        if (td<0x10000 || td>=0x80000000 || !(mem<uint32_t>(td+0x30)&0xff)) continue;
+        const bool blue=(mem<uint32_t>(td+0x30)&0xc000)==0x8000, guard=!blue && mem<int>(p+0x17c)>=objectives::callsign;
+        if (step==3) {
+            if (!blue || hit || mem<unsigned>(p)==mem<unsigned>(addr::g_PlayerVehicleId)) continue;
+            mem<int>(p+0x40)=site.gx*25600; mem<int>(p+0x48)=site.gz*25600;
+            ++hit;
+            continue;
+        }
+        if (blue || guard!=(step!=1) || (step==0 && hit*2>=objectives::now.garrison)) continue;
+        // One attacker stays alive far from the line, so that the battle does not end by itself.
+        const auto& line=objectives::planned.goals[0];
+        if (step==1 && !spared && std::hypot(mem<int>(p+0x40)/25600.-line.gx,mem<int>(p+0x48)/25600.-line.gz)>15) { spared=true; continue; }
+        mem<uint8_t>(td+0x30)=0;
+        ++hit;
+    }
+    LogPrintf("[AUTOPILOT] Hold step %d: %d vehicle(s), garrison %d/%d, banked %d, done %d%d\n",step,hit,objectives::now.hit,
+              objectives::now.garrison,objectives::now.banked,objectives::now.done[0],objectives::now.done[1]);
+    ++step;
+}
+
 bool wanted() {
     return GetFileAttributesA(".campaign-worker")!=INVALID_FILE_ATTRIBUTES &&
            GetEnvironmentVariableA("M1TP2_CAMPAIGN_SCRIPT",nullptr,0);
@@ -681,6 +716,7 @@ void install() {
         if (!done) ExitProcess(2);
     }
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
+    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLD",text,sizeof text)) holdRun=std::atoi(text);
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_BAIL",text,sizeof text)) {
         bailAt=std::max(1,std::atoi(text));
         bailDead=std::strchr(text,'d')!=nullptr;
@@ -740,6 +776,7 @@ void frame() {
             }
         });
     }
+    checkHold(now-startTick);
     if (bailAt && now-startTick>=unsigned(bailAt)*100 && now>=bailNext) {
         static int press;
         const unsigned player=mem<unsigned>(addr::g_PlayerVehicleId);

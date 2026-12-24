@@ -106,12 +106,14 @@ static void checkBattlefieldLayout() {
         const auto objective="OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS 700 900";
         assert(text.find(objective)!=std::string::npos);
         if (holding) assert(text.find("OBJECTIVE: RED OBJECTIVE_ONEKRADIUS 700 900")!=std::string::npos);
-        // Every attack has two objectives, a hard one three. The battle file holds a garrison for each site.
+        // Every attack has two objectives, a hard one three, and a hold a place ahead of the line.
+        // The battle file holds a garrison for each site.
         const auto& goals=L.goals;
         const bool hard=sel.difficulty==OP_DIFF_HARD;
-        assert(goals.count==(holding || L.effectiveOpKind==8 ? 0 : hard ? 3 : 2));
+        assert(goals.hold==(holding && goals.count) && (!holding || goals.count==2*L.line.dugCount));
+        if (!holding) assert(goals.count==(L.effectiveOpKind==8 ? 0 : hard ? 3 : 2));
         assert(objectives::planned.count==goals.count);
-        if (goals.count) {
+        if (goals.count && !holding) {
             assert(goals.goals[goals.main()].gx==700 && goals.goals[goals.main()].gz==900);
             assert((goals.goals[0].kind==objectives::Kind::Bunkers)==(hard && L.line.count>0));
             int site=0;
@@ -268,6 +270,37 @@ static void checkBattlefieldLayout() {
         }
         assert(fight(true,true).second==fight(true,false).second+rewardCp);
         assert(fight(false,true).first==fight(false,false).first+dynamic::siteControl);
+        // Holding the line is a full win. The garrison ahead of it adds to that, whole or in part,
+        // and still counts when the line is lost.
+        auto hold=[&](bool won,int hit,bool taken) {
+            auto s=std::make_unique<dynamic::DynamicCampaignSlot>();
+            s->ensureWorld();
+            s->sectors[2].control=30;
+            s->economy.commandPoints=10;
+            auto line=op;
+            line.opKind=2;
+            dynamic::BattleResult b{};
+            b.won=won;
+            b.goals.count=2; b.goals.hold=true;
+            b.goals.goals[1].kind=Kind::Site; b.goals.goals[1].type=Airfield;
+            b.progress.done[0]=won; b.progress.done[1]=taken; b.progress.garrison=4; b.progress.hit=hit;
+            const auto r=dynamic::resolveOperation(*s,line,b).report;
+            assert(r.goalHold && r.guards==4 && r.guardsHit==hit && r.goalShare[0]==100 && r.goalShare[1]==holdBonus);
+            assert(r.goalCp==(taken ? rewardCp : hit>=2 ? damageCp : 0));
+            return int(r.ctrlAfter);
+        };
+        Plan line;
+        line.count=2; line.hold=true; line.goals[1].kind=Kind::Site;
+        Progress shot;
+        assert(gained(line,shot)==100 && !shot.halved());
+        shot.garrison=4; shot.hit=2;
+        assert(gained(line,shot)==108 && shot.halved());
+        shot.hit=4;
+        assert(gained(line,shot)==100+holdDamage);
+        shot.done[1]=true;
+        assert(gained(line,shot)==100+holdBonus && worth(line,1)=="30% more ground");
+        assert(hold(true,0,false)<hold(true,2,false) && hold(true,2,false)<hold(true,4,false) && hold(true,4,false)<hold(true,4,true));
+        assert(hold(false,0,false)<hold(false,4,false) && hold(false,4,false)<hold(false,4,true));
     }
 
     chosen={};
@@ -1611,6 +1644,7 @@ static void checkHeldAirfield(const std::filesystem::path& game) {
             int pid,x,z,hdg,form,tx,tz,skill,slot;
             assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&hdg,&form,&tx,&tz,&skill,&slot)==9);
             if (IsBluePlatoonId(pid)) continue;
+            if (slot>=objectives::callsign && slot!=objectives::callsign) continue; // the vehicles of the site itself
             if (slot!=objectives::callsign) {
                 // The attack does not start on top of it.
                 if (L.line.dugCount && pid!=98) assert(std::hypot(x-L.line.dug[0].x/100,z-L.line.dug[0].z/100)>=3.9);
@@ -1619,18 +1653,24 @@ static void checkHeldAirfield(const std::filesystem::path& game) {
             ++posts;
             const auto& d=L.line.dug[0];
             assert(L.line.dugCount==1 && x==strongpoint::cell(d.x) && z==strongpoint::cell(d.z) && x==tx && z==tz && pid==d.pid);
-            assert(std::hypot(x-L.blueGridX,z-L.blueGridZ)>=20 && std::hypot(x-921,z-1224)>=6 && std::hypot(x-921,z-1224)<=10);
+            assert(std::hypot(x-L.blueGridX,z-L.blueGridZ)>=20);
+            const auto& g=L.goals.goals[1];
+            const double ring=std::hypot(x-g.gx,z-g.gz);
+            assert(ring>=(g.type==objectives::Airfield ? 6 : 3) && ring<=9);
             assert((x-L.blueGridX)*fx+(z-L.blueGridZ)*fz>14 && d.fx*(L.blueGridX-x)+d.fz*(L.blueGridZ-z)>0);
             assert(d.vehicles>=3 && d.bays==d.vehicles && (sel.difficulty==OP_DIFF_EASY ? pid==45 : pid<=42));
             assert(text.compare(text.find('\n',at)+1,26,"LOGIC: LOGIC_MAIN_DEFENSE\r")==0);
         }
         assert(strongpoint::planned.dugCount==L.line.dugCount);
-        assert(posts==(side>0) && (L.heldGridX==921)==(side>0) && L.line.friendly);
+        const auto& site=L.goals.goals[1];
+        assert(posts==L.line.dugCount && L.goals.count==2*posts && L.goals.hold==(posts>0) && L.line.friendly);
+        assert((posts && site.gx==921)==(side>0));
         char cover[96];
         L.line.describeCover(cover,sizeof cover,80);
-        assert((std::strstr(cover,"dug in")!=nullptr)==(side>0) && (std::strstr(cover,"at the airfield")!=nullptr)==(side>0));
+        assert((std::strstr(cover,"dug in")!=nullptr)==(posts>0) && (std::strstr(cover,"ahead of your line")!=nullptr)==(posts>0));
         if (side>0) {
-            assert(!std::strcmp(L.heldName,"Sadkow Airstrip") && L.heldGridZ==1224);
+            assert(!std::strcmp(site.name,"Sadkow Airstrip") && site.gz==1224 && site.type==objectives::Airfield && site.kind==objectives::Kind::Site);
+            assert(L.goals.main()==0 && !std::strcmp(L.goals.goals[0].name,"Radom City") && L.goals.goals[0].gx==L.objGridX);
             std::printf("Hold: start %d,%d heading %d, outpost %d x %d at %.0f,%.0f\n",L.blueGridX,L.blueGridZ,L.blueHdgDeg,
                         L.line.dug[0].vehicles,L.line.dug[0].pid,L.line.dug[0].x/100,L.line.dug[0].z/100);
         }
@@ -1640,13 +1680,97 @@ static void checkHeldAirfield(const std::filesystem::path& game) {
     BattleLayoutPreview L{};
     const auto& sel=g_board.offers[g_board.selectedIdx];
     assert(ComputeBattleLayout(AimBattle(g_parsed,sel,&chosen,"held"),sel,g_board.isDefense,&chosen,"held",L));
-    assert(L.defending || !L.heldGridX);
+    assert(L.defending || !L.goals.hold);
     CampaignDirectorSelectOffer(offer);
     g_parsed=parsed;
     chosen=was;
     g_cfg.campaignMode=mode;
     dynamic::enemyPlatoons=0;
     strongpoint::planned={};
+}
+
+// Every sector of both wars as a hold, on the real maps: no airfield, SAM site or depot ahead of
+// the line stands empty, and the nearest good one is the second objective.
+static void checkHoldSites(const std::filesystem::path& game) {
+    using namespace m1;
+    using dynamic::chosen;
+    const auto mods=game/"mods/populated_worlds/World";
+    if (game.empty() || !std::filesystem::exists(mods)) return;
+    const auto mode=g_cfg.campaignMode;
+    const auto was=chosen;
+    const auto parsed=g_parsed;
+    const int offer=g_board.selectedIdx;
+    g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
+    dynamic::enemyPlatoons=5;
+    std::filesystem::create_directories("sweep/Game");
+    for (int theater : {1,4}) {
+        const std::string world=theater==1 ? "poland" : "iraq";
+        const auto to=std::filesystem::path("sweep/World")/world;
+        std::filesystem::create_directories(to);
+        std::filesystem::copy_file(game/"World"/world/"terrain.dat",to/"terrain.dat");
+        for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
+        g_parsed.world=world;
+        dynamic::DynamicCampaignSlot s{};
+        s.theaterId=theater;
+        dynamic::seedSectors(s.sectors,theater);
+        const auto towns=LoadWorldTowns("sweep",world);
+        int holds=0,goals=0,manned=0,empty=0;
+        for (int k=0;k<dynamic::kMaxSectors;++k) for (int i=0;i<g_board.offerCount;++i) {
+            s.missions[0]={};
+            s.missions[0].valid=1;
+            s.missions[0].opKind=2;
+            s.missions[0].sectorIdx=uint8_t(k);
+            s.missions[0].front=s.sectors[k].front;
+            chosen=dynamic::missionAt(s,0);
+            assert(chosen.valid);
+            CampaignDirectorSelectOffer(i);
+            const auto& sel=g_board.offers[g_board.selectedIdx];
+            BattleLayoutPreview L{};
+            assert(ComputeBattleLayout(AimBattle(g_parsed,sel,&chosen,"sweep"),sel,g_board.isDefense,&chosen,"sweep",L) && L.defending);
+            assert(GenerateEnhancedBattleLocked("Game/battle.txt","sweep"));
+            const auto text=ReadTextFile(g_cachedRedirect);
+            struct Red { int pid,x,z,slot; };
+            std::vector<Red> reds;
+            bool truck=false;
+            for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
+                int pid,x,z,h,f,tx,tz,skill,slot;
+                assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&h,&f,&tx,&tz,&skill,&slot)==9);
+                truck|=pid==resupply::platoon;
+                if (!IsBluePlatoonId(pid)) reds.push_back({pid,x,z,slot});
+            }
+            ++holds;
+            goals+=L.goals.hold;
+            assert(truck==L.goals.hold);
+            if (L.goals.hold) {
+                const auto& g=L.goals.goals[1];
+                const auto& d=L.line.dug[0];
+                assert(EnemySide(L,g.gx,g.gz) && std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
+                int own=0;
+                for (const auto& r : reds) {
+                    if (r.slot>=objectives::callsign) { ++own; assert(std::hypot(r.x-g.gx,r.z-g.gz)<objectives::radius); }
+                    else if (r.pid!=98) assert(std::hypot(r.x-d.x/100,r.z-d.z/100)>=3.9);
+                }
+                assert(own==1+(g.type>=objectives::Sam && g.type<=objectives::Fuel));
+                if (i==1) std::printf("%-7s %-18s 2: %-26s type %d, %.1f km\n",world.c_str(),chosen.sectorName,g.name,g.type,
+                                      std::hypot(g.gx-L.blueGridX,g.gz-L.blueGridZ)/10);
+            } else if (i==1) std::printf("%-7s %-18s nothing ahead\n",world.c_str(),chosen.sectorName);
+            for (const auto& t : towns) {
+                if (!MilitarySite(t.type) || std::abs(t.gx-L.bfGridX)>36 || std::abs(t.gz-L.bfGridZ)>36 || !EnemySide(L,t.gx,t.gz)) continue;
+                bool held=false;
+                for (const auto& r : reds) held|=std::hypot(r.x-t.gx,r.z-t.gz)<=objectives::radius;
+                ++(held ? manned : empty);
+                if (!held) std::printf("  empty: %s %s, difficulty %d, type %d at %d,%d\n",world.c_str(),chosen.sectorName,sel.difficulty,t.type,t.gx,t.gz);
+            }
+        }
+        std::printf("%s: %d holds, %d with a second objective, %d sites held, %d empty\n",world.c_str(),holds,goals,manned,empty);
+    }
+    CampaignDirectorSelectOffer(offer);
+    g_parsed=parsed;
+    chosen=was;
+    g_cfg.campaignMode=mode;
+    dynamic::enemyPlatoons=0;
+    strongpoint::planned={};
+    objectives::planned={};
 }
 
 int main(int argc,char** argv) {
@@ -1751,6 +1875,7 @@ int main(int argc,char** argv) {
     checkAirOperations();
     checkBattlefieldLayout();
     checkHeldAirfield(game);
+    checkHoldSites(game);
     checkStrongpoints();
     checkFinalBattle();
     for (int i=0;i<3;++i) {
@@ -1933,10 +2058,13 @@ int main(int argc,char** argv) {
         s.id=0x01000040; s.base={1000,50,1100}; s.fx=0; s.fz=1; s.reinforced=true;
         bunker::sites.push_back(s);
         objectives::planned.count=2;
+        objectives::planned.hold=true;
+        objectives::now.garrison=4; objectives::now.hit=3;
         objectives::planned.goals[0]={objectives::Kind::Bunkers,10,11,0,false,"Bunkers"};
         objectives::planned.goals[1]={objectives::Kind::Main,30,31,objectives::Village,false,"Al Jahra"};
         auto field=coop::describe(7);
         assert(field.valid() && field.works==1 && field.bunkers==1 && field.goals==2 && field.ground==7);
+        assert(field.hold==1 && field.garrison==4 && field.hit==3);
         reset();
         fieldworks::active={{fieldworks::Kind::Trench,500,600,1,0,40}};
         fieldworks::fromMap=1;

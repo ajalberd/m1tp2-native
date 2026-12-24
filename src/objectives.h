@@ -1,6 +1,7 @@
 #pragma once
-// Numbered objectives in a campaign attack. The main objective wins the battle, and the win
-// is kept whatever happens afterwards. The others are extra targets in the same battle area.
+// Numbered objectives in a campaign battle. The main objective wins it, and the win is kept
+// whatever happens afterwards. The others are extra targets in the same battle area. A hold has
+// one at most: a place ahead of the line with an enemy platoon dug in.
 // The planner is shared by the briefing map and the battle file, so both always agree.
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,7 @@ enum Site { Position = 0, City = 1, Airfield = 4, Village = 5, Sam = 6, Depot = 
 inline constexpr int maxGoals = 3, radius = 10; // grid squares of 100 m
 // Enemy platoons at extra sites use these callsigns, clear of every other platoon.
 inline constexpr int callsign = 23, perSite = 3;
-inline constexpr int rewardCp = 3;
+inline constexpr int rewardCp = 3, damageCp = 1;
 
 struct Goal {
     Kind kind = Kind::Main;
@@ -28,6 +29,7 @@ struct Goal {
 struct Plan {
     Goal goals[maxGoals]{};
     int count = 0; // zero when the battle has only its stock objective
+    bool hold = false; // the main objective is NATO's own ground
     int main() const {
         for (int i = 0; i < count; ++i) if (goals[i].kind == Kind::Main) return i;
         return -1;
@@ -40,9 +42,9 @@ struct Plan {
 };
 inline const char* siteName(int type) {
     switch (type) {
-        case City: return "Town";
+        case City: case 2: return "Town";
         case Airfield: return "Airfield";
-        case Village: return "Village";
+        case Village: case 3: return "Village";
         case Sam: return "SAM site";
         case Depot: return "Supply depot";
         case Fuel: return "Fuel depot";
@@ -75,15 +77,19 @@ inline const char* gain(int type) {
 // battle can gain, and the sites beyond it hold the rest.
 inline constexpr int mainShare = 40;
 inline constexpr int pool = 130; // clearing everything gains this much of a plain win
+// Holding the line is a full win by itself, and the place ahead of it comes on top. A garrison
+// that is only shot up still brings part of that, by the vehicles it lost.
+inline constexpr int holdBonus = 30, holdDamage = 15;
 inline int share(const Plan& p, int i) {
     const int n = p.sites();
     if (i < 0 || i >= p.count || p.goals[i].kind == Kind::Bunkers) return 0;
+    if (p.hold) return p.goals[i].kind == Kind::Main ? 100 : holdBonus;
     if (p.goals[i].kind == Kind::Main) return n ? mainShare : 100;
     return (100 - mainShare) / n;
 }
 // Ground and effect together, for the orders.
 inline std::string worth(const Plan& p, int i) {
-    std::string text = std::to_string(share(p, i)) + "% of the ground";
+    std::string text = std::to_string(share(p, i)) + (p.hold ? "% more ground" : "% of the ground");
     if (const char* more = effect(p.goals[i].type); p.goals[i].kind == Kind::Site && more[0]) text += std::string(", ") + more;
     return text;
 }
@@ -161,6 +167,8 @@ struct Progress {
     bool done[maxGoals]{};
     bool banked = false; // the main objective was won, so the battle counts as a win
     bool platoonLost = false; // the player's whole platoon died after that
+    int garrison = 0, hit = 0; // on a hold: vehicles at the optional site, and how many are destroyed
+    bool halved() const { return garrison && hit * 2 >= garrison; }
     int completed() const { return done[0] + done[1] + done[2]; }
     bool all(const Plan& p) const { return p.count && completed() >= p.count; }
     int next(const Plan& p) const {
@@ -168,9 +176,17 @@ struct Progress {
         return -1;
     }
 };
+// Part of a reward, by the share of the garrison that was destroyed.
+inline int damaged(const Progress& p, int full) {
+    return p.garrison > 0 ? (full * std::clamp(p.hit, 0, p.garrison) + p.garrison / 2) / p.garrison : 0;
+}
 // Ground a won battle brings home, as a percentage of a plain win.
 inline int gained(const Plan& p, const Progress& done) {
     if (!p.sites()) return 100;
+    if (p.hold) {
+        for (int i = 0; i < p.count; ++i) if (p.goals[i].kind == Kind::Site && done.done[i]) return 100 + holdBonus;
+        return 100 + damaged(done, holdDamage);
+    }
     int sum = 0;
     for (int i = 0; i < p.count; ++i) if (done.done[i] || p.goals[i].kind == Kind::Main) sum += share(p, i);
     return std::min(100, sum) * pool / 100;

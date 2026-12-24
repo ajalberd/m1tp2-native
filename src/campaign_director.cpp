@@ -1103,45 +1103,6 @@ static void PlanMapTrenches(const ParsedBattle& pb, const BattleLayoutPreview& L
 }
 
 static bool EnemyFuelShort(const TheaterSlot& ts);
-// An airfield in front of the line on a hold is in enemy hands, with a platoon dug in beside it.
-static void PlanOutpost(const BattleLayoutPreview& L, int difficulty, const std::string& world, const WorldTerrainMap& terrain,
-                        const std::vector<TownSite>& towns, strongpoint::Plan& plan) {
-    CampaignSnapshot snap{};
-    CampaignGetSnapshot(snap);
-    const TheaterSlot& theater = g_theaterStore.SyncForCampaign(snap);
-    const auto inBox = [&](int x, int z) { return std::abs(x - L.bfGridX) <= 38 && std::abs(z - L.bfGridZ) <= 38; };
-    const auto fromStart = [&](int x, int z) { return std::hypot(float(x - L.blueGridX), float(z - L.blueGridZ)); };
-    const TownSite* field = nullptr;
-    for (const auto& t : towns)
-        if (t.type == 4 && inBox(t.gx, t.gz) && EnemySide(L, t.gx, t.gz) && !theater.IsSiteCleared(t.gx, t.gz, 4) &&
-            (!field || fromStart(t.gx, t.gz) < fromStart(field->gx, field->gz))) field = &t;
-    if (!field) return;
-    // Off the runway, and far enough out that the battle does not open with a duel.
-    strongpoint::Dug d;
-    float best = 1e9f;
-    for (int u = -10; u <= 10; ++u) for (int v = -10; v <= 10; ++v) {
-        const int x = field->gx + u, z = field->gz + v;
-        const float ring = std::hypot(float(u), float(v)), range = fromStart(x, z);
-        if (ring < 6 || ring > 10 || range < 20 || !inBox(x, z) || !EnemySide(L, x, z) ||
-            ClampGrid(x) != x || ClampGrid(z) != z || !terrain.isOpenSite(x, z, 120.f)) continue;
-        bool clear = true;
-        for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
-        const float score = range + ring * 2;
-        if (!clear || score >= best) continue;
-        best = score;
-        d.x = x * 100.f; d.z = z * 100.f;
-        d.fx = (L.blueGridX - x) / range; d.fz = (L.blueGridZ - z) / range;
-    }
-    if (best >= 1e9f) return;
-    d.pid = difficulty == OP_DIFF_EASY ? 45 : GarrisonTankPid(snap.wins >= 4, IsDesertWorld(world), EnemyFuelShort(theater));
-    d.tanks = d.pid != 45;
-    d.vehicles = d.pid == 39 || d.pid == 41 ? 4 : 3;
-    d.bays = d.vehicles;
-    d.nets = difficulty == OP_DIFF_HARD ? d.vehicles : 0;
-    plan.dug[0] = d;
-    plan.dugCount = 1;
-}
-
 // Prepared positions between the start and the objective, or on the line to hold.
 static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLayoutPreview& L, int difficulty, int opKind,
                                           const dynamic::ActiveMission* dynM, const std::string& gameRoot) {
@@ -1167,7 +1128,6 @@ static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLa
         if (dynM && dynM->damage >= 50) level = std::max(1, level - 1);
         out = strongpoint::planLine(L.blueGridX, L.blueGridZ, dx, dz, level, seed, open, height);
         PlanMapTrenches(pb, L, difficulty, gameRoot, out);
-        if (dynM) PlanOutpost(L, difficulty, pb.world, terrain, towns, out);
         return out;
     }
     const int fortified = dynM ? dynM->fortified : std::clamp(difficulty, 0, 2);
@@ -1915,6 +1875,97 @@ static std::vector<landmarks::Landmark> LoadLandmarks(const std::string& gameRoo
     return landmarks::loadFile(path);
 }
 
+// Every real place a goal can stand on: the landmarks, then the unnamed sites of the map.
+static std::vector<objectives::Candidate> PlacesOnMap(const std::vector<landmarks::Landmark>& marks, const std::vector<TownSite>& towns) {
+    using namespace objectives;
+    std::vector<Candidate> out;
+    for (const auto& m : marks) {
+        static constexpr struct { const char* kind; int type; } kinds[] = {
+            {"city", City}, {"town", Village}, {"crossing", Checkpoint}, {"airbase", Airfield}, {"sam", Sam},
+            {"depot", Depot}, {"industrial", Fuel}, {"ridge", Berms}};
+        int type = Position;
+        for (const auto& k : kinds) if (!std::strcmp(m.kind, k.kind)) type = k.type;
+        out.push_back({type, m.gx, m.gz, m.name});
+    }
+    for (const auto& t : towns) {
+        bool named = false;
+        for (const auto& m : marks) named |= std::hypot(float(m.gx - t.gx), float(m.gz - t.gz)) < 8;
+        if (!named) out.push_back({t.type, t.gx, t.gz, ""});
+    }
+    return out;
+}
+static bool MilitarySite(int type) {
+    return type == objectives::Airfield || type == objectives::Sam || type == objectives::Depot || type == objectives::Fuel;
+}
+
+// Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings,
+// and far enough out that the battle does not open with a duel.
+static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidate& place, const WorldTerrainMap& terrain,
+                        const std::vector<TownSite>& towns, strongpoint::Dug& d) {
+    float best = 1e9f;
+    for (int u = -9; u <= 9; ++u) for (int v = -9; v <= 9; ++v) {
+        const int x = place.gx + u, z = place.gz + v;
+        const float ring = std::hypot(float(u), float(v)), range = std::hypot(float(x - L.blueGridX), float(z - L.blueGridZ));
+        if (ring < (place.type == objectives::Airfield ? 6 : 3) || ring > 9 || range < 20 ||
+            std::abs(x - L.bfGridX) > 38 || std::abs(z - L.bfGridZ) > 38 || !EnemySide(L, x, z) ||
+            ClampGrid(x) != x || ClampGrid(z) != z || !terrain.isOpenSite(x, z, 120.f)) continue;
+        bool clear = true;
+        for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
+        const float score = range + ring * 2;
+        if (!clear || score >= best) continue;
+        best = score;
+        d.x = x * 100.f; d.z = z * 100.f;
+        d.fx = (L.blueGridX - x) / range; d.fz = (L.blueGridZ - z) / range;
+    }
+    return best < 1e9f;
+}
+
+// On a hold one place ahead of the line is in enemy hands, with a platoon dug in beside it.
+// It is an optional second objective. An airfield, SAM site or depot goes before a village.
+static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, const dynamic::ActiveMission& mission,
+                          const std::string& gameRoot, const std::string& world) {
+    using namespace objectives;
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    const TheaterSlot& theater = g_theaterStore.SyncForCampaign(snap);
+    const auto terrain = LoadWorldTerrain(gameRoot, world);
+    const auto towns = LoadWorldTowns(gameRoot, world);
+    const auto marks = LoadLandmarks(gameRoot, world);
+    const float dx = -std::sin(L.blueHdgDeg / 57.29577951f), dz = -std::cos(L.blueHdgDeg / 57.29577951f);
+    Candidate place;
+    strongpoint::Dug d;
+    float top = -1e9f;
+    for (const auto& c : PlacesOnMap(marks, towns)) {
+        const float gx = float(c.gx - L.blueGridX), gz = float(c.gz - L.blueGridZ), range = std::hypot(gx, gz);
+        if (std::abs(c.gx - L.bfGridX) > 38 || std::abs(c.gz - L.bfGridZ) > 38 || !EnemySide(L, c.gx, c.gz) ||
+            (c.type && theater.IsSiteCleared(c.gx, c.gz, c.type))) continue;
+        const float score = (c.type == Airfield ? 40.f : MilitarySite(c.type) ? 30.f : 0.f) + (c.name[0] ? 18.f : 0.f) +
+                            (gx * dx + gz * dz) / range * 14.f - std::abs(range - 28) * .8f;
+        strongpoint::Dug spot;
+        if (score <= top || !FindOutpost(L, c, terrain, towns, spot)) continue;
+        top = score; place = c; d = spot;
+    }
+    if (top <= -1e9f) return;
+    d.pid = sel.difficulty == OP_DIFF_EASY ? 45 : GarrisonTankPid(snap.wins >= 4, IsDesertWorld(world), EnemyFuelShort(theater));
+    d.tanks = d.pid != 45;
+    d.vehicles = d.pid == 39 || d.pid == 41 ? 4 : 3;
+    d.bays = d.vehicles;
+    d.nets = sel.difficulty == OP_DIFF_HARD ? d.vehicles : 0;
+    L.line.dug[0] = d;
+    L.line.dugCount = 1;
+    auto& p = L.goals;
+    p.count = 2;
+    p.hold = true;
+    p.goals[0].kind = Kind::Main;
+    p.goals[0].gx = L.objGridX; p.goals[0].gz = L.objGridZ;
+    p.goals[0].type = L.siteType;
+    std::snprintf(p.goals[0].name, sizeof p.goals[0].name, "%s", mission.sectorName[0] ? mission.sectorName : "the line");
+    p.goals[1].kind = Kind::Site;
+    p.goals[1].gx = place.gx; p.goals[1].gz = place.gz;
+    p.goals[1].type = place.type;
+    std::snprintf(p.goals[1].name, sizeof p.goals[1].name, "%s", place.name[0] ? place.name : siteName(place.type));
+}
+
 static objectives::Plan PlanObjectives(const ParsedBattle& pb, const BattleLayoutPreview& L, const DirectorOpOffer& sel,
                                        const dynamic::ActiveMission* dynM, const std::string& gameRoot) {
     if (L.defending || L.effectiveOpKind == 8) return {};
@@ -1952,22 +2003,10 @@ static objectives::Plan PlanObjectives(const ParsedBattle& pb, const BattleLayou
         if (type && theater.IsSiteCleared(gx, gz, type)) return;
         sites.push_back({type, gx, gz, name});
     };
-    for (const auto& m : marks) {
-        static constexpr struct { const char* kind; int type; } kinds[] = {
-            {"city", City}, {"town", Village}, {"crossing", Checkpoint}, {"airbase", Airfield}, {"sam", Sam},
-            {"depot", Depot}, {"industrial", Fuel}, {"ridge", Berms}};
-        int type = Position;
-        for (const auto& k : kinds) if (!std::strcmp(m.kind, k.kind)) type = k.type;
-        consider(type, m.gx, m.gz, m.name);
-    }
+    for (const auto& c : PlacesOnMap(marks, LoadWorldTowns(gameRoot, pb.world))) consider(c.type, c.gx, c.gz, c.name);
     // The LAN orders check needs a battle with an ammunition truck.
     if (campaign_worker::orders()) for (int k = 0; k < 16; ++k)
         consider(Position, r.objX + int(25 * std::cos(k * .3927f)), r.objZ + int(25 * std::sin(k * .3927f)), "");
-    for (const auto& t : LoadWorldTowns(gameRoot, pb.world)) {
-        bool named = false;
-        for (const auto& m : marks) named |= std::hypot(float(m.gx - t.gx), float(m.gz - t.gz)) < 8;
-        if (!named) consider(t.type, t.gx, t.gz, "");
-    }
     return objectives::plan(r, sites);
 }
 
@@ -2095,18 +2134,7 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     out.line = PlanStrongpoints(pb, out, sel.difficulty, sel.opKind, hasDyn ? dynM : nullptr, gameRoot);
     out.goals = PlanObjectives(pb, out, sel, hasDyn ? dynM : nullptr, gameRoot);
     std::snprintf(out.world, sizeof out.world, "%s", pb.world.c_str());
-    if (defending && out.line.dugCount) {
-        const auto& d = out.line.dug[0];
-        float nearest = 12;
-        for (const auto& t : LoadWorldTowns(gameRoot, pb.world)) {
-            const float apart = std::hypot(t.gx - d.x / 100, t.gz - d.z / 100);
-            if (t.type == 4 && apart < nearest) { nearest = apart; out.heldGridX = t.gx; out.heldGridZ = t.gz; }
-        }
-        std::snprintf(out.heldName, sizeof out.heldName, "Airfield");
-        for (const auto& m : LoadLandmarks(gameRoot, pb.world))
-            if (!std::strcmp(m.kind, "airbase") && std::hypot(float(m.gx - out.heldGridX), float(m.gz - out.heldGridZ)) < 8)
-                std::snprintf(out.heldName, sizeof out.heldName, "%s", m.name);
-    }
+    if (defending && hasDyn && effectiveOpKind != 8) PlanHoldGoals(out, sel, *dynM, gameRoot, pb.world);
     if (dynM) {
         std::snprintf(out.sectorName, sizeof out.sectorName, "%s", dynM->sectorName);
         std::snprintf(out.enemyFormation, sizeof out.enemyFormation, "%s", dynM->redName);
@@ -2449,6 +2477,12 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (g.kind != objectives::Kind::Site) continue;
         const int slot = objectives::callsign + objectives::perSite * siteCount++;
         placedInf.emplace_back(g.gx, g.gz);
+        if (layout.goals.hold) {
+            // The dug-in platoon is placed below. A SAM site or a depot has its own vehicles as well.
+            const int own = g.type == objectives::Sam ? 70 : g.type == objectives::Depot ? 67 : g.type == objectives::Fuel ? 69 : 0;
+            if (own) addPlt(own, g.gx, g.gz, attackHeading, 9, g.gx, g.gz, sel.difficulty == OP_DIFF_EASY ? 1 : 2, slot + 1);
+            continue;
+        }
         const int hdg = HeadingTo(float(finalObjX - g.gx), float(finalObjZ - g.gz));
         const bool easy = sel.difficulty == OP_DIFF_EASY, hard = sel.difficulty == OP_DIFF_HARD;
         const int armor = hard ? garrisonTankPid : 45;
@@ -2514,10 +2548,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             maxInf -= !t.friendly;
         }
         // Prefer villages/towns closer to the objective (and inside the 10 km box), never on top of player start.
+        // On a hold the airfields, SAM sites and depots go first: none of them stands empty before the line.
         struct InfCand { int distObj, gx, gz, type; };
+        const TheaterSlot& theaterNow = g_theaterStore.SyncForCampaign(snap);
         std::vector<InfCand> cands;
         for (const auto& tw : boxTowns) {
-            if (tw.type == 6) continue; // SAM sites already have dedicated defenders
+            if (tw.type == 6 && !defending) continue; // SAM sites already have dedicated defenders
+            if (MilitarySite(tw.type) && theaterNow.IsSiteCleared(tw.gx, tw.gz, tw.type)) continue;
             if (std::abs(tw.gx - finalBfX) > 36 || std::abs(tw.gz - finalBfZ) > 36) continue;
             const int dBlue2 = (tw.gx - finalBlueX) * (tw.gx - finalBlueX) + (tw.gz - finalBlueZ) * (tw.gz - finalBlueZ);
             if (dBlue2 < 12 * 12) continue; // keep >= 1.2 km clear of player spawn
@@ -2526,7 +2563,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             if (dObj2 < 3 * 3) continue; // objective center already has its own primary garrison
             cands.push_back({dObj2, tw.gx, tw.gz, tw.type});
         }
-        std::sort(cands.begin(), cands.end(), [](const InfCand& a, const InfCand& b) { return a.distObj < b.distObj; });
+        std::sort(cands.begin(), cands.end(), [&](const InfCand& a, const InfCand& b) {
+            const bool first = defending && MilitarySite(a.type), second = defending && MilitarySite(b.type);
+            return first != second ? first : a.distObj < b.distObj;
+        });
         int infAdded = 0;
         for (const auto& c : cands) {
             if (infAdded >= maxInf) break;
@@ -2619,7 +2659,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         const int gx = strongpoint::cell(d.x), gz = strongpoint::cell(d.z);
         addPlt(d.pid, gx, gz, HeadingTo(d.fx, d.fz), 6, gx, gz, sel.difficulty == OP_DIFF_EASY ? 1 : 2,
                objectives::callsign, "LOGIC: LOGIC_MAIN_DEFENSE");
-        LogPrintf("[DIRECTOR] %s is enemy held: platoon %d dug in at grid(%d,%d)\n", layout.heldName, d.pid, gx, gz);
+        // It belongs to the attacking unit, which feels every vehicle lost there.
+        if (dynamicBattle) manifest.add(dynamic::Side::Red, objectives::callsign, d.pid, true);
+        LogPrintf("[DIRECTOR] %s is enemy held: platoon %d dug in at grid(%d,%d)\n", layout.goals.goals[1].name, d.pid, gx, gz);
     }
     if (layout.line.trenchCount) LogPrintf("[STRONGPOINT] Manned %d map trench(es)\n", layout.line.trenchCount);
     if (layout.line.count)
@@ -3901,9 +3943,9 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         const auto& g = layout.goals.goals[i];
         char line[200];
         if (g.kind == objectives::Kind::Main)
-            std::snprintf(line, sizeof line, "   Objective %d - Clear %s, grid %d %d. Wins the battle%s.\n",
-                          i + 1, SanitizeOpordFont(g.name).c_str(), g.gx, g.gz,
-                          layout.goals.sites() ? (" and " + objectives::worth(layout.goals, i)).c_str() : "");
+            std::snprintf(line, sizeof line, "   Objective %d - %s %s, grid %d %d. Wins the battle%s.\n",
+                          i + 1, layout.goals.hold ? "Hold" : "Clear", SanitizeOpordFont(g.name).c_str(), g.gx, g.gz,
+                          layout.goals.sites() && !layout.goals.hold ? (" and " + objectives::worth(layout.goals, i)).c_str() : "");
         else if (g.kind == objectives::Kind::Bunkers)
             std::snprintf(line, sizeof line, "   Objective %d (optional) - Destroy the bunkers, grid %d %d.\n", i + 1, g.gx, g.gz);
         else
@@ -3919,12 +3961,8 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         goalLines += line;
     }
 
-    if (layout.heldGridX) {
-        char line[240];
-        std::snprintf(line, sizeof line, "   %s, grid %d %d, is in enemy hands. Expect a dug-in platoon there. Holding the line does not require it.\n",
-                      SanitizeOpordFont(layout.heldName).c_str(), layout.heldGridX, layout.heldGridZ);
-        goalLines += line;
-    }
+    if (layout.goals.hold)
+        goalLines += "   An enemy platoon is dug in at objective 2. Every vehicle you destroy there counts, even if you don't take it.\n";
 
     const bool isDefenseOrder = dynHold || (!hasDynMission && (sel.opKind == 6 || sel.opKind == 9));
 

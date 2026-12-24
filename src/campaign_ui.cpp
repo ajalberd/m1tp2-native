@@ -1280,14 +1280,22 @@ void Screen::details(Box b) {
             } else if (attack) {
                 if (sec.fortified) add(Enemy, p.red, fmt("Dug in %d/3", sec.fortified));
             } else {
-                add(Goals, p.gold, fmt("Hold %s", sec.name));
+                const auto* goals = plan && plan->goals.count ? &plan->goals : nullptr;
+                add(Goals, p.gold, goals ? fmt("Objective 1: Hold %s", sec.name) : fmt("Hold %s", sec.name));
+                if (goals) {
+                    const auto& g = goals->goals[1];
+                    const char* more = objectives::gain(g.type);
+                    const std::string ground = fmt("%d%% more ground", objectives::share(*goals, 1));
+                    add(Goals, p.gold, fmt("Objective 2 (optional): %s", g.name), more[0] ? ground + ", " + more : ground);
+                    add(Support, p.blue, "Ammo truck after objective 1", fmt("Ctrl+A, %d CP", spending::kResupplyCp));
+                }
                 if (plan) plan->line.describe(line, sizeof line, plan->intel());
                 if (line[0]) add(Support, p.blue, std::string("Your line: ") + line);
-                if (plan && plan->heldGridX) {
+                if (goals && plan->line.dugCount) {
                     int bays, nets;
                     bool tanks;
                     plan->line.armor(bays, nets, tanks);
-                    add(Enemy, p.red, fmt("%s is hostile", plan->heldName), plan->intel() < strongpoint::Plan::knownIntel ? "strength unknown" :
+                    add(Enemy, p.red, fmt("%s is hostile", goals->goals[1].name), plan->intel() < strongpoint::Plan::knownIntel ? "strength unknown" :
                         fmt("%d %s dug in", bays, tanks ? "tanks" : "IFVs"));
                 }
                 if (o.difficulty > OP_DIFF_EASY) {
@@ -2243,7 +2251,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
             point(bad, fmt("Your whole platoon was lost. The win stands, but nobody is left to hold %s%s.", place,
                            rep->finale ? ", so the war goes on" : ""));
         for (int i = 0; i < rep->goalCount; ++i) {
-            const std::string ground = fmt("%d%% of the ground", rep->goalShare[i]);
+            const std::string ground = fmt(rep->goalHold ? "%d%% more ground" : "%d%% of the ground", rep->goalShare[i]);
             if (i == rep->goalMain) {
                 if (victory && rep->goalShare[i] && rep->goalShare[i] < 100)
                     point(good, fmt("Objective %d, %s: taken, %s.", i + 1, rep->goalName[i], ground.c_str()));
@@ -2254,7 +2262,12 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
             const char* effect = objectives::effect(rep->goalType[i]);
             std::string gain = works ? "all destroyed" : victory ? ground : "clear";
             if (!works && effect[0]) gain += std::string(", ") + effect;
-            if (!done) point(p.muted, fmt("Objective %d, %s: not completed%s.", i + 1, name,
+            if (!done && rep->goalHold && rep->guardsHit) {
+                std::string won = victory && rep->guardGround ? fmt(", %d%% more ground", rep->guardGround) : std::string();
+                if (rep->goalCp) won += fmt(" and %d CP", rep->goalCp);
+                point(good, fmt("Objective %d, %s: not taken, but you destroyed %d of %d vehicles there%s.", i + 1, name,
+                                rep->guardsHit, rep->guards, won.c_str()));
+            } else if (!done) point(p.muted, fmt("Objective %d, %s: not completed%s.", i + 1, name,
                                           victory && !works ? fmt(", %s missed", ground.c_str()).c_str() : ""));
             else point(good, fmt("Objective %d, %s: %s, and %d CP.", i + 1, name,
                                  gain.c_str(), objectives::rewardCp));

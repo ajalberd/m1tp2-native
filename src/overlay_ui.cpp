@@ -669,7 +669,8 @@ static void DrawBattleOpToast(int winW, const DirectorOpInfo& op, float alpha) {
         for (int i = 0; i < objectives::planned.count; ++i) {
             const auto& g = objectives::planned.goals[i];
             const bool done = objectives::now.done[i];
-            ImGui::TextColored(done ? ImVec4(0.45f, 0.95f, 0.58f, 1.0f) : ImVec4(1.0f, 0.86f, 0.45f, 1.0f), "%d  %s%s", i + 1,
+            ImGui::TextColored(done ? ImVec4(0.45f, 0.95f, 0.58f, 1.0f) : ImVec4(1.0f, 0.86f, 0.45f, 1.0f), "%d  %s%s%s", i + 1,
+                               objectives::planned.hold && g.kind == objectives::Kind::Main ? "Hold " : "",
                                g.kind == objectives::Kind::Bunkers ? "Bunkers" : g.name,
                                done ? "   DONE" : g.kind == objectives::Kind::Main ? "" : " (optional)");
         }

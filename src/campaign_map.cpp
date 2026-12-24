@@ -1486,18 +1486,6 @@ static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Proje
         dl->AddText(ImGui::GetFont(), font, {x, y}, dark ? color : pale, label);
     };
     const Color paleRed = rgb(0xff8f86), paleBlue = rgb(0x9fd0ff);
-    // An airfield in enemy hands on a hold. Known from the start, whatever the intel on its garrison.
-    if (L.heldGridX) {
-        const ImVec2 at = toPx(L.heldGridX * .1f, L.heldGridZ * .1f);
-        const float r = pxPerKm * .5f;
-        dl->AddCircleFilled(at, r, alpha(enemy, 30), 36);
-        dl->AddCircle(at, r, backing, 36, 4.5f);
-        dl->AddCircle(at, r, enemy, 36, 2.2f);
-        char label[72];
-        std::snprintf(label, sizeof label, "%s - HOSTILE", L.heldName);
-        for (char* c = label; *c; ++c) *c = char(std::toupper(static_cast<unsigned char>(*c)));
-        place(at, r + 8, label, enemy, paleRed);
-    }
     for (int i = 0; i < L.line.count; ++i) {
         const auto& post = L.line.posts[i];
         auto at = [&](float u, float v) {
@@ -1827,7 +1815,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View
                          : (L.siteType == 9) ? " (CHKPT)"
                          : (L.siteType == 10) ? " (BERMS)" : "";
     char objLbl[64];
-    if (L.goals.count) std::snprintf(objLbl, sizeof objLbl, "MAIN%s", siteName);
+    if (L.goals.count) std::snprintf(objLbl, sizeof objLbl, "%s%s", L.goals.hold ? "HOLD" : "MAIN", siteName);
     else std::snprintf(objLbl, sizeof objLbl, "OBJ %04d %04d%s", L.objGridX, L.objGridZ, siteName);
     ImVec2 ots = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, objLbl);
     float olx = std::clamp(objP.x - ots.x * 0.5f, mapPos.x + 8.f, mapEnd.x - ots.x - 12.f);
@@ -1840,7 +1828,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View
     labels.push_back({mapPos.x, mapEnd.y - lblSz - 20, mapPos.x + size.x * .3f, mapEnd.y});
     labels.push_back({mapEnd.x - lblSz * 15, mapEnd.y - lblSz - 14, mapEnd.x, mapEnd.y});
     ImVec2 siteAt[objectives::maxGoals]{};
-    char siteText[objectives::maxGoals][48]{};
+    char siteText[objectives::maxGoals][56]{};
     for (int i = 0; i < L.goals.count; ++i) {
         const auto& g = L.goals.goals[i];
         const ImVec2 at = toPx(g.gx * .1f, g.gz * .1f);
@@ -1848,7 +1836,7 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View
         labels.push_back({at.x - half, at.y - half, at.x + half, at.y + half});
         if (g.kind != objectives::Kind::Site) continue;
         if (std::abs(at.x - objP.x) < objR * 2.5f) oly = at.y < objP.y ? objP.y + objR + 5.f : objP.y - objR - ots.y - 9.f;
-        std::snprintf(siteText[i], sizeof siteText[i], "%s", g.name);
+        std::snprintf(siteText[i], sizeof siteText[i], "%s%s", g.name, L.goals.hold ? " - HOSTILE" : "");
         for (char* c = siteText[i]; *c; ++c) *c = char(std::toupper(static_cast<unsigned char>(*c)));
         const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, siteText[i]);
         siteAt[i] = {std::clamp(at.x - ts.x * .5f, mapPos.x + 8.f, mapEnd.x - ts.x - 12.f),
@@ -1910,6 +1898,9 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View
     ImVec2 sts = ImGui::GetFont()->CalcTextSizeA(lblSz, FLT_MAX, 0.f, startLbl);
     float slx = std::clamp(blueP.x - sts.x * 0.5f, mapPos.x + 8.f, mapEnd.x - sts.x - 12.f);
     float sly = blueP.y - bh - sts.y - 7.f;
+    // On a hold the start is next to the objective. Keep clear of its number.
+    if (const float r = lblSz * .72f + 6; L.goals.count && objP.x > slx - r && objP.x < slx + sts.x + r && objP.y > sly - r && objP.y < sly + sts.y + r)
+        slx = std::clamp(objP.x <= blueP.x ? objP.x + r : objP.x - r - sts.x, mapPos.x + 8.f, mapEnd.x - sts.x - 12.f);
     if (onMap(blueP, 0, 0)) {
         dl->AddRectFilled({slx - 4, sly - 2}, {slx + sts.x + 4, sly + sts.y + 2}, rgb(0x141814, 210), 2.f);
         dl->AddText(ImGui::GetFont(), lblSz, {slx, sly}, blue, startLbl);

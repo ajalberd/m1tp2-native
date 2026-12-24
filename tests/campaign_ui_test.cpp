@@ -423,7 +423,23 @@ int main(int argc, char** argv) {
                           Shot{1920, 1080, campaign_ui::FieldMap, "update_iraq_paper.bmp"},
                           Shot{1920, 1080, campaign_ui::Atlas, "update_iraq_atlas.bmp"},
                           Shot{1280, 720, campaign_ui::Classic1998, "update_goals_720.bmp"},
-                          Shot{1920, 1080, campaign_ui::Classic1998, "update_goals.bmp"}}) {
+                          Shot{1920, 1080, campaign_ui::Classic1998, "update_goals.bmp"},
+                          Shot{1280, 720, campaign_ui::Classic1998, "update_hold_damaged.bmp"},
+                          Shot{1280, 720, campaign_ui::Classic1998, "update_hold_taken.bmp"}}) {
+            if (std::strstr(shot.name, "hold")) { // a hold, with the garrison ahead shot up or taken
+                const bool taken = std::strstr(shot.name, "taken");
+                r.opKind = 2;
+                r.goalCount = 2; r.goalMain = 0; r.goalHold = true; r.platoonLost = false;
+                r.goalKind[0] = uint8_t(objectives::Kind::Main);
+                r.goalKind[1] = uint8_t(objectives::Kind::Site);
+                r.goalType[1] = objectives::Airfield;
+                r.goalDone[0] = true; r.goalDone[1] = taken;
+                r.goalShare[0] = 100; r.goalShare[1] = objectives::holdBonus;
+                r.guards = 4; r.guardsHit = taken ? 4 : 3; r.guardGround = 11;
+                r.goalCp = taken ? objectives::rewardCp : objectives::damageCp;
+                std::strcpy(r.goalName[0], "73 Easting");
+                std::strcpy(r.goalName[1], "Safwan Airstrip");
+            }
             if (std::strstr(shot.name, "goals")) { // an attack with three objectives, two of them done
                 r.opKind = 3;
                 r.goalCount = 3; r.goalMain = 1; r.goalCp = 3;
@@ -660,17 +676,20 @@ int main(int argc, char** argv) {
         for (auto& m : iraq.missions) if (m.valid && m.sectorIdx == 7) { m.opKind = 2; std::strcpy(m.title, "Hold 73 Easting"); }
         render(1280, 720, "iraq_hold");
         // An enemy platoon at an airfield ahead of the line. Its strength needs intel, the fact does not.
-        L.heldGridX = L.blueGridX + 20; L.heldGridZ = L.blueGridZ + 8;
-        std::strcpy(L.heldName, "Safwan Airstrip");
+        const int fieldX = L.blueGridX + 20, fieldZ = L.blueGridZ + 8;
+        L.goals.count = 2; L.goals.hold = true;
+        L.goals.goals[0] = {objectives::Kind::Main, L.objGridX, L.objGridZ, 0, false, "73 Easting"};
+        L.goals.goals[1] = {objectives::Kind::Site, fieldX, fieldZ, objectives::Airfield, false, "Safwan Airstrip"};
         L.line.dugCount = 1;
-        L.line.dug[0] = {(L.heldGridX + 3) * 100.f, (L.heldGridZ - 7) * 100.f, -.86f, -.51f, 4, 4, 4, true, 39};
+        L.line.dug[0] = {(fieldX + 3) * 100.f, (fieldZ - 7) * 100.f, -.86f, -.51f, 4, 4, 4, true, 39};
         render(1280, 720, "iraq_hold_airfield");
         L.intelConfidencePct = 45;
         for (auto& m : iraq.missions) if (m.valid) m.intelConfidence = 45;
         render(1280, 720, "iraq_hold_airfield_unscouted");
         L.intelConfidencePct = 80;
         for (auto& m : iraq.missions) if (m.valid) m.intelConfidence = 80;
-        L.heldGridX = L.heldGridZ = L.line.dugCount = 0;
+        L.line.dugCount = 0;
+        L.goals = {};
         render(1280, 1700, "iraq_hold_tall");
         click(100, 685);
         {

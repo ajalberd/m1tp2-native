@@ -58,8 +58,8 @@ std::string nextText() {
 void announce(int i) {
     const auto& g = planned.goals[i];
     std::string text = "Objective " + std::to_string(i + 1) + " complete: ";
-    if (g.kind == Kind::Main) text += std::string(g.name) + " taken. Mission won" +
-        (planned.sites() ? ", " + worth(planned, i) : std::string()) + ".";
+    if (g.kind == Kind::Main) text += std::string(g.name) + (planned.hold ? " held. Mission won" : " taken. Mission won") +
+        (planned.sites() && !planned.hold ? ", " + worth(planned, i) : std::string()) + ".";
     else if (g.kind == Kind::Bunkers) text += "bunkers destroyed.";
     else text += std::string(g.name) + " clear, " + worth(planned, i) + ".";
     if (now.all(planned)) text += "\nAll objectives complete.";
@@ -75,6 +75,16 @@ void announce(int i) {
     // Let the game offer the way out soon after the last one.
     if (now.all(planned)) mem<unsigned>(kNextCheck) = mem<unsigned>(addr::g_GameTicks) + 400;
 }
+// Shooting the garrison up counts, even if nobody drives there.
+void announceDamage() {
+    for (int i = 0; i < planned.count; ++i) if (planned.goals[i].kind == Kind::Site && !now.done[i]) {
+        char text[160];
+        std::snprintf(text, sizeof text, "%s: %d of %d vehicles destroyed, %d CP.\nDestroy the rest and drive there to take it.",
+                      planned.goals[i].name, now.hit, now.garrison, damageCp);
+        OverlayShowToast(text, 8000);
+        LogPrintf("[OBJECTIVES] %s: garrison %d/%d destroyed\n", planned.goals[i].name, now.hit, now.garrison);
+    }
+}
 void complete(int i) {
     now.done[i] = true;
     if (planned.goals[i].kind == Kind::Main) now.banked = true;
@@ -83,17 +93,22 @@ void complete(int i) {
 // The host scores a co-op battle.
 bool follower() { return NetLanSessionActive() && !NetLanIsHost(); }
 void check() {
-    int dead = 0, total = 0, enemies = 0;
+    int dead = 0, total = 0, enemies = 0, guards = 0, guardsLeft = 0;
     vehicles([&](uint32_t p, bool blue, bool alive) {
         if (blue) return;
         enemies += alive;
         const int slot = mem<int>(p + 0x17c);
-        if (slot >= callsign && slot < callsign + perSite * maxGoals) return;
+        if (slot >= callsign && slot < callsign + perSite * maxGoals) { ++guards; guardsLeft += alive; return; }
         ++total;
         dead += !alive;
     });
     // The enemy spawns over the first moments.
     if (!total) return;
+    const bool half = now.halved();
+    if (planned.hold) {
+        now.garrison = std::max(now.garrison, guards);
+        now.hit = now.garrison - guardsLeft;
+    }
     for (int i = 0; i < planned.count; ++i) {
         if (now.done[i]) continue;
         const auto& g = planned.goals[i];
@@ -101,10 +116,11 @@ void check() {
         if (g.kind == Kind::Bunkers) won |= strongpoint::cleared();
         else {
             const auto c = look(g);
-            won |= g.kind == Kind::Main ? mainTaken(c.inside, dead, total) : !c.inside && c.ours;
+            won |= g.kind == Kind::Main ? mainTaken(c.inside, dead, total) : !c.inside && c.ours && !(planned.hold && guardsLeft);
         }
         if (won) complete(i);
     }
+    if (now.halved() && !half) announceDamage();
 }
 void score(bool final) {
     reinterpret_cast<void(__cdecl*)()>(kScore)();
@@ -176,6 +192,7 @@ void follow(const Plan& plan, const Progress& progress) {
     planned = plan;
     now = progress;
     for (int i = 0; known && i < plan.count; ++i) if (now.done[i] && !before.done[i]) announce(i);
+    if (known && now.halved() && !before.halved()) announceDamage();
 }
 
 void frame() {

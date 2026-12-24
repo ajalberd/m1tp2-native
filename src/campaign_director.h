@@ -186,9 +186,7 @@ struct BattleLayoutPreview {
     char landmarkName[48] = {};
     char landmarkBonus[112] = {};
     strongpoint::Plan line{};        // prepared enemy positions on the approach
-    objectives::Plan goals{};        // numbered objectives of an attack
-    int  heldGridX = 0, heldGridZ = 0; // on a hold: an airfield ahead of the line with an enemy platoon, 0 = none
-    char heldName[48] = {};
+    objectives::Plan goals{};        // numbered objectives
     int intel() const { return intelConfidencePct > 0 ? intelConfidencePct : 75; }
 };
 

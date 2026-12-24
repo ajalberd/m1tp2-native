@@ -123,6 +123,10 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
     int burned = battle.fuelBurned;
     rep.goalCount = uint8_t(battle.goals.count);
     rep.goalMain = uint8_t(std::max(0, battle.goals.main()));
+    rep.goalHold = battle.goals.hold;
+    rep.guards = uint8_t(std::clamp(battle.progress.garrison, 0, 255));
+    rep.guardsHit = uint8_t(std::clamp(battle.progress.hit, 0, int(rep.guards)));
+    rep.guardGround = uint8_t(objectives::damaged(battle.progress, objectives::holdDamage));
     for (int i = 0; i < battle.goals.count; ++i) {
         const auto& g = battle.goals.goals[i];
         rep.goalDone[i] = battle.progress.done[i];
@@ -130,12 +134,19 @@ inline Resolution resolveOperation(DynamicCampaignSlot& s, const ActiveMission& 
         rep.goalType[i] = uint8_t(g.type);
         rep.goalShare[i] = uint8_t(objectives::share(battle.goals, i));
         std::snprintf(rep.goalName[i], sizeof rep.goalName[i], "%s", g.name);
-        if (!rep.goalDone[i] || g.kind == objectives::Kind::Main) continue;
+        if (g.kind == objectives::Kind::Main) continue;
+        if (!rep.goalDone[i]) {
+            if (!battle.goals.hold) continue;
+            // A garrison that was only shot up. A win counts it in the ground gained.
+            if (battle.progress.halved()) rep.goalCp += objectives::damageCp;
+            if (!victory) sec.control = uint8_t(std::min(100, sec.control + objectives::damaged(battle.progress, siteControl / 2)));
+            continue;
+        }
         rep.goalCp += objectives::rewardCp;
         if (g.type == objectives::Fuel) burned += fuel::kSite;
         const bool target = g.type == objectives::Sam || g.type == objectives::Depot ||
                             g.type == objectives::Fuel || g.type == objectives::Airfield;
-        if (!victory && g.kind == objectives::Kind::Site && !target) sec.control = uint8_t(std::min(100, sec.control + siteControl));
+        if (!victory && g.kind == objectives::Kind::Site && (!target || battle.goals.hold)) sec.control = uint8_t(std::min(100, sec.control + siteControl));
     }
     rep.fuelBurned = int16_t((s.ledger.burn(Side::Red, burned) + 5) / 10);
     for (Side side : {Side::Blue, Side::Red}) s.ledger.burn(side, fuel::kBattle);

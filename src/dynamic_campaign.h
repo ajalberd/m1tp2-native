@@ -79,6 +79,8 @@ struct LastBattleReport {
     uint8_t goalKind[3]{}, goalType[3]{}; // objectives::Kind and objectives::Site
     char    goalName[3][40]{};
     int16_t goalCp = 0;
+    bool    goalHold = false;     // a hold: the other goal is the enemy garrison ahead of the line
+    uint8_t guards = 0, guardsHit = 0, guardGround = 0; // its vehicles, those destroyed, and what that adds to a win
     uint8_t goalShare[3]{};       // percentage of the ground each one was worth
     bool    platoonLost = false;  // the win stands, but nobody was left to hold the sector
     bool    finale = false;
