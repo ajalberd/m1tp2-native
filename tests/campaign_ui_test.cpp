@@ -659,6 +659,18 @@ int main(int argc, char** argv) {
         assert(L.line.friendly && L.line.count == 2 && L.line.ownNets());
         for (auto& m : iraq.missions) if (m.valid && m.sectorIdx == 7) { m.opKind = 2; std::strcpy(m.title, "Hold 73 Easting"); }
         render(1280, 720, "iraq_hold");
+        // An enemy platoon at an airfield ahead of the line. Its strength needs intel, the fact does not.
+        L.heldGridX = L.blueGridX + 20; L.heldGridZ = L.blueGridZ + 8;
+        std::strcpy(L.heldName, "Safwan Airstrip");
+        L.line.dugCount = 1;
+        L.line.dug[0] = {(L.heldGridX + 3) * 100.f, (L.heldGridZ - 7) * 100.f, -.86f, -.51f, 4, 4, 4, true, 39};
+        render(1280, 720, "iraq_hold_airfield");
+        L.intelConfidencePct = 45;
+        for (auto& m : iraq.missions) if (m.valid) m.intelConfidence = 45;
+        render(1280, 720, "iraq_hold_airfield_unscouted");
+        L.intelConfidencePct = 80;
+        for (auto& m : iraq.missions) if (m.valid) m.intelConfidence = 80;
+        L.heldGridX = L.heldGridZ = L.line.dugCount = 0;
         render(1280, 1700, "iraq_hold_tall");
         click(100, 685);
         {

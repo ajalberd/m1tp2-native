@@ -1568,6 +1568,87 @@ void checkBailout() {
     for (float t=0,last=0;t<14;t+=.1f) { const float d=cam::along(t); assert(d>=last && d-last<.8f && d<=24); last=d; }
     assert(cam::along(2)==0 && cam::along(12)==24);
 }
+// An airfield in front of a hold has a dug-in enemy platoon, the same on the map and in the battle file.
+static void checkHeldAirfield(const std::filesystem::path& game) {
+    using namespace m1;
+    using dynamic::chosen;
+    const auto mode=g_cfg.campaignMode;
+    const auto was=chosen;
+    const auto parsed=g_parsed;
+    const int offer=g_board.selectedIdx;
+    g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
+    dynamic::enemyPlatoons=5;
+    std::filesystem::create_directories("held/Game");
+    std::filesystem::create_directories("held/World/poland");
+    const auto built=game/"mods/populated_worlds/World/poland/objects.txt"; // the stock map has no airfield here
+    if (!game.empty() && std::filesystem::exists(built)) {
+        std::filesystem::copy_file(game/"World/poland/terrain.dat","held/World/poland/terrain.dat");
+        std::filesystem::copy_file(built,"held/World/poland/objects.txt");
+    } else assert(WriteTextFile("held/World/poland/objects.txt","TOWN 4 92100 122400\nTOWN 1 90700 124800\n"));
+    assert(WriteTextFile("held/World/poland/landmarks.txt","1|airbase|921|1224|Sadkow Airstrip|Test\n"));
+    chosen={};
+    chosen.valid=true;
+    chosen.gx=907; chosen.gz=1248;
+    chosen.opKind=2;
+    chosen.owner=0;
+    chosen.intel=80;
+    std::snprintf(chosen.sectorName,sizeof chosen.sectorName,"Radom City");
+    g_parsed.world="poland";
+    for (int i=0;i<g_board.offerCount;++i) for (int side : {1,-1}) for (int wing : {-60,0,60}) {
+        // The enemy comes from the north-east, over the airfield, or from the other side.
+        chosen.axisX=int16_t(side*(140+wing)); chosen.axisZ=int16_t(side*(-240+wing));
+        CampaignDirectorSelectOffer(i);
+        const auto& sel=g_board.offers[g_board.selectedIdx];
+        const auto aimed=AimBattle(g_parsed,sel,&chosen,"held");
+        BattleLayoutPreview L{};
+        assert(ComputeBattleLayout(aimed,sel,g_board.isDefense,&chosen,"held",L) && L.defending);
+        const double h=L.blueHdgDeg/57.29577951,fx=-std::sin(h),fz=-std::cos(h);
+        if (side*((921-L.blueGridX)*fx+(1224-L.blueGridZ)*fz)<0) continue; // which side the enemy is on is the layout's choice
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","held"));
+        const auto text=ReadTextFile(g_cachedRedirect);
+        int posts=0;
+        for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
+            int pid,x,z,hdg,form,tx,tz,skill,slot;
+            assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&hdg,&form,&tx,&tz,&skill,&slot)==9);
+            if (IsBluePlatoonId(pid)) continue;
+            if (slot!=objectives::callsign) {
+                // The attack does not start on top of it.
+                if (L.line.dugCount && pid!=98) assert(std::hypot(x-L.line.dug[0].x/100,z-L.line.dug[0].z/100)>=3.9);
+                continue;
+            }
+            ++posts;
+            const auto& d=L.line.dug[0];
+            assert(L.line.dugCount==1 && x==strongpoint::cell(d.x) && z==strongpoint::cell(d.z) && x==tx && z==tz && pid==d.pid);
+            assert(std::hypot(x-L.blueGridX,z-L.blueGridZ)>=20 && std::hypot(x-921,z-1224)>=6 && std::hypot(x-921,z-1224)<=10);
+            assert((x-L.blueGridX)*fx+(z-L.blueGridZ)*fz>14 && d.fx*(L.blueGridX-x)+d.fz*(L.blueGridZ-z)>0);
+            assert(d.vehicles>=3 && d.bays==d.vehicles && (sel.difficulty==OP_DIFF_EASY ? pid==45 : pid<=42));
+            assert(text.compare(text.find('\n',at)+1,26,"LOGIC: LOGIC_MAIN_DEFENSE\r")==0);
+        }
+        assert(strongpoint::planned.dugCount==L.line.dugCount);
+        assert(posts==(side>0) && (L.heldGridX==921)==(side>0) && L.line.friendly);
+        char cover[96];
+        L.line.describeCover(cover,sizeof cover,80);
+        assert((std::strstr(cover,"dug in")!=nullptr)==(side>0) && (std::strstr(cover,"at the airfield")!=nullptr)==(side>0));
+        if (side>0) {
+            assert(!std::strcmp(L.heldName,"Sadkow Airstrip") && L.heldGridZ==1224);
+            std::printf("Hold: start %d,%d heading %d, outpost %d x %d at %.0f,%.0f\n",L.blueGridX,L.blueGridZ,L.blueHdgDeg,
+                        L.line.dug[0].vehicles,L.line.dug[0].pid,L.line.dug[0].x/100,L.line.dug[0].z/100);
+        }
+    }
+    // An attack on the same ground has no outpost, and its orders say nothing of one.
+    chosen.opKind=0;
+    BattleLayoutPreview L{};
+    const auto& sel=g_board.offers[g_board.selectedIdx];
+    assert(ComputeBattleLayout(AimBattle(g_parsed,sel,&chosen,"held"),sel,g_board.isDefense,&chosen,"held",L));
+    assert(L.defending || !L.heldGridX);
+    CampaignDirectorSelectOffer(offer);
+    g_parsed=parsed;
+    chosen=was;
+    g_cfg.campaignMode=mode;
+    dynamic::enemyPlatoons=0;
+    strongpoint::planned={};
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -1669,6 +1750,7 @@ int main(int argc,char** argv) {
     assert(preview.effectiveOpKind == 6 && preview.defending);
     checkAirOperations();
     checkBattlefieldLayout();
+    checkHeldAirfield(game);
     checkStrongpoints();
     checkFinalBattle();
     for (int i=0;i<3;++i) {

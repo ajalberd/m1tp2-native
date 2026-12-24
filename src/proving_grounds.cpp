@@ -64,7 +64,7 @@ const char* unitName(uint32_t p) {
 }
 
 unsigned autoSeconds;
-bool testFires, testDrive, testSabot, sabotFired, holdBlue;
+bool testFires, testBail, testDrive, testSabot, sabotFired, holdBlue;
 unsigned driveStep;
 int testAlly;
 bool testCampaign, testBattle, coverPlaced;
@@ -277,6 +277,7 @@ void initWorker() {
     testSabot=GetEnvironmentVariableA("M1TP2_RANGE_SABOT",nullptr,0)!=0;
     testDrive=GetEnvironmentVariableA("M1TP2_RANGE_DRIVE",nullptr,0)!=0;
     testFires=GetEnvironmentVariableA("M1TP2_RANGE_FIRES",nullptr,0)!=0;
+    testBail=GetEnvironmentVariableA("M1TP2_RANGE_BAIL",nullptr,0)!=0;
     g_cfg.fullscreen = g_cfg.vsync = false;
     g_cfg.skipIntro = g_cfg.disableJoystick = true;
     g_cfg.windowWidth = 1280;
@@ -810,6 +811,14 @@ void onFrame() {
             } else mem<unsigned>(p+0x98)=mem<unsigned>(p+0x4c);
         });
     }
+    // The enemy crews get out while they fight, then the player's own tank burns, protected or not.
+    if (testBail && elapsed>=1500) {
+        testBail=false;
+        vehicles([](uint32_t p,uint32_t td) {
+            if ((mem<unsigned>(td+0x30)&0xc000)==0x4000) damage::drill(mem<unsigned>(p),damage::Fire::None,true);
+        });
+        damage::drill(mem<unsigned>(addr::g_PlayerVehicleId),damage::Fire::Contained,false);
+    }
     if (testDrive && driveStep<4 && elapsed>=200+driveStep*550) {
         // Two presses in the same pump expose overwritten movement orders.
         constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_N,SDL_SCANCODE_S,SDL_SCANCODE_N};
@@ -1087,6 +1096,47 @@ void menuItem() {
         ImGui::MenuItem("Range", nullptr, &panel);
 }
 
+// The enemy nearest to the player's line of fire, for the buttons that act on one vehicle.
+static uint32_t drillTarget(uint32_t player) {
+    uint32_t best=0;
+    double least=1e9;
+    if (player) vehicles([&](uint32_t p,uint32_t td) {
+        if (!mem<uint8_t>(td+0x30) || (mem<unsigned>(td+0x30)&0xc000)!=0x4000) return;
+        const double dx=mem<int>(player+0x40)-mem<int>(p+0x40), dz=mem<int>(player+0x48)-mem<int>(p+0x48);
+        const auto to=uint32_t(int64_t(std::atan2(dx,dz)*(4294967296./6.28318530718)));
+        const double off=std::abs(double(int32_t(to-mem<uint32_t>(player+0x78))));
+        if (off<least) { least=off; best=p; }
+    });
+    return best;
+}
+static void drillControls() {
+    static int kind=0;
+    constexpr damage::Fire fires[]={damage::Fire::Contained,damage::Fire::Evacuate,damage::Fire::BurnOut,damage::Fire::CookOff};
+    const auto player=object(mem<unsigned>(addr::g_PlayerVehicleId)), target=drillTarget(player);
+    const uint32_t own=player ? mem<unsigned>(player) : 0, enemy=target ? mem<unsigned>(target) : 0;
+    ImGui::SeparatorText("Fires and bail-outs");
+    if (!damage::enabled()) { ImGui::TextDisabled("Needs Enhanced Damage."); return; }
+    if (target) ImGui::Text("Enemy nearest your sight: %s, %.0f m",unitName(target),
+        std::hypot(mem<int>(target+0x40)-mem<int>(player+0x40),mem<int>(target+0x48)-mem<int>(player+0x48))/256.);
+    else ImGui::TextDisabled("No enemy vehicle left.");
+    ImGui::SetNextItemWidth(220);
+    ImGui::Combo("##fireKind",&kind,"Crew puts it out\0Crew bails out\0Burns out\0Ammunition cooks off\0");
+    ImGui::BeginDisabled(!enemy || !damage::canDrill(enemy));
+    if (ImGui::Button("Enemy on fire")) damage::drill(enemy,fires[kind],false);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    const auto crew=tankData(player);
+    ImGui::BeginDisabled(!crew || !mem<uint8_t>(crew+0x30) || !damage::canDrill(own));
+    if (ImGui::Button("My tank on fire")) damage::drill(own,fires[kind],false);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!enemy || !damage::canDrill(enemy));
+    if (ImGui::Button("Enemy crew bails out")) damage::drill(enemy,damage::Fire::None,true);
+    ImGui::EndDisabled();
+    ImGui::TextDisabled(NetLanSessionActive() && !NetLanIsHost() ? "Only the host can do this to the enemy." :
+                                                                   "Works on protected vehicles too. Close F12 to watch.");
+}
+
 void draw(bool menu, int width, int height) {
     if (loading()) {
         const char* text = "Practice range";
@@ -1190,6 +1240,7 @@ void draw(bool menu, int width, int height) {
             if (ImGui::Button("Rearm")) { rearm(); record("rearm"); }
             ImGui::SameLine();
             if (ImGui::Button("Clear feed")) clearHistory();
+            drillControls();
             if (session) ImGui::TextDisabled(guest ? "You can leave and come back while the range is open." : "Everyone returns to the Waiting Room. Press START for the next setup.");
         }
         ImGui::SeparatorText("Impact history");

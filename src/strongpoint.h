@@ -31,6 +31,7 @@ struct Dug {
     int vehicles = 0;       // zero when no site was found
     int bays = 0, nets = 0; // how many have a revetment, and how many of those a net
     bool tanks = false;
+    int pid = 0;            // the platoon type, for an outpost that is not part of the formation
 };
 // A trench from the map file with an infantry squad in it.
 struct Trench {
@@ -115,10 +116,11 @@ struct Plan {
         for (int i=0;i<trenchCount;i++) held += !trenches[i].friendly;
         out[0] = 0;
         if (!bays && !held) return;
-        if (intel<knownIntel) { std::snprintf(out,cap,bays ? "Dug-in armor suspected near the objective" : "Trenches may be manned"); return; }
+        if (intel<knownIntel) { std::snprintf(out,cap,bays ? friendly ? "Dug-in armor suspected at the airfield" : "Dug-in armor suspected near the objective" : "Trenches may be manned"); return; }
         int n = 0;
         if (bays) n = std::snprintf(out,cap,"%d %s dug in",bays,tanks ? "tanks" : "vehicles");
         if (nets) n += std::snprintf(out+n,cap-n,nets==bays ? " under nets" : ", %d under nets",nets);
+        if (bays && friendly) n += std::snprintf(out+n,cap-n," at the airfield");
         if (held) std::snprintf(out+n,cap-n,"%s%d manned trench%s",n ? ", " : "",held,held==1 ? "" : "es");
     }
     // Text for the briefing and the overview. Weak intel hides the weapons.

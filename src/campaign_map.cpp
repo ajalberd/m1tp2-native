@@ -1486,6 +1486,18 @@ static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Proje
         dl->AddText(ImGui::GetFont(), font, {x, y}, dark ? color : pale, label);
     };
     const Color paleRed = rgb(0xff8f86), paleBlue = rgb(0x9fd0ff);
+    // An airfield in enemy hands on a hold. Known from the start, whatever the intel on its garrison.
+    if (L.heldGridX) {
+        const ImVec2 at = toPx(L.heldGridX * .1f, L.heldGridZ * .1f);
+        const float r = pxPerKm * .5f;
+        dl->AddCircleFilled(at, r, alpha(enemy, 30), 36);
+        dl->AddCircle(at, r, backing, 36, 4.5f);
+        dl->AddCircle(at, r, enemy, 36, 2.2f);
+        char label[72];
+        std::snprintf(label, sizeof label, "%s - HOSTILE", L.heldName);
+        for (char* c = label; *c; ++c) *c = char(std::toupper(static_cast<unsigned char>(*c)));
+        place(at, r + 8, label, enemy, paleRed);
+    }
     for (int i = 0; i < L.line.count; ++i) {
         const auto& post = L.line.posts[i];
         auto at = [&](float u, float v) {

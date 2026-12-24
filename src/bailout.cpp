@@ -42,7 +42,8 @@ void leave(uint32_t vehicle, int type, unsigned crew, bool burning) {
     if (parties.size() >= most) parties.erase(parties.begin());
     Party p;
     p.vehicle = vehicle; p.unit = type; p.crew = crew; p.burning = burning;
-    p.start = mem<uint32_t>(addr::g_GameTicks);
+    p.start = p.seen = mem<uint32_t>(addr::g_GameTicks);
+    p.was = place(find(vehicle));
     parties.push_back(p);
     action_cam::spare(vehicle);
 }
@@ -56,8 +57,14 @@ void frame() {
             continue;
         }
         // Nobody jumps before the vehicle has stopped.
-        const float speed = std::hypot(mem<int>(p + 0x58) / 256.f, mem<int>(p + 0x60) / 256.f);
-        if (!data(p) || (speed > .4f && now - party.start < 600)) continue;
+        // The velocity fields of a dead vehicle are not kept up, so go by the ground it covers.
+        const Vec at = place(p);
+        if (now - party.seen >= 25) {
+            party.rolling = std::hypot(at.x - party.was.x, at.z - party.was.z) > .1f;
+            party.was = at;
+            party.seen = now;
+        }
+        if (!data(p) || (party.rolling && now - party.start < 600)) continue;
         const Frame hull = crewman::hullFrame(p);
         party.west = (mem<uint32_t>(data(p) + 0x30) & 0xc000) == 0x8000;
         const float turret = float(int32_t(mem<uint32_t>(p + 0x78) - mem<uint32_t>(p + 0x4c)) * (6.28318530718 / 4294967296.));

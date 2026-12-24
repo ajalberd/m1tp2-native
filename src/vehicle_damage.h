@@ -38,6 +38,10 @@ void requestBailOut();
 void requestTrackRepair();
 void noteMpatShell(unsigned shellId, unsigned shooterId);
 void testFire(unsigned vehicle,Fire kind);
+// Practice range: a fire, or with bail the crew gets out, on a vehicle this PC runs. Protection
+// from hits stays on, but does not put this fire out.
+bool canDrill(uint32_t id);
+void drill(uint32_t id,Fire kind,bool bail);
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);
 // Campaign autopilot only: trigger native vehicle destruction via 0x408FC0.

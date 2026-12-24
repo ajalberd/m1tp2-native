@@ -20,6 +20,9 @@ struct Party {
     int unit = 0;
     unsigned crew = 0;           // one bit per seat, the men who are alive
     bool set = false, burning = false, west = false;
+    Vec was{};                     // where the vehicle stood a moment ago, to see whether it still rolls
+    uint32_t seen = 0;
+    bool rolling = true;
     Vec run{};                     // the way they take
     uint32_t aim[2]{};           // turret and gun stay where the crew left them
     std::vector<Man> men;

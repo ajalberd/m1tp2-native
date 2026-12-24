@@ -69,7 +69,27 @@ def summarize(path, observer=None):
     return result
 
 
-def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None, sight=False, sabot=False, facing=None):
+def bail_report(log, native):
+    """What the wrecks do after their crews have left, and how soon the crews climbed out."""
+    with log.open(encoding="cp1252", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    out = {}
+    text = native.read_text(encoding="cp1252", errors="replace")
+    ticks = {i: int(t) for t, i in re.findall(r"\[DAMAGE\] tick=(\d+) id=(\d+) unit=\d+ abandoned", text)}
+    exits = {i: int(t) for t, i in re.findall(r"\[BAILOUT\] tick=(\d+) id=(\d+)", text)}
+    for left in (r for r in rows if r["event"] == "abandoned"):
+        mine = [r for r in rows if r["id"] == left["id"]]
+        after = [r for r in mine if int(r["tick"]) > int(left["tick"])]
+        last = next((r for r in reversed(after) if r["event"] == "state"), left)
+        out[left["id"]] = dict(shots_before=sum(r["event"] == "shot" for r in mine if r not in after),
+                               shots_after=sum(r["event"] == "shot" for r in after),
+                               rolled_m=round(((float(last["x_m"])-float(left["x_m"]))**2 +
+                                               (float(last["z_m"])-float(left["z_m"]))**2)**.5, 1),
+                               crew_out_s=(exits[left["id"]]-ticks[left["id"]])/100 if left["id"] in exits else None)
+    return out
+
+
+def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None, sight=False, sabot=False, facing=None, bail_test=False):
     output = output.resolve()
     assets = ("Art", "BATTLES", "Campaign", "Cockpits", "Game", "World", "mods", "SOUND", "Napalm", "foliage")
     if any((game / name).resolve() in (output, *output.parents) for name in assets):
@@ -110,6 +130,9 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
             env["M1TP2_RANGE_CREW"] = str(crew)
         env.pop("M1TP2_RANGE_SEED", None)
         env.pop("M1TP2_RANGE_FIRES", None)
+        env.pop("M1TP2_RANGE_BAIL", None)
+        if bail_test:
+            env["M1TP2_RANGE_BAIL"] = "1"
         env.pop("M1TP2_RANGE_INTERIOR", None)
         env.pop("M1TP2_RANGE_SABOT", None)
         if sabot:
@@ -194,6 +217,8 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
             trace = native.read_text(encoding="cp1252", errors="replace")
             if "[DAMAGE] turret throw" not in trace or "survivors before=4 after=4" not in trace:
                 raise RuntimeError("Missing turret throw or crew survival")
+        if bail_test:
+            report["bail"] = bail_report(log, native)
         dest = output / log.name
         shutil.copyfile(log, dest)
         shutil.copyfile(scratch / "m1tp2_recomp.log", dest.with_suffix(".log"))
@@ -232,6 +257,7 @@ def main():
     parser.add_argument("--ally", type=int, choices=(*range(1,17),31,32,33,34,80,81), help="test campaign attachment by platoon ID, with observer behind it")
     parser.add_argument("--crew", type=int, choices=range(4), help="test an Abrams crew from Poor (0) to Excellent (3) in the worker only")
     parser.add_argument("--fire-test", action="store_true", help="controlled fires on four T-72s and the player, with both sides holding fire")
+    parser.add_argument("--bail-test", action="store_true", help="enemy crews bail out at 15 s while they fire at a protected player, whose tank then burns")
     parser.add_argument("--bunker-sabot", action="store_true", help="fire one sabot shot in the bunker recovery drill")
     parser.add_argument("--cover", choices=COVERS, default="none", help="build cover around the enemy")
     parser.add_argument("--bunker-facing", metavar="DEG[:DEG]", help="turn the slit away from the player, optionally to a second angle at 15 s")
@@ -296,6 +322,10 @@ def main():
     setup = ",".join(map(str, (ENEMIES.index("brdm2" if args.enemy == "brdm" else args.enemy), args.count, SITES.index(args.site),
                               SKIES.index(args.sky), args.distance//100, args.bearing,
                               protected, protected, protected, int(not args.hold_red))))
+    if args.bail_test:
+        fields = setup.split(",")
+        fields[6:10] = "1", "0", "1", "1"
+        setup = ",".join(fields)
     maneuver = int(args.maneuver and not args.fire_test)
     if args.cover != "none":
         setup += f",{maneuver},{COVERS.index(args.cover)}"
@@ -306,13 +336,19 @@ def main():
         parser.error("Seed must be a 32-bit unsigned integer")
     for i in range(args.repeat):
         seed = None if args.seed is None else (args.seed + i) & 0xffffffff
-        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle, args.sight, args.bunker_sabot, args.bunker_facing)
+        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle, args.sight, args.bunker_sabot, args.bunker_facing, args.bail_test)
         if args.damage and report["enhanced_damage"] != (args.damage=="enhanced"):
             raise RuntimeError("Damage model override failed")
         if args.fire_test:
             expected = ["test fire"]*5 + ["extinguished"]*2 + ["abandoned","burnout","cookoff"] if args.live else []
             assert sorted(e[0] for e in report["fire_events"]) == sorted(expected), report
         print(json.dumps(report), flush=True)
+        if args.bail_test:
+            wrecks = report["bail"].values()
+            assert wrecks and any(w["shots_before"] for w in wrecks), "The enemy never fired"
+            for w in wrecks:
+                assert not w["shots_after"] and w["rolled_m"] < 60 and w["crew_out_s"] is not None, report["bail"]
+            assert any(e[0] == "extinguished" for e in report["fire_events"]), "The player's fire was not put out"
 
 
 if __name__ == "__main__":

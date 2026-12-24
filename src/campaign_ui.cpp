@@ -1283,6 +1283,13 @@ void Screen::details(Box b) {
                 add(Goals, p.gold, fmt("Hold %s", sec.name));
                 if (plan) plan->line.describe(line, sizeof line, plan->intel());
                 if (line[0]) add(Support, p.blue, std::string("Your line: ") + line);
+                if (plan && plan->heldGridX) {
+                    int bays, nets;
+                    bool tanks;
+                    plan->line.armor(bays, nets, tanks);
+                    add(Enemy, p.red, fmt("%s is hostile", plan->heldName), plan->intel() < strongpoint::Plan::knownIntel ? "strength unknown" :
+                        fmt("%d %s dug in", bays, tanks ? "tanks" : "IFVs"));
+                }
                 if (o.difficulty > OP_DIFF_EASY) {
                     if (!t.artyDisruptedTurns) add(Enemy, p.red, "Artillery on your line. Shoot and move");
                     add(Enemy, p.red, "BTRs on a flank, then a second wave");
