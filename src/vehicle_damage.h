@@ -58,12 +58,17 @@ bool warning();
 void draw();
 // The saved repair record, if it belongs to the open campaign as it is now.
 bool campaignRepairs(Repairs& r);
+// Tanks of the player's platoon still on their way, bit s = tank s+1. A destroyed tank takes 24 h to replace in the
+// Dynamic campaign, except on Easy.
+unsigned missingTanks(const Repairs& r);
+unsigned missingTanks();
 // Advance repairs on disk by `hours` (for Rest & Refit) without changing native elapsedHours.
 bool advanceRepairs(int hours);
 // Full path of a file in the game folder (battles run with Game\ as the working folder).
 std::string gameFile(const char* name);
 // Repair state used to rank tanks: total suppression wear, 0 = ready.
 inline int hullDamage(const Wear& w) { return w.heat[0]+w.heat[1]+w.heat[2]; }
+constexpr int noTank = 100; // in place of the damage, so that no crew picks a tank that is not there
 }
 namespace m1::range { struct Hit; }
 namespace m1::damage {

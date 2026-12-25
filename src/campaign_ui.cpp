@@ -733,12 +733,17 @@ void Screen::crew(Box b) {
         } else {
             int hours = in.repairHours[i];
             int hullIdx = in.hull[i];
+            const int wait = in.waitHours[i];
             label({card.x + .24f * e, card.y + 1.93f * e, w - .48f * e, 1.38f * e},
-                  !on     ? "Reserve"
+                  wait    ? fmt("New tank %dh", wait)
+                  : !on   ? "Reserve"
                   : hours ? fmt("Repair %dh", hours)
                           : fmt("Tank %d", hullIdx + 1),
-                  hours ? p.gold : p.muted, .98f, false, .5f);
-            tooltip(fmt("Crew %d   /   Tank %d   /   %s\n%s", i + 1, in.hull[i] + 1,
+                  hours || wait ? p.gold : p.muted, .98f, false, .5f);
+            if (wait)
+                tooltip(fmt("Crew %d lost its tank. A new one arrives in %dh.\nRest until then, or go with %d. To send this crew,\nhold another one in reserve.",
+                            i + 1, wait, cnt));
+            else tooltip(fmt("Crew %d   /   Tank %d   /   %s\n%s", i + 1, in.hull[i] + 1,
                         hours ? fmt("Repairs in %dh", hours).c_str() : "Ready",
                         !i   ? "Your command crew always deploys."
                         : on ? "Click to hold in reserve."
@@ -749,8 +754,8 @@ void Screen::crew(Box b) {
     // Time does not pass once an operation is committed.
     if (compact && page == TaskForce) return;
     const char* restTip = in.coopLan
-                              ? "Host only: advances campaign time and resupplies formations. Enemy forces advance and operations can expire."
-                              : "Repairs tanks and resupplies formations. Enemy forces advance and operations can expire.";
+                              ? "Host only: repairs tanks, brings new ones closer and resupplies formations. Enemy forces advance and operations can expire."
+                              : "Repairs tanks, brings new ones closer and resupplies formations. Enemy forces advance and operations can expire.";
     if (compact) {
         float y = b.y + 6.31f * e;
         label({b.x, y, b.w * .38f, 2 * e}, in.coopLan ? "Host rest & refit" : "Rest & refit", p.ink, 1.07f, true);

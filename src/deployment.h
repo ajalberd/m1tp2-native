@@ -2,6 +2,7 @@
 // Short-handed deployment: send only some of the four platoon tanks into a
 // campaign battle while keeping every crew, casualty and repair record on the
 // tank it belongs to. See docs/DYNAMIC_CAMPAIGN.md section 4.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -28,6 +29,15 @@ inline int order(unsigned mask,int out[4]) {
     return n;
 }
 inline int count(unsigned mask) { int o[4]; return order(mask,o); }
+// No more crews than tanks. `missing` tanks are not there. First the crews without one of their own stay behind, then
+// the last ones. The player's crew takes over another tank, see assignHulls.
+inline unsigned limit(unsigned mask,unsigned missing) {
+    for (int tanks=std::max(1,4-count(missing&15)); count(mask)>tanks;) {
+        const unsigned others=mask&14, first=others&missing ? others&missing : others;
+        mask&=~(first&8 ? 8u : first&4 ? 4u : 2u);
+    }
+    return mask;
+}
 // "124" -> tanks 1, 2 and 4. Rejects repeats, gaps outside 1..4 and empties.
 inline unsigned parse(const char* text) {
     unsigned mask=0;

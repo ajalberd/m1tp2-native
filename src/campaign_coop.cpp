@@ -715,7 +715,8 @@ int __cdecl start(void* camp,void* data) {
         if (!board.ready || !dynamic::current(slot)) return cancel("Unable to prepare the Dynamic campaign.");
         bool ok=campaign_worker::active() ? autoplan() : OverlayRunMissionSelectModal();
         if (!ok || !hosting()) return cancel("Operation cancelled. Back to the Waiting Room.");
-        deploy::request(deploy::requested()|unsigned(mask>>1)); // every player's tank goes
+        // Every player's tank goes. A lost one without a player waits for its replacement.
+        deploy::request((deploy::requested()&~damage::missingTanks())|unsigned(mask>>1));
     }
     if ((!practising && !freeze(m)) || !(m.content=contentId(m.world)))
         return cancel("Could not prepare the co-op battlefield. Check the host log.");

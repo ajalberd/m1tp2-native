@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", pick_front="", seconds=20, timeout=600, keep=False, capture_board=False, overlay=None):
+def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_red="", pick_front="", seconds=20, timeout=600, keep=False, capture_board=False, overlay=None, lose="", rest=""):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="campaign-", dir=output))
@@ -33,7 +33,7 @@ def run(game, output, binaries, script, deploy="", casualty="", wear="", kill_re
         shutil.copyfile(binaries / name, scratch / name)
     (scratch / ".campaign-worker").touch()
     env = dict(os.environ, M1TP2_CAMPAIGN_SCRIPT=script, M1TP2_CAMPAIGN_DEPLOY=deploy,
-               M1TP2_CAMPAIGN_CASUALTY=casualty, M1TP2_CAMPAIGN_WEAR=wear,
+               M1TP2_CAMPAIGN_CASUALTY=casualty, M1TP2_CAMPAIGN_WEAR=wear, M1TP2_CAMPAIGN_LOSE=lose, M1TP2_CAMPAIGN_REST=rest,
                M1TP2_CAMPAIGN_KILL_RED=kill_red,
                M1TP2_CAMPAIGN_PICK_FRONT=pick_front,
                M1TP2_CAMPAIGN_SECONDS=str(seconds), SDL_AUDIO_DRIVER="dummy")
@@ -70,6 +70,8 @@ def main():
     parser.add_argument("--deploy", default="", help="crews per battle, e.g. 124,124")
     parser.add_argument("--casualty", default="", help="tanks whose gunner dies, per battle, e.g. 4,-")
     parser.add_argument("--wear", default="", help="tanks damaged at battle end, per battle, e.g. 1,-")
+    parser.add_argument("--lose", default="", help="tanks destroyed at battle end, per battle, e.g. 2,-")
+    parser.add_argument("--rest", default="", help="hours rested before each battle, e.g. 0,24")
     parser.add_argument("--kill-red", default="", help="OPFOR vehicles destroyed per battle, e.g. 4,0")
     parser.add_argument("--pick-front", default="", help="Dynamic mode corridor (0..3) selected per battle, e.g. 3,1")
     parser.add_argument("--seconds", type=int, default=20)
@@ -79,7 +81,7 @@ def main():
     parser.add_argument("--capture-board", action="store_true", help="save all command screen styles before entering battle")
     args = parser.parse_args()
     code, log = run(args.game, args.output, args.binaries, args.script, args.deploy, args.casualty,
-                    args.wear, args.kill_red, args.pick_front, args.seconds, args.timeout, args.keep, args.capture_board, args.overlay)
+                    args.wear, args.kill_red, args.pick_front, args.seconds, args.timeout, args.keep, args.capture_board, args.overlay, args.lose, args.rest)
     print(f"exit {code}")
     if log.exists():
         for line in log.read_text(encoding="cp1252", errors="replace").splitlines():

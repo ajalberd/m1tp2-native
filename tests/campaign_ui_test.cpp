@@ -307,6 +307,11 @@ int main(int argc, char** argv) {
     input.damaged = input.rushRepairs = false;
     board.reqSpent = 3;
     assert(click(580, 218).pid == 2);
+    input.crews = 13;
+    input.waitHours[1] = 24;
+    render(1280, 720, "force_waiting");
+    input.crews = 15;
+    input.waitHours[1] = 0;
     campaign_ui::reset();
     render(1024, 768, "standard");
     render(640, 480, "small");

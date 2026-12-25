@@ -450,7 +450,7 @@ bool load(Repairs& r) {
     bool end=std::fgetc(f)==EOF;
     std::fclose(f);
     if (got==Repairs::legacySize()) std::memset(r.rest,0,sizeof r.rest);
-    return end && (got==sizeof r || got==Repairs::legacySize());
+    return end && (got==sizeof r || got==Repairs::olderSize() || got==Repairs::legacySize());
 }
 const std::string save=gameFile("m1tp2_repairs.bin"), temp=gameFile("m1tp2_repairs.tmp");
 void linkPlatoon() {
@@ -489,15 +489,18 @@ void linkPlatoon() {
         // Wear and repair time follow the tank to its new crew. In co-op everyone keeps the
         // tank picked in the lobby.
         int worn[4],hull[4]={0,1,2,3};
-        for (int s=0;s<4;s++) worn[s]=hullDamage(r.tank[s]);
+        const unsigned missing=missingTanks(r);
+        for (int s=0;s<4;s++) worn[s]=missing&(1u<<s) ? noTank : hullDamage(r.tank[s]);
         if (!NetLanSessionActive() && deploy::assignHulls(worn,deploy::deployed(),hull)) {
             Repairs old=r;
             for (int c=0;c<4;c++) {
                 r.tank[c]=old.tank[hull[c]];
                 r.rest[c]=old.rest[hull[c]];
+                r.wait[c]=old.wait[hull[c]];
                 if (hull[c]!=c) LogPrintf("[DAMAGE] Crew %d takes tank %d (wear %d)\n",c+1,hull[c]+1,worn[hull[c]]);
             }
-            if (hull[0]!=0) OverlayShowToast("Your crew takes a ready tank. Your damaged tank stays with the repair crews.",5000);
+            if (hull[0]!=0) OverlayShowToast(missing&1 ? "Your crew takes over another tank. Your new one is still on its way." :
+                                             "Your crew takes a ready tank. Your damaged tank stays with the repair crews.",5000);
         }
         deploy::hullsAssigned(hull);
         prior=r;
@@ -944,6 +947,20 @@ void frame() {
         }
     }
 }
+static bool waitsForTanks() {
+    CampaignSnapshot now;
+    CampaignGetSnapshot(now);
+    return g_cfg.campaignMode==CAMPAIGN_DYNAMIC && now.valid && now.difficulty!=2; // 2 = Easy
+}
+unsigned missingTanks(const Repairs& r) { return waitsForTanks() ? r.missing() : 0; }
+unsigned missingTanks() {
+    CampaignSnapshot now;
+    CampaignGetSnapshot(now);
+    Repairs r;
+    if (!campaignRepairs(r)) return 0;
+    dynamic::spending::advanceTo(r,now.elapsedHours);
+    return missingTanks(r);
+}
 void finish(bool won,bool kia) {
     if (!selected || !linked || kia) return;
     linked=false;
@@ -954,7 +971,8 @@ void finish(bool won,bool kia) {
     Repairs r;
     r.campaign=after.repairKey;
     r.wins=after.wins; r.losses=after.losses; r.hours=after.elapsedHours;
-    int recovered=0,pending=0;
+    int recovered=0,pending=0,ordered=0;
+    unsigned back=0; // abandoned, but the field is ours
     for (unsigned i=0;i<used;i++) {
         auto& s=fleet[i];
         if (s.unit!=0) continue;
@@ -964,15 +982,24 @@ void finish(bool won,bool kia) {
         auto& w=r.tank[slot-platoon];
         w=recover(s.wear,s.lost,s.abandoned,won,r.hours-before.elapsedHours);
         if (w.pending()) ++pending;
+        if (s.abandoned && won) back|=1u<<(slot-platoon);
     }
     int rested=0;
     for (int s=0;s<4;s++) {
         if (platoon[s] || !havePrior) continue;
         r.tank[s]=prior.rested(s,r.hours,r.rest[s]);
+        r.wait[s]=prior.waiting(s,r.hours);
         if (r.tank[s].pending()) ++pending;
         ++rested;
     }
     if (rested) LogPrintf("[DAMAGE] %d tank(s) repaired in the rear\n",rested);
+    // The debrief knows every tank that was lost, also those that no fire took.
+    const auto* debrief=reinterpret_cast<const deploy::SlotResult*>(0x87AA14);
+    // The stock game pulls a platoon that lost three tanks back for more than a day. The new ones come meanwhile.
+    if (r.hours-before.elapsedHours<Repairs::replacement && waitsForTanks()) for (int s=0;s<4;s++)
+        if (platoon[s] && debrief[s].status==3 && !(back&(1u<<s))) r.wait[s]=Repairs::replacement;
+    r.keepOne();
+    if (const unsigned missing=missingTanks(r)) ordered=deploy::count(missing);
     auto f=std::fopen(temp.c_str(),"wb");
     bool ok=f && std::fwrite(&r,sizeof r,1,f)==1;
     if (f && std::fclose(f)) ok=false;
@@ -981,9 +1008,10 @@ void finish(bool won,bool kia) {
         return;
     }
     char text[128];
-    std::snprintf(text,sizeof text,"Platoon recovery   %d retrieved   /   %d with suppression repairs pending",recovered,pending);
+    int at=std::snprintf(text,sizeof text,"Platoon recovery   %d retrieved   /   %d with suppression repairs pending",recovered,pending);
+    if (ordered) std::snprintf(text+at,sizeof text-at,"   /   %d new tank(s) on the way",ordered);
     LogPrintf("[DAMAGE] %s\n",text);
-    if (pending || recovered) OverlayShowToast(text,5500);
+    if (pending || recovered || ordered) OverlayShowToast(text,5500);
 }
 
 void hear(const Report& r) {
@@ -1119,6 +1147,7 @@ bool advanceRepairs(int hours) {
         int total=hours+int(r.rest[s]);
         r.tank[s].repair(total/12);
         r.rest[s]=uint8_t(total%12);
+        r.wait[s]=uint8_t(std::max(0,int(r.wait[s])-hours));
         if (r.tank[s].pending()) ++pending;
     }
     auto f=std::fopen(temp.c_str(),"wb");

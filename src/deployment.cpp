@@ -115,20 +115,22 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
         strongpoint::endSpawn(id);
         return id;
     }
-    bool mine=first && want!=15 && validMask(want) && eligible();
+    // In co-op the lobby has already left the missing tanks out, and every player keeps his.
+    const unsigned send=first && CampaignIsActive() && !NetLanSessionActive() && !range::active() ? limit(want,damage::missingTanks()) : want;
+    bool mine=first && send!=15 && validMask(send) && eligible();
     if (!mine) {
         int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(pid,a,b,c,d,e,f,g,h,i,j);
         strongpoint::spawned(a,b,id);
         if (first) loadAmmo(id);
         return id;
     }
-    int n=order(want,spawnSlot);
+    int n=order(send,spawnSlot);
     int* units=&mem<int>(kPlatoonTable+52*79+8);
     int third=units[2];
     if (n==3) units[2]=units[0];
     int id=reinterpret_cast<CreateFn>(kCreatePlatoon)(platoonFor(n),a,b,c,d,e,f,g,h,i,j);
     units[2]=third;
-    active=want;
+    active=send;
     spawned=true;
     auto group=find(id);
     int remapped=0;
@@ -142,7 +144,7 @@ int __cdecl createPlatoon(int pid,int a,int b,int c,int d,int e,int f,int g,int 
         }
     }
     LogPrintf("[DEPLOY] Platoon %d: %d of 4 tanks (%s%s%s%s), %d slot(s) mapped\n",platoonFor(n),n,
-              want&1?"1":"",want&2?"2":"",want&4?"3":"",want&8?"4":"",remapped);
+              send&1?"1":"",send&2?"2":"",send&4?"3":"",send&8?"4":"",remapped);
     if (remapped!=n) LogPrintf("[DEPLOY] Unexpected platoon layout, crew results may be misfiled\n");
     loadAmmo(id);
     return id;
@@ -322,7 +324,11 @@ void draw() {
             ImGui::TextDisabled("Crew %d is in tank %d.",c+1,hulls[c]+1);
         return;
     }
-    unsigned mask=want;
+    // Preview the tank each crew will take, from the saved repair record.
+    damage::Repairs r;
+    const bool known=damage::campaignRepairs(r);
+    const unsigned missing=known ? damage::missingTanks(r) : 0;
+    unsigned mask=limit(want,missing);
     for (int s=0;s<4;s++) {
         bool on=mask&(1u<<s);
         char label[16];
@@ -339,14 +345,13 @@ void draw() {
         }
     }
     want=mask;
+    if (missing) ImGui::TextWrapped("%d tank(s) still on the way. To send a crew without one, leave another behind.",count(missing));
     ImGui::TextWrapped(want==15 ? "The whole platoon deploys." :
         "Crews left behind keep their practice and records unchanged. Applies to the next battle only.");
-    // Preview the tank each crew will take, from the saved repair record.
-    damage::Repairs r;
-    if (!damage::campaignRepairs(r)) return;
+    if (!known) return;
     int worn[4],hull[4];
-    for (int s=0;s<4;s++) worn[s]=damage::hullDamage(r.tank[s]);
-    assignHulls(worn,want,hull);
+    for (int s=0;s<4;s++) worn[s]=missing&(1u<<s) ? damage::noTank : damage::hullDamage(r.tank[s]);
+    assignHulls(worn,limit(want,missing),hull);
     for (int c=0;c<4;c++) {
         const auto& w=r.tank[hull[c]];
         int steps=std::max({int(w.heat[0]),int(w.heat[1]),int(w.heat[2])});
@@ -354,6 +359,7 @@ void draw() {
         if (steps) std::snprintf(state,sizeof state,"needs repairs, about %d h",steps*12-r.rest[hull[c]]);
         else std::snprintf(state,sizeof state,"ready");
         bool out=want&(1u<<c);
+        if (missing&(1u<<hull[c])) { ImGui::TextDisabled("Crew %d: stays, new tank in about %d h",c+1,r.wait[hull[c]]); continue; }
         if (hull[c]!=c) ImGui::Text("Crew %d: %s in tank %d (%s)",c+1,out?"goes out":"stays",hull[c]+1,state);
         else ImGui::TextDisabled("Crew %d: %s in own tank (%s)",c+1,out?"goes out":"stays",state);
     }

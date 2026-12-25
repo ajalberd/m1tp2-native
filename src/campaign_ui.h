@@ -62,6 +62,7 @@ struct Input {
     unsigned crews;
     int hull[4]{0, 1, 2, 3};
     int repairHours[4]{};
+    int waitHours[4]{}; // the crew has no tank until its replacement arrives
     bool damaged = false, rushRepairs = false;
     const BattleLayoutPreview* preview = nullptr; // exact locked battle-box preview for the Task force page
     const dynamic::LastBattleReport* lastReport = nullptr; // optional round-over-round delta for map shading

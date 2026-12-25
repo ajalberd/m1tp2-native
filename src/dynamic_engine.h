@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace m1::dynamic {
 
@@ -257,6 +259,29 @@ inline int expireMissions(DynamicMission board[kMaxMissions],
         ++expired;
     }
     return expired;
+}
+
+// What a rest cost. Shorter than `room` characters.
+struct Missed { std::string sector; int fell = 0; };
+inline void collectMissed(std::vector<Missed>& out, const DynamicMission* board, const Sector* sectors, int tick) {
+    for (int i = 0; i < kMaxMissions; ++i) {
+        const auto& m = board[i];
+        if (!m.valid || tick < m.expiresAtTick || m.sectorIdx >= kMaxSectors || !sectors[m.sectorIdx].valid) continue;
+        if (const int fell = std::min(int(m.expiryPenalty), int(sectors[m.sectorIdx].control)); fell > 0)
+            out.push_back({sectors[m.sectorIdx].name, fell});
+    }
+}
+inline std::string restNews(int hours, const std::vector<Missed>& missed, int expired, size_t room = 256) {
+    const std::string text = "Rested " + std::to_string(hours) + "h. ";
+    auto count = [](size_t n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); };
+    if (missed.empty())
+        return text + (expired ? count(expired, "operation") + " expired, no ground lost." : "Repairs and supply progressed.");
+    const std::string start = text + "Missed " + count(missed.size(), "operation") + ". Control fell in ";
+    std::string where;
+    for (size_t i = 0; i < missed.size(); ++i)
+        where += (!i ? "" : i + 1 == missed.size() ? " and " : ", ") + missed[i].sector + " (-" + std::to_string(missed[i].fell) + "%)";
+    if (start.size() + where.size() + 1 >= room) where = count(missed.size(), "sector");
+    return start + where + ".";
 }
 
 struct AiTickSummary {

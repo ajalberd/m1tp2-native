@@ -505,14 +505,24 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         input.rushRepairs = g_rushRepairs && input.damaged &&
                             slot.economy.salvage >= dynamic::spending::kRepairCost;
         if (input.rushRepairs) dynamic::spending::accelerate(rep);
+        const unsigned missing = damage::missingTanks(rep);
+        if (!lanCoop) input.crews = deploy::limit(input.crews, missing);
+        else for (int c = 1; c < 4; ++c) // a player always gets a tank
+            if (missing & (1u << c) && !input.coopSeats[c].occupied) input.crews &= ~(1u << c);
         int worn[4];
         for (int c = 0; c < 4; ++c)
-            worn[c] = damage::hullDamage(rep.tank[c]);
+            worn[c] = missing & (1u << c) ? damage::noTank : damage::hullDamage(rep.tank[c]);
         // In co-op everyone keeps the tank picked in the lobby.
         if (!lanCoop) deploy::assignHulls(worn, input.crews, input.hull);
         for (int c = 0; c < 4; ++c) {
             int h = input.hull[c];
             const auto& w = rep.tank[h];
+            if (missing & (1u << h)) input.waitHours[c] = rep.wait[h];
+            if (lanCoop && input.waitHours[c] && !input.coopSeats[c].occupied) {
+                input.coopSeats[c].status = netproto::SEAT_REPAIR;
+                input.coopSeats[c].repairHours = rep.wait[h];
+                continue;
+            }
             input.repairHours[c] =
                 std::max(0, 12 * std::max({int(w.heat[0]), int(w.heat[1]), int(w.heat[2])}) - rep.rest[h]);
             if (lanCoop && input.rushRepairs) { // the lobby shows the tanks before the rush
@@ -1630,6 +1640,7 @@ void OverlayRender(int winW, int winH) {
 
 bool OverlayRunMissionSelectModal() {
     dynamic::clearMissionSpending();
+    if (!campaign_worker::active()) dynamic::uncommit(); // the autopilot picks its mission before the board opens
     g_rushRepairs = false;
     const bool enteredLan = NetLanSessionActive();
     if (enteredLan && !NetLanIsHost()) return false;

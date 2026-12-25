@@ -51,7 +51,7 @@ int practice, practised, rangeStep; // practice ranges played before the campaig
 uint32_t savedFiles;
 int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
-std::vector<std::string> deploys, casualties, wear, killRed, pickFront;
+std::vector<std::string> deploys, casualties, wear, losses, rests, killRed, pickFront;
 bool drillRun; // order halted wingmen to move
 int holdRun; // 1: only shoot up the garrison ahead of a hold, 2: win and take it
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
@@ -253,6 +253,11 @@ void requestDeployment() {
 }
 void selectDynamicFrontIfRequested() {
     if (g_cfg.campaignMode!=CAMPAIGN_DYNAMIC) return;
+    const int rest=std::atoi(pick(rests).c_str());
+    if (rest>0) {
+        const int ticks=dynamic::restAndRefit(rest);
+        LogPrintf("[AUTOPILOT] Rested %d h, %d tick(s), missing tanks %u\n",rest,ticks,damage::missingTanks());
+    }
     auto spec=pick(pickFront);
     if (spec.empty()) return;
     int target=std::atoi(spec.c_str());
@@ -275,6 +280,7 @@ void selectDynamicFrontIfRequested() {
         bool built=CampaignDirectorRebuildForSelectedMission();
         LogPrintf("[AUTOPILOT] Picked front %d mission \"%s\" (relocate=%d rebuild=%d)\n",
                   am.front,am.title,ok?1:0,built?1:0);
+        if (rest>0) LogPrintf("[AUTOPILOT] Rest after the commitment: %d tick(s), expected 0\n",dynamic::restAndRefit(12));
     }
 }
 void roster(const uint8_t* camp,const char* when) {
@@ -707,6 +713,8 @@ void install() {
     deploys=list("M1TP2_CAMPAIGN_DEPLOY");
     casualties=list("M1TP2_CAMPAIGN_CASUALTY");
     wear=list("M1TP2_CAMPAIGN_WEAR");
+    rests=list("M1TP2_CAMPAIGN_REST");
+    losses=list("M1TP2_CAMPAIGN_LOSE");
     killRed=list("M1TP2_CAMPAIGN_KILL_RED");
     pickFront=list("M1TP2_CAMPAIGN_PICK_FRONT");
     drives=GetEnvironmentVariableA("M1TP2_CAMPAIGN_DRIVE",text,sizeof text)!=0;
@@ -845,7 +853,7 @@ void frame() {
         return;
     }
     ending=true;
-    auto hurt=pick(casualties), worn=pick(wear);
+    auto hurt=pick(casualties), worn=pick(wear), lost=pick(losses);
     int redToKill=std::atoi(pick(killRed).c_str());
     if (redToKill>0) {
         int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512), killed=0;
@@ -874,6 +882,10 @@ void frame() {
             damage::testWear(p,5); // engine bay
             damage::testWear(p,5);
             LogPrintf("[AUTOPILOT] Tank %d damaged\n",slot+1);
+        }
+        if (hit(lost,slot)) {
+            damage::testKill(p);
+            LogPrintf("[AUTOPILOT] Tank %d lost\n",slot+1);
         }
     });
     LogPrintf("[AUTOPILOT] Ending battle %d\n",battle+1);

@@ -128,6 +128,7 @@ Purchase buyResupply();
 int  restAndRefit(int hours);
 // One order per interactive briefing. Settle inside the post-battle lock before rewards.
 void clearMissionSpending();
+void uncommit(); // the player is back at the mission board, where time can pass again
 bool stageMissionSpending(const DynamicCampaignSlot& slot, int extraPoints, bool rush, int support = 0);
 // Pay for recon of a mission on the board. Its intel is exact from then on, and a UAV joins the battle.
 bool buyRecon(int idx);

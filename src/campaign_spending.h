@@ -33,6 +33,7 @@ inline void advanceTo(damage::Repairs& r, int hours) {
         uint8_t carry = 0;
         r.tank[i] = r.rested(i, hours, carry);
         r.rest[i] = carry;
+        r.wait[i] = r.waiting(i, hours);
     }
     r.hours = hours;
 }

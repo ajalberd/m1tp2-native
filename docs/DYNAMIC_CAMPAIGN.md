@@ -57,9 +57,9 @@ The player's favorite idea, and the most XCOM part of the design. After a battle
 
 | Option | Clock | Effect |
 |---|---|---|
-| **Rest and refit** | +12–24 h | Repairs progress, replacements arrive, wounded crew recover. Other fronts keep moving without you. Missions on the board may expire. |
+| **Rest and refit** | +12–24 h | Repairs progress and new tanks come closer. Crew casualties are replaced after each battle, with or without a rest. Other fronts keep moving without you. Missions on the board may expire. |
 | **Go short-handed** | +0 h | Deploy only the ready tanks (3, 2 or 1). Damaged tanks keep repairing in the rear. |
-| **Go with damaged tanks** | +0 h | Deploy everything, carrying over wear, broken sights or reduced mobility. Higher risk of losing the vehicle. |
+| **Go with damaged tanks** | +0 h | Deploy everything, carrying over fire suppression wear, which raises the risk of fire. Tracks, engine, sights and armor are fresh every battle. |
 | **Request attachment** | Command points | Fill the gap with a coalition or US platoon if one is nearby and not depleted. |
 
 The choice should be shown per tank on the platoon screen, for example:
@@ -67,7 +67,7 @@ The choice should be shown per tank on the platoon screen, for example:
 | Tank | Crew | Condition | Ready in |
 |---|---|---|---|
 | Alpha 11 | Veteran | Operational | Now |
-| Alpha 12 | Regular | Thermal sight damaged | 12 h |
+| Alpha 12 | Regular | Fire suppression worn in the turret | 12 h |
 | Alpha 13 | Rookie | Destroyed, replacement en route | 24 h |
 | Alpha 14 | Elite | Operational | Now |
 
@@ -104,7 +104,7 @@ Implemented in `src/deployment.cpp` / `deployment.h`.
 | Practice | `0x429FD0` adds practice to **all 16** crewmen, whether they fought or not. | The 236-byte records (`campaign+0x44+236·t`) of tanks that stayed behind are saved before `CampaignPostBattle` and restored after it. Milestone promotions (`0x42A120`) run later and still apply to everyone. |
 | Our crew bonus | `crew.cpp` reads the slot from `TankData+0xE8`. | Unchanged. It now sees real tank numbers. |
 | Repairs | `m1tp2_repairs.bin` used spawn order. The battle read it from `Game\` while the campaign screens wrote it to the game folder, so **no campaign battle ever loaded its repair record** (a bug in the mod that predates Phase 0, found by the playtest). | Always opened by full game-folder path (`damage::gameFile`). The theater state and campaign history files got the same fix. Keyed by real tank, with tanks reassigned so the deploying crews get the best ones (see above). Tanks left behind keep repairing on the campaign clock. Leftover hours carry over (`Repairs::rest`, appended; older files still load), so short battles don't round the repair away. |
-| Stock tank losses | The stock campaign never records a lost **tank**, only crew deaths. Vehicles are replaced for free. | Unchanged for now. Readiness timers come in Phase 5. |
+| Stock tank losses | The stock campaign never records a lost **tank**, only crew deaths. Vehicles are replaced for free. | A destroyed tank is away for 24 h in the Dynamic campaign, except on Easy (`Repairs::wait`, appended after `rest`). `damage::finish` reads status 3 from the slot results. If the battle itself took 24 h or more, because the stock game pulled back a platoon that lost three tanks, the new ones are there. `deploy::limit` leaves the crews without a tank behind. One tank is always there. In co-op a player always gets a tank. |
 
 **Player control:** F12 → Campaign → *Next battle deployment*. The choice applies to one battle, then resets to the whole platoon. For tests, `M1TP2_DEPLOY=124` sets it from the environment.
 
@@ -127,7 +127,7 @@ Implemented in `src/deployment.cpp` / `deployment.h`.
 `src/campaign_worker.cpp` plays a campaign without a person, for tests only. It's active only when the game folder holds `.campaign-worker` and `M1TP2_CAMPAIGN_SCRIPT` is set. `tools/run_campaign.py` copies the game into `build/campaign-runs/`, runs it hidden and keeps the log. The installed game and its saves are never touched.
 
 - **Script:** `site:value,...` answers, in order, for the 24 dialog-runner (`0x418430`) call sites, keyed by call site. Confirm boxes (`0x4543E0`) are answered too. Name boxes (`0x413310`) get "AUTOPILOT". Movies (`0x4196C0`) are skipped. Any unexpected screen exits with code 3, and a 25-second watchdog logs the stack and exits with code 4.
-- **Battles:** releases the planner and, after `--seconds`, kills the gunners from `--casualty`, wears the tanks from `--wear` and ends the battle. `--deploy` sets each battle's crews.
+- **Battles:** releases the planner and, after `--seconds`, kills the gunners from `--casualty`, wears the tanks from `--wear`, destroys those from `--lose` and ends the battle. `--deploy` sets each battle's crews.
 - **Menu map used for a new Poland campaign:** main menu `0x4571A0`→3 roster · roster `0x44A1B1`→8 (slot 4), 1 New Platoon · service `0x4531CA`→2 · unit `0x453569`→2 · Platoon Control `0x44AE69`→**22 accept** (23 cancels, which quits the campaign between battles) · roster →4 Start · campaign menu `0x41E796`→3 New · setup `0x413C9F`→1 Poland, 7 Medium, 9 Start · briefing `0x427918`→1 · debrief `0x40363C`→1 · map `0x401344`→1.
 
 ```
@@ -205,6 +205,7 @@ Run `.\build.ps1 -TestCampaignUI` for offscreen rendering and input checks. Pass
 ### 5.5 Platoon management, readiness & Rest/Refit — ✅ (Phase 5, 2026-12-19)
 
 - **Rest & Refit (+12h / +24h)** on the command screen and in F12 → Campaign advances `StrategicClock::restHours` (without mutating native `elapsedHours` checkpoints), advances `m1tp2_repairs.bin` via `damage::advanceRepairs()` while keeping `nativeHours` matching, ticks formations/supply, runs the enemy AI, and can expire urgent missions.
+- Rest works only in the Dynamic campaign and only at the mission board, not once an operation is committed. The report names the ground that missed operations cost.
 - Combines with Phase 0's crew deployment selection and automatic crew/hull swaps.
 - **Still open / later polish:** manual hull choice, crew transfers between tank slots in `pltrcd.dat`, ammunition stocks, and continuing after total platoon loss.
 

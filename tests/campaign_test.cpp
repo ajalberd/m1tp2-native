@@ -567,7 +567,55 @@ static void checkDeployment() {
     assert(r.matches(23,4,2,95));
     r.rest[0]=12;
     assert(!r.matches(23,4,2,95));
-    static_assert(m1::damage::Repairs::legacySize()+4==sizeof(m1::damage::Repairs));
+    static_assert(m1::damage::Repairs::legacySize()+4==m1::damage::Repairs::olderSize());
+    static_assert(m1::damage::Repairs::olderSize()+4==sizeof(m1::damage::Repairs));
+    // A destroyed tank is away for 24 h of campaign time.
+    m1::damage::Repairs gone{0x314d4445,23,4,2,90};
+    gone.wait[1]=m1::damage::Repairs::replacement;
+    assert(gone.matches(23,4,2,95) && gone.missing()==2 && gone.waiting(1,97)==17 && gone.waiting(1,200)==0);
+    m1::dynamic::spending::advanceTo(gone,98);
+    assert(gone.wait[1]==16 && gone.hours==98);
+    assert(!m1::dynamic::spending::accelerate(gone) && gone.wait[1]==16); // salvage repairs, it does not buy a tank
+    m1::dynamic::spending::advanceTo(gone,113);
+    assert(gone.missing()==2);
+    m1::dynamic::spending::advanceTo(gone,114);
+    assert(!gone.missing());
+    gone.wait[3]=25;
+    assert(!gone.matches(23,4,2,114));
+    for (auto& h:gone.wait) h=24;
+    gone.keepOne();
+    assert(gone.missing()==14); // never without any tank
+    // Crews that can go. The one that lost its tank stays, unless another gives up its own.
+    assert(limit(15,0)==15 && limit(15,2)==13 && limit(15,8)==7 && limit(7,2)==7 && limit(13,2)==13);
+    assert(limit(15,1)==7 && limit(15,6)==9 && limit(15,14)==1 && limit(15,7)==1 && limit(1,1)==1);
+    for (unsigned missing=0;missing<15;missing++) for (unsigned want=1;want<16;want+=2) {
+        const unsigned go=limit(want,missing);
+        assert(validMask(go) && !(go&~want) && count(go)<=4-count(missing));
+        int worn[4],took[4];
+        for (int s=0;s<4;s++) worn[s]=missing&(1u<<s) ? 100 : s;
+        assignHulls(worn,go,took);
+        for (int s=0;s<4;s++) if (go&(1u<<s)) assert(!(missing&(1u<<took[s]))); // nobody drives a tank that is not there
+    }
+    // The news of a rest names the ground it cost.
+    {
+        using namespace m1::dynamic;
+        assert(restNews(12,{},0)=="Rested 12h. Repairs and supply progressed.");
+        assert(restNews(12,{},1)=="Rested 12h. 1 operation expired, no ground lost.");
+        assert(restNews(24,{{"Radom",16}},1)=="Rested 24h. Missed 1 operation. Control fell in Radom (-16%).");
+        const std::vector<Missed> three{{"Radom",16},{"Lodz",8},{"Brest",6}};
+        assert(restNews(24,three,3)=="Rested 24h. Missed 3 operations. Control fell in Radom (-16%), Lodz (-8%) and Brest (-6%).");
+        assert(restNews(24,three,3,80)=="Rested 24h. Missed 3 operations. Control fell in 3 sectors.");
+        DynamicMission board[kMaxMissions]{};
+        Sector places[kMaxSectors]{};
+        places[2].valid=1; places[2].control=10;
+        std::snprintf(places[2].name,sizeof places[2].name,"Radom");
+        board[1].valid=1; board[1].sectorIdx=2; board[1].expiresAtTick=5; board[1].expiryPenalty=16;
+        std::vector<Missed> missed;
+        collectMissed(missed,board,places,4);
+        assert(missed.empty());
+        collectMissed(missed,board,places,5);
+        assert(missed.size()==1 && missed[0].fell==10); // no more than there was
+    }
     // Tank swaps. Healthy platoon: nobody moves.
     int hull[4];
     int healthy[4]={0,0,0,0};

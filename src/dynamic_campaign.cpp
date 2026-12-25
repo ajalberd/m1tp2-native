@@ -440,8 +440,20 @@ void markReportShown() {
     LeaveCriticalSection(&g_lock);
 }
 
+static bool operationCommitted() {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    const bool on = g_committedMission.valid;
+    LeaveCriticalSection(&g_lock);
+    return on;
+}
+
 int restAndRefit(int hours) {
-    if (hours <= 0 || blockedByLan() || !CampaignIsActive()) return 0;
+    if (hours <= 0 || g_cfg.campaignMode != CAMPAIGN_DYNAMIC || blockedByLan() || !CampaignIsActive()) return 0;
+    if (operationCommitted()) {
+        OverlayShowToast("Time does not pass once an operation is committed.", 4500);
+        return 0;
+    }
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
     if (!snap.valid || !snap.repairKey) return 0;
@@ -454,6 +466,7 @@ int restAndRefit(int hours) {
     DynamicCampaignTick tick{};
     DynamicCampaignSlot* s = g_store.sync(snap, nullptr, &tick);
     int ticks = 0;
+    std::string news;
     if (s) {
         s->ensureWorld();
         const Before before(*s);
@@ -461,14 +474,15 @@ int restAndRefit(int hours) {
         ticks = s->clock.addRest(hours);
         s->economy.restCount = uint16_t(std::min(65535, int(s->economy.restCount) + 1));
         int expired = 0;
+        std::vector<Missed> missed;
         for (int32_t t = from + 1; t <= s->clock.lastTick; ++t) {
+            collectMissed(missed, s->missions, s->sectors, t);
             expired += runOneTickLocked(*s, t);
         }
         before.write(g_lastReport);
         s->repairMissionBoard();
-        char msg[96];
-        std::snprintf(msg, sizeof msg, "Rested %dh. Repairs and supply progressed. Operations expired: %d.", hours, expired);
-        s->economy.setEvent(EventKind::RestRefit, msg);
+        news = restNews(hours, missed, expired);
+        s->economy.setEvent(EventKind::RestRefit, restNews(hours, missed, expired, sizeof s->economy.lastEventText).c_str());
         s->lastUsedSeq = g_store.nextSeq++;
         std::string path = storePath();
         bool saved = g_store.save(path.c_str());
@@ -476,9 +490,7 @@ int restAndRefit(int hours) {
                   hours, s->clock.day(), s->clock.hourOfDay(), s->clock.lastTick, ticks, saved ? 1 : 0);
     }
     LeaveCriticalSection(&g_lock);
-    char toast[96];
-    std::snprintf(toast, sizeof toast, "Rested +%dh — repairs progressed, %d strategic tick(s) elapsed", hours, ticks);
-    OverlayShowToast(toast, 4500);
+    if (!news.empty()) OverlayShowToast(news.c_str(), 7000);
     return ticks;
 }
 
@@ -488,6 +500,13 @@ void clearMissionSpending() {
     ensureLock();
     EnterCriticalSection(&g_lock);
     pendingSpending = {};
+    LeaveCriticalSection(&g_lock);
+}
+
+void uncommit() {
+    ensureLock();
+    EnterCriticalSection(&g_lock);
+    g_committedMission = {};
     LeaveCriticalSection(&g_lock);
 }
 
@@ -791,12 +810,16 @@ void draw() {
         ImGui::Text("CP: %d  |  Salvage: %d  |  Intel: %d%%  |  Threat: %d%%  |  Sectors: %d/%d/%d",
                     s.economy.commandPoints, s.economy.salvage, s.economy.intelAccuracy,
                     s.economy.aiPressure, b, c, r);
-        if (!g_stats.inGlide3D) {
+        if (!g_stats.inGlide3D && g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+            const bool committed = operationCommitted();
+            ImGui::BeginDisabled(committed);
             if (ImGui::SmallButton("Rest & Refit +12h")) restAndRefit(12);
             ImGui::SameLine();
             if (ImGui::SmallButton("Rest & Refit +24h")) restAndRefit(24);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Repairs damaged tanks and resupplies formations. Advances strategic ticks, enemy AI, and mission expiry.");
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(committed ? "Time does not pass once an operation is committed." :
+                                  "Repairs tanks, brings new ones closer and resupplies formations. Enemy forces advance and operations can expire.");
         }
         if (s.economy.lastEventText[0]) {
             ImGui::TextColored({0.98f, 0.84f, 0.42f, 1.0f}, "%s", s.economy.lastEventText);

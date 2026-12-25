@@ -200,14 +200,27 @@ struct Repairs {
     // Hours toward the next repair step for tanks that stayed behind.
     // Appended in the deployment update. Older files end before this.
     uint8_t rest[4]{};
+    // Hours until a new tank replaces a destroyed one. 0: the tank is there. Older files end before this.
+    uint8_t wait[4]{};
+    static constexpr int replacement = 24;
     bool matches(uint32_t key,int w,int l,int h) const {
         if (magic!=0x314d4445 || campaign!=key || !key || w+l==0 ||
             w!=wins || l!=losses || h<hours || hours<0) return false;
         for (auto& t:tank) if (!t.valid()) return false;
         for (auto h:rest) if (h>=12) return false;
+        for (auto h:wait) if (h>replacement) return false;
         return true;
     }
     static constexpr size_t legacySize() { return offsetof(Repairs,rest); }
+    static constexpr size_t olderSize() { return offsetof(Repairs,wait); }
+    uint8_t waiting(int slot,int now) const { return uint8_t(std::max(0,int(wait[slot])-std::max(0,now-hours))); }
+    unsigned missing() const {
+        unsigned mask=0;
+        for (int s=0;s<4;s++) if (wait[s]) mask|=1u<<s;
+        return mask;
+    }
+    // The first new tank comes at once if there is none left at all.
+    void keepOne() { if (missing()==15) wait[0]=0; }
     // A tank left out of the battle keeps repairing on the campaign clock.
     Wear rested(int slot,int now,uint8_t& carry) const {
         Wear w=tank[slot];
