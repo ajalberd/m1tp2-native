@@ -15,7 +15,10 @@
 #include "../src/crew.h"
 #include "../src/vehicle_shape.h"
 #include "../src/loadout.h"
+#include "../src/combat_ai.h"
+#include "../src/helicopter.h"
 #include "../src/settings.h"
+#include "../src/launcher_update.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -457,6 +460,9 @@ static void checkStrongpoints() {
         assert(risk(*rifle(67),100,0)>risk(*rifle(67),400,0) && risk(*rifle(67),200,10)<risk(*rifle(67),200,0) && risk(*rifle(67),20,0)<=.051f);
         assert(sees(0)==reach && sees(1)<1100 && sees(0,10)==reach*.75f && sees(0,30)==reach*.75f);
         assert(error(.7f,5,0)>1.7f*error(.7f,0,0) && error(.7f,10,0)>2.4f*error(.7f,0,0) && error(.1f,0,0)<error(1,0,0) && error(.7f,0,10)>error(.7f,0,0));
+        // Splinters: a gamble under a barrage, nothing beyond 75 m. He takes cover long before they reach him.
+        assert(splinters(true,75)==0 && splinters(false,25)==0 && splinters(true,10)>.25f && splinters(true,10)<.27f && splinters(true,40)<.08f);
+        assert(splinters(false,5)<splinters(true,5) && alarming(true)>75 && alarming(false)>25);
         auto about=[](uint32_t a,uint32_t b) { return std::abs(int(a-b))<1000; };
         assert(about(yaw({0,0,-100}),0) && about(pitch({0,0,-100}),0) && about(yaw({-100,0,0}),0x40000000u) && about(pitch({0,100,-100}),0x20000000u));
         auto still=lead({0,0,-600},{},{},1200), across=lead({0,0,-600},{10,0,0},{},1200), own=lead({0,0,-600},{10,0,0},{10,0,0},1200);
@@ -1826,6 +1832,72 @@ static void checkHoldSites(const std::filesystem::path& game) {
     objectives::planned={};
 }
 
+void checkUpdates() {
+    using launcher::IsNewerVersion;
+    const char* order[] = {"v2.0.2", "v2.0.3-rc.1", "v2.0.3-rc.2", "v2.0.3-rc.10", "v2.0.3", "v2.0.10", "v2.1.0-rc.1", "v2.1.0"};
+    for (int a = 0; a < 8; ++a)
+        for (int b = 0; b < 8; ++b) assert(IsNewerVersion(order[a], order[b] + 1) == (a > b));
+    for (const char* bad : {"", "v", "v3", "v3.0", "v3.0.0-", "v3.0.0-rc", "v3.0.0-rc.", "v3.0.0-rc.1x", "v3.0.0-beta.1", "v3.0.0 ", "v3.0.0/..", "v999999.0.0"})
+        assert(!IsNewerVersion(bad, "2.0.2"));
+
+    const std::string site = "https://example.test/releases/";
+    auto release = [&](const std::string& tag, bool files = true) {
+        std::string s = "{\"tag_name\": \"" + tag + "\", \"assets\": [";
+        if (files) s += "{\"browser_download_url\": \"" + site + "download/" + tag + "/M1TP2-Native-Setup-" + tag + ".exe\"},"
+                        "{\"browser_download_url\": \"" + site + "download/" + tag + "/SHA256SUMS.txt\"}";
+        return s + "], \"body\": \"says \\\"tag_name\\\": \\\"v9.9.9\\\"\"}";
+    };
+    auto newest = [&](const std::string& json) { return launcher::NewestRelease(json, site); };
+    assert(newest(release("v2.0.2")).setupUrl == site + "download/v2.0.2/M1TP2-Native-Setup-v2.0.2.exe");
+    // Listed by date, so a late patch to an old version can come first
+    const auto r = newest("[" + release("v1.9.9") + "," + release("nightly") + "," + release("v2.0.3-rc.2") + "," + release("v2.0.3-rc.1") + "]");
+    assert(r.tag == "v2.0.3-rc.2" && r.setupName == "M1TP2-Native-Setup-v2.0.3-rc.2.exe" && r.pageUrl == site + "tag/v2.0.3-rc.2");
+    assert(r.setupUrl == site + "download/v2.0.3-rc.2/" + r.setupName && r.sumsUrl == site + "download/v2.0.3-rc.2/SHA256SUMS.txt");
+    assert(newest("[" + release("v2.0.3") + "," + release("v2.0.3-rc.2") + "]").tag == "v2.0.3");
+    // Never the files of another release
+    assert(newest("[" + release("v2.0.4", false) + "," + release("v2.0.3") + "]").setupUrl.empty());
+    assert(newest("[]").tag.empty() && newest("{\"message\": \"Not Found\"}").tag.empty());
+}
+
+void checkAirDefense() {
+    using namespace m1::combat_ai;
+    for (int unit : {8,24,26,40,41,49,50}) assert(IsAirDefense(unit) && AirDefenseScan(unit)<=170);
+    for (int unit : {0,1,27,32,55,71}) assert(!IsAirDefense(unit));
+    assert(HasAirRadar(40) && !HasAirRadar(49) && AirDefenseScan(40)<AirDefenseScan(8));
+    for (int weapon : {3,4,2,22}) assert(!SamHitPercent(weapon));
+    assert(!FlarePercent(54) && FlarePercent(8)<FlarePercent(19));
+    for (int weapon : {8,19,20,21,54}) {                      // ids run up by a few, with the PC in the top byte
+        int home=0;
+        for (unsigned i=0;i<4000;++i) home+=SamGoesHome(0x01000000u+i*3,weapon);
+        assert(std::abs(home/40-SamHitPercent(weapon))<=4);
+    }
+    FcsAimContext sky{41,1,0,2000.f,0.f,20.f,1.f}, tank=sky;
+    sky.atAircraft=true;
+    assert(VehicleFcsAimJitter(sky).yawHalfDeg<VehicleFcsAimJitter(tank).yawHalfDeg*.5f);
+}
+void checkHelicopters() {
+    using namespace m1::helicopter;
+    Pilot p;
+    const Point start{0,0}, away{6000,0}, wp{0,5000}, next{0,8000};
+    assert(!p.order(away,away,start) && !p.onWay);              // where the battle puts it, it may hunt at once
+    assert(!p.order(away,away,start));
+    assert(p.takes(start,{0,5000},1000,false) && !p.takes(start,{-3000,0},1000,false)); // 8 km around its point, or in reach
+    assert(p.order(wp,next,start) && p.onWay);                // a new order comes first
+    assert(!p.takes({0,500},{0,1000},5000,true));             // and nothing stops it for the first kilometre
+    assert(p.takes({0,1100},{0,2000},5000,true) && !p.takes({0,1100},{0,9000},5000,true));
+    assert(!p.moveOn({0,1100},100) && !p.moveOn({0,1100},100+kFight-1) && p.moveOn({0,1100},100+kFight));
+    assert(!p.takes({0,1200},{0,2000},5000,true));            // it covers ground again
+    assert(!p.order(wp,next,{0,3000}) && p.onWay);
+    assert(!p.order(next,next,{0,5000}) && p.onWay);          // the next waypoint breaks off nothing
+    p.onWay=false;
+    assert(p.takes({0,8000},{3500,8000},100,true) && !p.takes({0,8000},{4500,8000},100,true));
+    assert(!p.order({20,8000},{20,8000},{0,8000}));           // the same place
+    for (float d : {500.f,1500.f,4000.f,9000.f}) for (int side : {-1,1}) {
+        const Point prey{100,200}, from{100+d,200}, to=hunt(from,prey,side,8000);
+        assert(apart(to,prey)<=std::min(d,kStandoff)+1 && apart(to,prey)>=std::min(d,kClosest)-1);
+    }
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -1834,6 +1906,9 @@ int main(int argc,char** argv) {
     checkBailout();
     checkSmoke();
     checkLoadout();
+    checkAirDefense();
+    checkUpdates();
+    checkHelicopters();
     fs::path game=argc>1 ? fs::absolute(argv[1]) : fs::path{};
     fs::path work=fs::absolute("director-"+std::to_string(GetCurrentProcessId()));
     assert(fs::create_directory(work));

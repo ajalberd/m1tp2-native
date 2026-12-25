@@ -1,0 +1,241 @@
+#include "helicopter.h"
+#include "combat_ai.h"
+#include "common.h"
+#include "patch.h"
+#include <unordered_map>
+#include <windows.h>
+
+namespace m1 {
+namespace helicopter {
+namespace {
+constexpr uint32_t stockFly = 0x4050E0, flySite = 0x42D288;
+constexpr uint32_t stockHide = 0x404DE0, hideSite = 0x405BBD; // after a contact it has no weapon for
+constexpr uint32_t postOrder = 0x4195A0, targetValue = 0x415D20;
+constexpr uint32_t stockText = 0x448F10, textSites[] = {0x43004D, 0x430549}; // IVIS, Current Action
+constexpr uint32_t fireSites[] = {0x405C83, 0x405CEF};
+uint32_t shoot = 0; // what those sites called before: the gunnery hook
+enum State { Holding, Hiding, Closing, Attacking, Leaving, Unloading };
+
+std::unordered_map<uint32_t, Pilot> pilots;
+uint32_t lastTick;
+
+bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
+uint32_t find(uint32_t id) { return id ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id) : 0; }
+Point at(uint32_t p) { return {mem<int>(p + 0x40) / 256.f, mem<int>(p + 0x48) / 256.f}; }
+Point order(uint32_t p) { return {mem<int>(p) / 256.f, mem<int>(p + 4) / 256.f}; }
+uint32_t data(uint32_t p) {
+    const auto td = mem<uint32_t>(p + 0x288);
+    return valid(td) ? td : 0;
+}
+bool ours(uint32_t td) { return ((mem<uint32_t>(td + 0x30) ^ mem<uint32_t>(0x486E50)) & 0xc000) == 0; }
+// One of our helicopters with a living crew, flown by this PC, and not leaving or still carrying troops.
+uint32_t flying(uint32_t p) {
+    if (!valid(p) || mem<int>(p + 0x38) != 9) return 0;
+    const auto td = data(p);
+    if (!td || !mem<int>(td) || !mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 || !ours(td)) return 0;
+    if (mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return 0;
+    if (mem<int>(td + 0x18) >= Leaving || (mem<int>(td + 0xa8) && !mem<int>(td + 0xec))) return 0;
+    return td;
+}
+// A wingman flies its leader's orders. The stock game copies them over every few seconds.
+uint32_t leader(uint32_t p, uint32_t td) {
+    const auto lead = find(mem<uint32_t>(td + 0x98));
+    return valid(lead) && lead != p ? lead : p;
+}
+bool onRoute(uint32_t p) { return mem<int>(p + 0x294) != 0x22 && mem<int>(p + 0x28c) > 0; }
+uint32_t orderedPoint(uint32_t p) { return p + (onRoute(p) ? 0x2a0 : 0x3a8); }
+
+void go(uint32_t p, uint32_t td, Point to) {
+    mem<int>(p + 0x8c) = int(to.x * 256);
+    mem<int>(p + 0x94) = int(to.z * 256);
+    mem<int>(td + 0x18) = Holding;
+    mem<int>(td + 0xd4) = 0;
+}
+// A missile in the air follows the target it holds, so it keeps that one while it flies off.
+bool guiding(uint32_t p) {
+    for (int i = 0; i < 8; ++i)
+        if (mem<uint32_t>(p + 0x15c + 4 * i) && mem<uint32_t>(p + 0x88)) return true;
+    return false;
+}
+void drop(uint32_t p, uint32_t td) { if (!guiding(p)) mem<uint32_t>(p + 0x88) = mem<uint32_t>(td + 0x68) = 0; }
+
+// One of our missiles is on its way to this vehicle.
+bool inbound(uint32_t target) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(o) || mem<int>(o + 0x38) != 6 || mem<uint32_t>(o + 0x88) != target) continue;
+        const auto shooter = find(mem<uint32_t>(o + 0x158));
+        if (const auto td = valid(shooter) ? data(shooter) : 0; td && ours(td)) return true;
+    }
+    return false;
+}
+// The nearest contact on the map that it has a weapon for. With a reach: one it sees in range, not yet under fire.
+uint32_t contact(uint32_t p, const Pilot& pilot, bool route, int now, float reach = 0) {
+    const auto me = at(p);
+    uint32_t tried[4]{};
+    for (auto& t : tried) {
+        uint32_t best = 0;
+        float nearest = 1e9f;
+        const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+        for (int i = 0; i < n; ++i) {
+            const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+            if (!valid(o) || o == p || std::find(tried, &t, o) != &t) continue;
+            const int type = mem<int>(o + 0x38), seen = mem<int>(o + 0x148);
+            if ((type != 1 && type != 9 && type != 13) || (!reach && (seen <= 0 || now - seen > kReported))) continue;
+            const auto td = data(o);
+            if (!td || !mem<uint8_t>(td + 0x30) || ours(td)) continue;
+            if (!reinterpret_cast<int(__cdecl*)(uint32_t, uint32_t)>(targetValue)(o, p)) continue;
+            const float d = apart(me, at(o));
+            if (d >= nearest || (reach && (d > reach || inbound(mem<uint32_t>(o))))) continue;
+            if (!reach && apart(at(o), pilot.goal) > (route ? kWaypointLeash : kFreeLeash)) continue;
+            nearest = d;
+            best = o;
+        }
+        if (!best) return 0;
+        if (CombatAIHeloWeapon(p, mem<uint32_t>(best)) != -1 && (!reach || CombatAISees(p, best))) return best;
+        t = best;
+    }
+    return 0;
+}
+
+void steer(uint32_t p, uint32_t td) {
+    const int now = mem<int>(addr::g_GameTicks);
+    auto& pilot = pilots[mem<uint32_t>(p)];
+    const int before = std::exchange(pilot.tick, now);
+    const auto lead = leader(p, td);
+    const bool route = onRoute(lead);
+    const auto point = orderedPoint(lead);
+    const int legs = route ? mem<int>(lead + 0x28c) : 1;
+    const auto me = at(p);
+    const auto goal = order(point);
+    auto& state = mem<int>(td + 0x18);
+    const auto id = mem<uint32_t>(p);
+
+    if (pilot.order(goal, legs > 1 ? order(point + 0x2c) : goal, me)) {
+        LogPrintf("[HELO] %08X new order: to (%.0f, %.0f), %.0f m, breaks off from state %d\n", id, goal.x, goal.z, apart(me, goal), state);
+        drop(p, td);
+        state = Holding;
+    }
+    // Wingmen fly 120 m to the side, so that a flight does not meet at one point.
+    auto to = goal;
+    if (lead != p) {
+        const int k = int((id - mem<uint32_t>(lead)) & 7);
+        to.x += (k & 1 ? 120.f : -120.f) * float((k + 1) / 2);
+    }
+    if (pilot.onWay) {
+        if (apart(me, to) < kThere) {
+            pilot.onWay = pilot.leg = false;
+            pilot.lookUntil = 0;
+            LogPrintf("[HELO] %08X reached its point\n", id);
+            if (lead == p && legs > 1) { // on to the next one, as a tank does
+                reinterpret_cast<void(__cdecl*)(uint32_t, int, int, int)>(postOrder)(id, 0x30, 0, 0);
+                return;
+            }
+        } else if (state == Holding) {
+            go(p, td, to);
+            return;
+        } else if (state == Closing || state == Attacking) {
+            state = Attacking; // from where it is
+            if (!pilot.free(me)) go(p, td, to); // still guiding its last missile
+            else if (pilot.moveOn(me, now)) {
+                LogPrintf("[HELO] %08X flies on, %.0f m to go\n", id, apart(me, to));
+                drop(p, td);
+                go(p, td, to);
+            } else if (!mem<uint32_t>(p + 0x88)) go(p, td, to);
+            return;
+        } else return;
+    }
+    // On station. Holding means no contact of its own: look for one that somebody reported.
+    if (state != Holding || mem<uint32_t>(p + 0x88) || mem<int>(point + 0x18) == 2) return;
+    const Point dest{mem<int>(p + 0x8c) / 256.f, mem<int>(p + 0x94) / 256.f};
+    const bool stopped = apart(me, dest) < 60;
+    if (stopped && !pilot.lookUntil) pilot.lookUntil = now + kLook;
+    const bool looked = pilot.lookUntil && now - pilot.lookUntil >= 0;
+    auto prey = find(pilot.prey);
+    if (!looked && valid(prey) && mem<uint8_t>(mem<uint32_t>(prey + 0x288) + 0x30)) return;
+    if (!looked && now / 100 == before / 100) return; // the list once a second is enough
+    prey = contact(p, pilot, route, now);
+    if (!prey) {
+        pilot.prey = 0;
+        if (looked) pilot.lookUntil = 0;
+        return; // the stock search around the point
+    }
+    const auto target = mem<uint32_t>(prey);
+    if (!looked && target == pilot.prey) return;
+    if (target != pilot.prey) LogPrintf("[HELO] %08X hunts %08X, %.0f m\n", id, target, apart(me, at(prey)));
+    pilot.prey = target;
+    pilot.lookUntil = 0;
+    const int weapon = CombatAIHeloWeapon(p, target);
+    go(p, td, hunt(me, at(prey), pilot.side = -pilot.side, CombatAIWeaponReach(weapon)));
+}
+
+void __cdecl fly(uint32_t p) {
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    if (now < lastTick) pilots.clear(); // a new battle
+    if (const auto td = flying(p)) steer(p, td);
+    lastTick = now;
+    reinterpret_cast<void(__cdecl*)(uint32_t)>(stockFly)(p);
+}
+// A missile takes up to 20 s to arrive. The stock flight emptied its racks at one tank in that time: now a second
+// missile goes to another target, or waits for the result of the first.
+int __cdecl fire(uint32_t p) {
+    const auto td = flying(p);
+    const auto target = td ? mem<uint32_t>(p + 0x88) : 0;
+    if (target && inbound(target)) {
+        const int weapon = CombatAIHeloWeapon(p, target);
+        if (CombatAIGuided(weapon)) {
+            const auto it = pilots.find(mem<uint32_t>(p));
+            const auto other = it == pilots.end() || guiding(p) ? 0
+                             : contact(p, it->second, false, mem<int>(addr::g_GameTicks), CombatAIWeaponReach(weapon));
+            if (other) mem<uint32_t>(p + 0x88) = mem<uint32_t>(td + 0x68) = mem<uint32_t>(other);
+            return 0;
+        }
+    }
+    return reinterpret_cast<int(__cdecl*)(uint32_t)>(shoot)(p);
+}
+int __cdecl hide(uint32_t p, int x, int z) {
+    if (flying(p)) return 0; // it stays with its orders
+    return reinterpret_cast<int(__cdecl*)(uint32_t, int, int)>(stockHide)(p, x, z);
+}
+extern "C" __attribute__((used)) const char* __cdecl HelicopterAction(const char* stock, uint32_t p) {
+    const auto td = flying(p);
+    if (!td || mem<uint32_t>(p + 0x88)) return stock;
+    const auto it = pilots.find(mem<uint32_t>(p));
+    if (it == pilots.end()) return stock;
+    return it->second.onWay ? "En Route" : it->second.prey ? "Hunting" : "Searching";
+}
+// The vehicle is still in EAX when the page asks for the text.
+__attribute__((naked)) void actionText() {
+    asm volatile("pushl %%eax\n\t"
+                 "pushl 8(%%esp)\n\t"
+                 "call _HelicopterAction\n\t"
+                 "addl $8, %%esp\n\t"
+                 "ret\n\t" ::: "memory");
+}
+} // namespace
+
+bool takes(uint32_t p, int weapon) {
+    const auto td = flying(p);
+    const auto it = td ? pilots.find(mem<uint32_t>(p)) : pilots.end();
+    const auto target = td ? find(mem<uint32_t>(p + 0x88)) : 0;
+    if (it == pilots.end() || !valid(target)) return true;
+    if (guiding(p)) return true;
+    const auto lead = leader(p, td);
+    if (it->second.onWay && mem<int>(orderedPoint(lead) + 0x18) == 2) return false; // holds its fire
+    return it->second.takes(at(p), at(target), CombatAIWeaponReach(weapon), onRoute(lead));
+}
+} // namespace helicopter
+
+void HelicopterInstallHooks() {
+    using namespace helicopter;
+    if (GetEnvironmentVariableA("M1TP2_STOCK_FLIGHT", nullptr, 0)) return; // to compare
+    bool ok = InstallCallVerified(flySite, stockFly, reinterpret_cast<void*>(&fly)) &&
+                    InstallCallVerified(hideSite, stockHide, reinterpret_cast<void*>(&hide));
+    shoot = fireSites[0] + 5 + mem<uint32_t>(fireSites[0] + 1);
+    for (auto site : fireSites) ok &= InstallCallVerified(site, shoot, reinterpret_cast<void*>(&fire));
+    int text = 0;
+    for (auto site : textSites) text += InstallCallVerified(site, stockText, reinterpret_cast<void*>(&actionText));
+    LogPrintf("[HELO] Orders and hunting %s, IVIS text %d/2\n", ok ? "OK" : "SKIP", text);
+}
+} // namespace m1

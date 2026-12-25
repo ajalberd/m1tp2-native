@@ -15,6 +15,7 @@ constexpr double kAngleUnitsPerDeg = 4294967296.0 / 360.0; // 2^32 = 360 deg
 constexpr double kMaxM1SlewDegS    = 42.0;                 // Real M1A2 max turret traverse (~40-42 deg/s)
 constexpr double kMaxM1PitchDegS   = 22.0;                 // Real M1A2 max gun elevation (~20-25 deg/s)
 constexpr int32_t kMaxFcsLeadFp    = 35 * 256;             // 35 m/s (~126 km/h) max cross-speed clamp
+constexpr int32_t kMaxAirLeadFp    = 130 * 256;            // with an aircraft in the sight: a Su-25 crosses at 75 to 100 m/s
 
 using MouseToStickFn = void(__cdecl*)(const int32_t* vpRect, int32_t scaleX, int32_t scaleY);
 using MulDivFnType   = int32_t(__cdecl*)(int32_t a, int32_t b, int32_t c);
@@ -231,6 +232,23 @@ extern "C" int32_t __cdecl Impl_GunPitchMulDiv(
     return stockDelta;
 }
 
+// A living aircraft within 3 degrees of the gun.
+static bool AircraftInSight(const uint8_t* tank) {
+    const auto p = uint32_t(reinterpret_cast<uintptr_t>(tank));
+    const int count = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < count; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (o < 0x10000 || (mem<int>(o + 0x38) != 9 && mem<int>(o + 0x38) != 14)) continue;
+        const auto data = mem<uint32_t>(o + 0x288);
+        if (data < 0x10000 || !mem<uint8_t>(data + 0x30)) continue;
+        int yaw = 0, pitch = 0, range = 0;
+        reinterpret_cast<void(__cdecl*)(int, int, int, int, int, int, int*, int*, int*)>(0x4064F0)(
+            mem<int>(o + 0x40), mem<int>(o + 0x44), mem<int>(o + 0x48), mem<int>(p + 0x40), mem<int>(p + 0x44), mem<int>(p + 0x48), &yaw, &pitch, &range);
+        if (std::abs(int(uint32_t(yaw) - mem<uint32_t>(p + 0x78)) / 11930465) < 3) return true;
+    }
+    return false;
+}
+
 extern "C" int32_t __cdecl Impl_ShellLeadSinMul(
     int32_t lasedRange, int32_t stockOmega, void* shooterTank) {
 
@@ -252,7 +270,8 @@ extern "C" int32_t __cdecl Impl_ShellLeadSinMul(
         // Use 0.45s EMA-smoothed angular tracking rate + physical cross-speed clamp (35 m/s)
         double clampedOmega = std::clamp(g_fcsOmegaEma, -600000000.0, 600000000.0);
         int32_t smoothLead  = origSinMul(lasedRange, static_cast<int32_t>(clampedOmega));
-        outLead = std::clamp(smoothLead, -kMaxFcsLeadFp, kMaxFcsLeadFp);
+        const int32_t most = AircraftInSight(static_cast<const uint8_t*>(shooterTank)) ? kMaxAirLeadFp : kMaxFcsLeadFp;
+        outLead = std::clamp(smoothLead, -most, most);
     }
 
     g_tel.lastLeadMps = static_cast<float>(outLead) / 256.0f;

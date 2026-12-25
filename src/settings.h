@@ -59,6 +59,7 @@ template <class C> void read(C& c, const char* key, const char* val) {
     on("SkipIntro", c.skipIntro);
     on("ShowLauncherOnStartup", c.showLauncherOnStartup);
     on("CheckForUpdates", c.checkForUpdates);
+    on("ReleaseCandidates", c.releaseCandidates);
     on("EnableMods", c.enableMods);
     if (is("CampaignMode")) c.campaignMode = std::atoi(val) ? 2 : 0; // 1 was Enhanced
     number("CampaignStyle", c.campaignStyle, 0, campaign_ui::StyleCount - 1);
@@ -154,6 +155,7 @@ template <class C> void write(FILE* f, const C& c) {
     num("SkipIntro", c.skipIntro);
     num("ShowLauncherOnStartup", c.showLauncherOnStartup);
     num("CheckForUpdates", c.checkForUpdates);
+    num("ReleaseCandidates", c.releaseCandidates);
     num("EnableMods", c.enableMods);
     note("LAN co-op. NetJoinAddress: extra hosts to look for, e.g. 10.0.0.5, 192.168.2.20:47710");
     str("NetPlayerName", text(c.netPlayerName));

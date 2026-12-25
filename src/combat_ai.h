@@ -15,7 +15,38 @@ void CombatAIWeaponName(int32_t wid, char* out, unsigned cap);
 // Wraps AI FireWeapon(vehicle) calls from gunnery.cpp to apply OPFOR night/low-vis gunnery dispersion.
 int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void*));
 
+// The weapon a helicopter would use against this vehicle, at any range, or -1. It does not select it.
+int CombatAIHeloWeapon(uint32_t helo, uint32_t targetId);
+float CombatAIWeaponReach(int weapon); // metres
+bool CombatAIGuided(int weapon);
+bool CombatAISees(uint32_t observer, uint32_t target); // two vehicles, not ids
+
 namespace combat_ai {
+
+// Vehicles built to shoot at aircraft: M5 ADV, Avenger, LAV-ADV, SA-3, ZPU-23, 2S6, ZSU-23/4, SA-13, SA-15.
+inline constexpr bool IsAirDefense(int unit) {
+    return unit == 3 || unit == 8 || unit == 11 || unit == 24 || unit == 26 || unit == 40 || unit == 41 || unit == 49 || unit == 50;
+}
+inline constexpr bool HasAirRadar(int unit) { return unit == 24 || unit == 40 || unit == 41 || unit == 50; }
+// Ticks between two looks at an aircraft. The crew fires on the third, where the stock one took 11 s or more.
+inline constexpr int AirDefenseScan(int unit) { return HasAirRadar(unit) ? 130 : 170; }
+// Percent of missiles that go home. The others pass wide, and flares still draw off the heat seekers.
+inline constexpr int SamHitPercent(int weapon) {
+    switch (weapon) {
+        case 20: return 75;          // SA-15
+        case 54: return 70;          // SA-19
+        case 8: case 19: return 60;  // Stinger, SA-13
+        case 21: return 50;          // SA-16
+        default: return 0;           // not an anti-aircraft missile
+    }
+}
+// Percent of the flares it notices that draw it off. A command-guided SA-19 has no seeker to fool.
+inline constexpr int FlarePercent(int weapon) { return weapon == 54 ? 0 : weapon == 8 ? 20 : weapon == 19 ? 30 : 50; }
+inline constexpr bool SamGoesHome(uint32_t missileId, int weapon) {
+    uint32_t h = missileId * 2654435761u;
+    h = (h ^ (h >> 15)) * 2246822519u;
+    return int((h ^ (h >> 13)) % 100) < SamHitPercent(weapon);
+}
 
 struct WeaponCandidate {
     int32_t id = -1;
@@ -354,6 +385,7 @@ struct FcsAimContext {
     float   shooterMps   = 0.f;   // shooter ground speed (m/s)
     float   tgtCrossMps  = 0.f;   // target lateral velocity perpendicular to LOS (m/s)
     float   tgtAccelMps2 = 0.f;   // target velocity change rate (jinking/braking/turning)
+    bool    atAircraft   = false;
 };
 
 // Pure daytime FCS / stabilization / lead dispersion (1-sigma Gaussian angular spread in degrees).
@@ -445,6 +477,12 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     j.yawHalfDeg   = std::min(j.yawHalfDeg, 2.5f);
     j.pitchHalfDeg = std::min(j.pitchHalfDeg, 1.5f);
     j.rangeFracErr = std::min(j.rangeFracErr, 0.30f);
+    // The radar on a 2S6 or a ZSU-23/4 tracks aircraft, not tanks.
+    if (ctx.atAircraft && HasAirRadar(ctx.unitType)) {
+        j.yawHalfDeg *= .4f;
+        j.pitchHalfDeg *= .4f;
+        j.rangeFracErr *= .3f;
+    }
     return j;
 }
 

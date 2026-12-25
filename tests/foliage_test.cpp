@@ -1219,6 +1219,76 @@ static void checkDamage() {
             assert(lay(8000, 42) == 0 && lay(12000, 43) == 0); // the same tanks again
             assert(lay(15000, 45) == 1);
         }
+        {   // Commander up or down: all around at once, or mostly ahead.
+            const Watch all[] = {Watch::Up, Watch::Shelter, Watch::Down, Watch::Blind};
+            assert(noticing(Watch::Up, 170.f, 1200.f, 0.f, false) == .6f && noticing(Watch::Down, 20.f, 1200.f, 0.f, false) == 1.f);
+            assert(noticing(Watch::Down, 90.f, 1200.f, 0.f, false) == 1.75f && noticing(Watch::Down, -180.f, 1200.f, 0.f, false) == 3.f);
+            for (float off = 0; off <= 180; off += 10) for (float dist : {200.f, 800.f, 2000.f}) for (bool fired : {false, true}) {
+                float last = 0;
+                for (auto w : all) { const float n = noticing(w, off, dist, 0.f, fired); assert(n >= last); last = n; } // by day in that order
+                for (auto w : all) for (float dark : {0.f, .5f, 1.f}) assert(!fired || noticing(w, off, dist, dark, true) <= 1.5f);
+                assert(noticing(Watch::Down, off, dist, 1.f, fired) == noticing(Watch::Down, off, dist, 0.f, fired)); // thermal
+            }
+            // At night his eyes win close in and the viewer far out.
+            assert(noticing(Watch::Up, 90.f, 300.f, 1.f, false) < noticing(Watch::Down, 90.f, 300.f, 1.f, false));
+            assert(noticing(Watch::Up, 90.f, 1200.f, 1.f, false) > noticing(Watch::Down, 90.f, 1200.f, 1.f, false));
+            assert(findsReported(Watch::Up, 170.f, 1500.f, 0.f) && findsReported(Watch::Down, -40.f, 1500.f, 0.f) && !findsReported(Watch::Down, 90.f, 500.f, 0.f));
+            assert(!findsReported(Watch::Up, 170.f, 1500.f, 1.f) && findsReported(Watch::Up, 170.f, 400.f, 1.f));
+            // The same tank on the flank, called from the hatch and from inside.
+            auto first = [&](Watch w, Cue want) {
+                Tracker t{};
+                t.pace = pace(w);
+                for (uint32_t n = 1000, quiet = 0; n < 3000; n += 2) {
+                    const Cue c = t.update(n, true, 42, -90.f, aligned, n < quiet ? Voice::Own : Voice::Idle);
+                    if (c == want) return n - 1000;
+                    if (c != Cue::None) quiet = n + 190;
+                }
+                return 9999u;
+            };
+            assert(first(Watch::Up, Cue::Target) == 0 && first(Watch::Down, Cue::Target) == 70);
+            assert(first(Watch::Up, Cue::TraverseLeft) + 70 == first(Watch::Down, Cue::TraverseLeft));
+        }
+        {   // Breaking off. A T-72 in the sight that is busy elsewhere, a second one behind, a truck to the side.
+            Candidate c[3] = {{1, 29, 1, 1000.f, 0.f, 0.f, 0, false, false}, {2, 29, 1, 1000.f, 150.f, 0.f, 0, false, false},
+                              {3, 42, 1, 500.f, 60.f, 0.f, 0, true, false}};
+            float score = 0;
+            auto pick = [&](Focus& f, uint32_t now, Watch w, bool ready = false, int n = 3, bool alive = true) {
+                const int i = f.choose(now, w, c, n, 0, ready, alive, score);
+                return i < 0 ? 0u : c[i].id;
+            };
+            Focus f{};
+            assert(pick(f, 1000, Watch::Up) == 1 && !f.broke);  // neither the second tank nor a truck is a reason
+            c[1].targetingPlayer = true;
+            assert(pick(f, 1010, Watch::Up, true) == 1);        // the shot he is about to take comes first
+            assert(pick(f, 1200, Watch::Up, false) == 2 && f.broke);
+            assert(pick(f, 1210, Watch::Up) == 2 && !f.broke);  // said once
+            assert(pick(f, 1500, Watch::Up) == 2 && pick(f, 1610, Watch::Up) == 1); // the gunner stays with his own target
+            assert(pick(f, 2300, Watch::Up) == 1 && pick(f, 4000, Watch::Up) == 1); // and is not asked again at once
+            assert(pick(f, 4700, Watch::Up) == 2 && f.broke);
+            { Focus g{}; assert(pick(g, 1000, Watch::Up, true) == 1 && pick(g, 1299, Watch::Up, true) == 1 && pick(g, 1300, Watch::Up, true) == 2); }
+            { Focus g{}; c[0].targetingPlayer = true; assert(pick(g, 1000, Watch::Up) == 1); c[0].targetingPlayer = false; } // no better than this one
+            { Focus g{}; c[1].dmgFlags = 0x20; assert(pick(g, 1000, Watch::Up) == 1); c[1].dmgFlags = 0; }
+            {   // The gunner swings to it.
+                Focus g{};
+                assert(pick(g, 1000, Watch::Up) == 2);
+                c[0].yawErrDeg = -150.f; c[1].yawErrDeg = 0.f;
+                assert(pick(g, 1300, Watch::Up) == 2 && !g.alarm && pick(g, 1700, Watch::Up) == 2);
+                c[0].yawErrDeg = 0.f; c[1].yawErrDeg = 150.f;
+            }
+            // Inside he stays with the target, sees nothing else but what is close to it, and starts over when it is dead.
+            Focus d{};
+            assert(d.looksAt(Watch::Down, 2, 150.f) && pick(d, 1000, Watch::Down) == 1 && !d.broke);
+            assert(!d.looksAt(Watch::Down, 2, 150.f) && d.looksAt(Watch::Down, 2, 10.f) && d.looksAt(Watch::Up, 2, 150.f));
+            c[0].yawErrDeg = 40.f; // the sight wanders
+            assert(pick(d, 1100, Watch::Down) == 1);
+            std::swap(c[0], c[2]);  // out of sight: the list now ends before it
+            assert(pick(d, 1200, Watch::Down, false, 2) == 0 && pick(d, 1390, Watch::Down, false, 2) == 0);
+            assert(pick(d, 1410, Watch::Down, false, 2) == 2 && !d.locked);
+            d.locked = 1; d.seenTick = d.laidTick = 2000;
+            assert(pick(d, 2010, Watch::Down, false, 2, false) == 2); // dead
+            std::swap(c[0], c[2]);
+            { Focus g{}; g.locked = 1; g.laidTick = 1000; pick(g, 1800, Watch::Down); assert(g.locked == 1); pick(g, 1801, Watch::Down); assert(!g.locked); } // turned away for good
+        }
         // Fire command wording: keep a suitable selected round, else the best one carried.
         assert(pickRound(1, Round::Heat, 7u) == Round::Sabot && pickRound(1, Round::Staff, 15u) == Round::Staff);
         assert(pickRound(2, Round::Mpat, 7u) == Round::Mpat && pickRound(2, Round::Sabot, 7u) == Round::Heat);

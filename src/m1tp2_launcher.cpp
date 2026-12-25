@@ -41,12 +41,14 @@
 #include <thread>
 #include <vector>
 #include "launcher_desk.h"
+#include "launcher_update.h"
 #include "range_controls.h"
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.0.2";
-constexpr const char* kGithubLatestUrl = "https://api.github.com/repos/ajalberd/m1tp2-native/releases/latest";
+constexpr const char* kLauncherVersion = "2.0.3-rc.1";
+constexpr const char* kReleasesUrl = "https://github.com/ajalberd/m1tp2-native/releases/";
+constexpr const char* kReleasesApi = "https://api.github.com/repos/ajalberd/m1tp2-native/releases";
 
 // Same fields and defaults as Config in common.h; settings.h reads and writes both.
 struct LauncherCfg {
@@ -62,6 +64,7 @@ struct LauncherCfg {
     bool  skipIntro             = true;
     bool  showLauncherOnStartup = true;
     bool  checkForUpdates       = true;
+    bool  releaseCandidates     = false;
     bool  enableMods            = true;
     int   campaignMode          = 2;    // 0=Original, 2=Dynamic
     int   campaignStyle         = 6; // Classic 98
@@ -350,31 +353,6 @@ static std::wstring Utf8ToWide(const std::string& s) {
     return w;
 }
 
-static bool ParseSemVer(const std::string& tag, int& maj, int& min, int& pat, std::string& pre) {
-    maj = min = pat = 0;
-    pre.clear();
-    const char* p = tag.c_str();
-    while (*p && (*p == 'v' || *p == 'V' || *p == ' ')) ++p;
-    if (std::sscanf(p, "%d.%d.%d", &maj, &min, &pat) < 2) return false;
-    const char* dash = std::strchr(p, '-');
-    if (dash && dash[1]) pre = dash + 1;
-    return true;
-}
-
-static bool IsNewerSemVer(const std::string& remoteTag, const std::string& localVer) {
-    int rMaj, rMin, rPat, lMaj, lMin, lPat;
-    std::string rPre, lPre;
-    if (!ParseSemVer(remoteTag, rMaj, rMin, rPat, rPre)) return false;
-    if (!ParseSemVer(localVer,  lMaj, lMin, lPat, lPre)) return false;
-    if (rMaj != lMaj) return rMaj > lMaj;
-    if (rMin != lMin) return rMin > lMin;
-    if (rPat != lPat) return rPat > lPat;
-    // SemVer pre-release ordering: 2.0.0-rc.1 < 2.0.0-rc.2 < 2.0.0 (final release)
-    if (lPre.empty()) return false;
-    if (rPre.empty()) return true;
-    return rPre > lPre;
-}
-
 static bool WinHttpFetch(const std::string& url,
                          std::string* outStr,
                          const std::string* outFilePath,
@@ -496,28 +474,6 @@ static bool WinHttpFetch(const std::string& url,
     return success;
 }
 
-static bool ExtractJsonStringField(const std::string& json, const std::string& key, size_t startPos,
-                                   std::string& outVal, size_t* outNextPos = nullptr) {
-    std::string pat = "\"" + key + "\"";
-    size_t pos = json.find(pat, startPos);
-    if (pos == std::string::npos) return false;
-    pos = json.find(':', pos + pat.size());
-    if (pos == std::string::npos) return false;
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) return false;
-    ++pos;
-    std::string val;
-    while (pos < json.size() && json[pos] != '"') {
-        if (json[pos] == '\\' && pos + 1 < json.size()) {
-            ++pos;
-        }
-        val.push_back(json[pos++]);
-    }
-    outVal = val;
-    if (outNextPos) *outNextPos = (pos < json.size()) ? (pos + 1) : pos;
-    return true;
-}
-
 static bool ComputeFileSha256Hex(const std::string& path, std::string& outHex) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -550,7 +506,8 @@ static bool ComputeFileSha256Hex(const std::string& path, std::string& outHex) {
     return ok;
 }
 
-static void StartUpdateCheck(const std::shared_ptr<UpdaterState>& st) {
+// GitHub's "latest" is the newest full release. The list also has the release candidates.
+static void StartUpdateCheck(const std::shared_ptr<UpdaterState>& st, bool candidates) {
     int cur = st->phase.load();
     if (cur == static_cast<int>(UpdatePhase::Checking) ||
         cur == static_cast<int>(UpdatePhase::Downloading) ||
@@ -558,9 +515,9 @@ static void StartUpdateCheck(const std::shared_ptr<UpdaterState>& st) {
         return;
     }
     st->phase.store(static_cast<int>(UpdatePhase::Checking));
-    std::thread([st]() {
+    std::thread([st, candidates]() {
         std::string body, err;
-        if (!WinHttpFetch(kGithubLatestUrl, &body, nullptr, st, err)) {
+        if (!WinHttpFetch(std::string(kReleasesApi) + (candidates ? "?per_page=30" : "/latest"), &body, nullptr, st, err)) {
             if (!st->cancel.load()) {
                 std::lock_guard<std::mutex> lk(st->mtx);
                 st->errorMsg = err;
@@ -568,40 +525,22 @@ static void StartUpdateCheck(const std::shared_ptr<UpdaterState>& st) {
             }
             return;
         }
-        std::string tag, htmlUrl;
-        if (!ExtractJsonStringField(body, "tag_name", 0, tag)) {
-            std::lock_guard<std::mutex> lk(st->mtx);
-            st->errorMsg = "Could not parse release tag";
-            st->phase.store(static_cast<int>(UpdatePhase::Error));
-            return;
-        }
-        const std::string releases="https://github.com/ajalberd/m1tp2-native/releases/";
-        const auto prefix=releases+"download/"+tag+"/";
-        const auto file="M1TP2-Native-Setup-"+tag+".exe";
-        htmlUrl=releases+"tag/"+tag;
-        std::string setupUrl, setupName, sumsUrl, dlUrl;
-        size_t scanPos=body.find("\"assets\"");
-        while (scanPos!=std::string::npos &&
-               ExtractJsonStringField(body,"browser_download_url",scanPos,dlUrl,&scanPos)) {
-            if (dlUrl==prefix+file) { setupUrl=dlUrl; setupName=file; }
-            if (dlUrl==prefix+"SHA256SUMS.txt") sumsUrl=dlUrl;
-        }
+        const launcher::Release found = launcher::NewestRelease(body, kReleasesUrl);
+        const bool newer = launcher::IsNewerVersion(found.tag, kLauncherVersion);
         std::lock_guard<std::mutex> lk(st->mtx);
-        st->latestTag  = tag;
-        st->releaseUrl = htmlUrl;
-        st->setupUrl   = setupUrl;
-        st->setupName  = setupName;
-        st->sumsUrl    = sumsUrl;
-        if (tag.size()>32 || !tag.starts_with('v') || tag.find_first_not_of("0123456789.",1)!=std::string::npos) {
-            st->errorMsg="Unexpected release tag";
+        st->latestTag  = found.tag;
+        st->releaseUrl = found.pageUrl;
+        st->setupUrl   = found.setupUrl;
+        st->setupName  = found.setupName;
+        st->sumsUrl    = found.sumsUrl;
+        if (found.tag.empty()) {
+            st->errorMsg = "No release found";
             st->phase.store(static_cast<int>(UpdatePhase::Error));
-        } else if (IsNewerSemVer(tag,kLauncherVersion) && (setupUrl.empty() || sumsUrl.empty())) {
-            st->errorMsg="Missing installer or checksums";
+        } else if (newer && (found.setupUrl.empty() || found.sumsUrl.empty())) {
+            st->errorMsg = "Missing installer or checksums";
             st->phase.store(static_cast<int>(UpdatePhase::Error));
-        } else if (IsNewerSemVer(tag, kLauncherVersion)) {
-            st->phase.store(static_cast<int>(UpdatePhase::Available));
         } else {
-            st->phase.store(static_cast<int>(UpdatePhase::UpToDate));
+            st->phase.store(static_cast<int>(newer ? UpdatePhase::Available : UpdatePhase::UpToDate));
         }
     }).detach();
 }
@@ -840,7 +779,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     bool runningInstaller=false;
     auto updater = std::make_shared<UpdaterState>();
     if (cfg.checkForUpdates) {
-        StartUpdateCheck(updater);
+        StartUpdateCheck(updater, cfg.releaseCandidates);
     }
 
     // Live SDL3 Joystick / HOTAS tester & binder state
@@ -1341,7 +1280,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Commander's gunnery calls", &cfg.commanderVoice);
                         tip("Your commander calls targets and turret corrections, and where your misses land.");
                         ImGui::Checkbox("Commander fires the .50 cal", &cfg.commanderGun);
-                        tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,100 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nInfantry shoots at him while he is up. J switches between automatic, up and down.");
+                        tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
                         ImGui::Checkbox("Radio subtitles", &cfg.radioSubtitles);
                         tip("Shows the last five radio calls in the top left corner.");
                         ImGui::EndGroup();
@@ -1810,7 +1749,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             auto up = static_cast<UpdatePhase>(updater->phase.load());
                             ImGui::BeginDisabled(up == UpdatePhase::ReadyToInstall || up == UpdatePhase::Checking ||
                                                  up == UpdatePhase::Downloading || up == UpdatePhase::Verifying);
-                            if (ImGui::Button("Check now", button)) StartUpdateCheck(updater);
+                            int channel = cfg.releaseCandidates;
+                            ImGui::SetNextItemWidth(button.x);
+                            if (ImGui::Combo("##UpdateChannel", &channel, "Releases only\0Release candidates too\0")) {
+                                cfg.releaseCandidates = channel == 1;
+                                StartUpdateCheck(updater, cfg.releaseCandidates);
+                            }
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                ImGui::SetTooltip("Release candidates come out first and are less tested.\n"
+                                                  "For co-op, every PC needs the same version.");
+                            if (ImGui::Button("Check now", button)) StartUpdateCheck(updater, cfg.releaseCandidates);
                             ImGui::EndDisabled();
                             std::lock_guard<std::mutex> lk(updater->mtx);
                             if (up == UpdatePhase::Checking)
@@ -1848,6 +1796,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             fresh.campaignZoom = cfg.campaignZoom;
                             std::copy_n(cfg.ammoLoad, 4, fresh.ammoLoad);
                             fresh.enableMods = cfg.enableMods;
+                            fresh.checkForUpdates = cfg.checkForUpdates;
+                            fresh.releaseCandidates = cfg.releaseCandidates;
                             fresh.netPort = cfg.netPort;
                             std::memcpy(fresh.netJoinAddress, cfg.netJoinAddress, sizeof fresh.netJoinAddress);
                             std::memcpy(fresh.netPlayerName, cfg.netPlayerName, sizeof fresh.netPlayerName);
@@ -1856,7 +1806,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                             RefreshJoyList();
                             statusNote = "Settings reset";
                         }
-                        ImGui::TextDisabled("Keeps your campaign, mods and co-op details.");
+                        ImGui::TextDisabled("Keeps your campaign, mods, update and co-op details.");
                         ImGui::EndGroup();
 
                         ImGui::EndTabItem();

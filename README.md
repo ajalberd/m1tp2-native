@@ -76,7 +76,7 @@ More in the [campaign guide](docs/CAMPAIGN_GUIDE.md).
 
 ![The commander fires the .50 cal from his hatch in Poland](docs/previews/v2_commander.jpg)
 
-- **The commander fights too.** While you are in the gunner's sight, he engages infantry and light vehicles with the .50 cal. Watch him from outside: he turns the cupola, fires, and drops inside under fire. He can be hit. **J** sets him to automatic, up or down.
+- **The commander fights too.** While you are in the gunner's sight, he engages infantry and light vehicles with the .50 cal. Watch him from outside: he turns the cupola, fires, and drops inside under fire. With his head out he sees all around and calls targets on the flanks and rear within a second or two. If something more dangerous takes aim at you, he breaks in with a new fire command. Buttoned up he is safe and stays with your target until it is finished, so a second tank can surprise you. If he is hit, the .50 cal and his calls are gone for the battle. **J** sets him to automatic, up or down.
 - **Crew calls.** "Identified", "Target!", "He's burning!" Your crew spots, confirms kills and answers orders. Friendly platoons report contacts, losses and artillery on the radio, with optional subtitles.
 - **Every man counts.** Commander, gunner, loader and driver each have ratings that change how the tank fights. They earn experience, and casualties last.
 
@@ -148,6 +148,8 @@ More in the [Proving Grounds guide](docs/PROVING_GROUNDS.md).
 2. Download the newest **`M1TP2-Native-Setup-…exe`** from [Releases](https://github.com/ajalberd/m1tp2-native/releases).
 3. Run it. It finds your game folder, backs up old `ddraw.dll` files to `_m1tp2_backup\` and puts a shortcut on your desktop.
 4. Start **`m1tp2_native.exe`**. In the game, **F12** opens settings and keys.
+
+The launcher tells you when a new version is out and installs it with one click. To get release candidates early, choose **Release candidates too** under **Updates and files**.
 
 Updating to 2.0 from an older version resets your settings to the new defaults once. Saves from the Dynamic campaign (2.0 RC2 and later) carry on.
 

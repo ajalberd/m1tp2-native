@@ -49,6 +49,15 @@ inline const Rifle* rifle(int weapon) {
 inline float risk(const Rifle& r, float dist, float speed) {
     return r.risk * std::clamp(200 / std::max(dist, 1.f), .25f, 2.5f) / (1 + .15f * std::min(speed, 15.f));
 }
+// Splinters. Chance that a round which bursts this far away hits him. shell: heavy artillery.
+inline float splinters(bool shell, float dist) {
+    const float close = std::max(0.f, 1 - dist / (shell ? 75 : 25));
+    return (shell ? .35f : .12f) * close * close;
+}
+inline float alarming(bool shell) { return shell ? 150.f : 60.f; } // metres. Left to himself he takes cover from those
+constexpr float lidStops = .25f;  // the share of the splinters that still reaches him under a lid held low
+constexpr uint32_t stowed = 1500; // his thermal viewer stays inside so long after a shell close by
+constexpr uint32_t quiet = 3000; // so long after the last fire at him he comes up again just to look around
 enum class Hatch { Auto, Up, Down };
 
 struct V { float x = 0, y = 0, z = 0; };
@@ -74,7 +83,9 @@ const std::vector<Body>& bodies();
 // How far the cupola is turned from the turret, in game angle units. False: leave it as the model has it.
 bool ring(uint32_t id, int32_t& turned);
 bool exposed();                          // the commander of the player's tank is out of his hatch
+tc_spotter::Watch watch();               // how he keeps watch
 void nextHatch();                        // the J key: automatic, up, down
 void hit(uint32_t shooter, bool killed);
+void burst(int weapon, float x, float y, float z); // a round came down there, in metres
 int range(uint32_t shooter, int stock); // the sight setting for the round being fired
 } // namespace m1::tc_gun

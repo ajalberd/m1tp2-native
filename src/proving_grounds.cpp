@@ -16,6 +16,7 @@
 #include "video_sdl.h"
 #include "realistic_sight.h"
 #include "radio_chatter.h"
+#include "tc_gun.h"
 #include "patch.h"
 #include "deployment.h"
 #include <windows.h>
@@ -64,7 +65,7 @@ const char* unitName(uint32_t p) {
 }
 
 unsigned autoSeconds;
-bool testFires, testBail, testRepair, testDrive, testSabot, sabotFired, holdBlue;
+bool testFires, testBail, testRepair, testShells, testDrive, testSabot, sabotFired, holdBlue, hatchSet;
 unsigned driveStep;
 int testAlly;
 bool testCampaign, testBattle, coverPlaced;
@@ -279,6 +280,7 @@ void initWorker() {
     testFires=GetEnvironmentVariableA("M1TP2_RANGE_FIRES",nullptr,0)!=0;
     testBail=GetEnvironmentVariableA("M1TP2_RANGE_BAIL",nullptr,0)!=0;
     testRepair=GetEnvironmentVariableA("M1TP2_RANGE_REPAIR",nullptr,0)!=0;
+    testShells=GetEnvironmentVariableA("M1TP2_RANGE_SHELLS",nullptr,0)!=0;
     g_cfg.fullscreen = g_cfg.vsync = false;
     g_cfg.skipIntro = g_cfg.disableJoystick = true;
     g_cfg.windowWidth = 1280;
@@ -819,6 +821,44 @@ void onFrame() {
             if ((mem<unsigned>(td+0x30)&0xc000)==0x4000) damage::drill(mem<unsigned>(p),damage::Fire::None,true);
         });
         damage::drill(mem<unsigned>(addr::g_PlayerVehicleId),damage::Fire::Contained,false);
+    }
+    // M1TP2_RANGE_HATCH: 1 keeps the player's commander up, 2 down. M1TP2_RANGE_SHELLS: a mission lands around him.
+    char hatch[4]{};
+    if (automated() && elapsed>=20 && !hatchSet && GetEnvironmentVariableA("M1TP2_RANGE_HATCH",hatch,sizeof hatch))
+        for (int i=std::atoi(hatch);i>0;--i) tc_gun::nextHatch();
+    if (elapsed>=20) hatchSet=true;
+    if (testShells && elapsed>=500) {
+        testShells=false;
+        uint32_t caller=0;
+        vehicles([&](uint32_t p,uint32_t td) { if ((mem<unsigned>(td+0x30)&0xc000)==0x4000) caller=p; });
+        if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)); me && caller)
+            reinterpret_cast<void(__cdecl*)(int,int,int,int,int,int,uint32_t)>(0x42DF10)(mem<int>(me+0x40),0,mem<int>(me+0x48),52,8,
+                mem<int>(caller+0x17c),mem<uint32_t>(caller));
+    }
+    // M1TP2_RANGE_FLIGHT=second:x:z[:route] sends our helicopters to a point in metres from the player, as IVIS does.
+    // With "route" it becomes the first of two waypoints and the second lies 1,500 m beyond.
+    static unsigned flightAt=0;
+    char flight[48]{};
+    int second=0,fx=0,fz=0;
+    if (automated() && elapsed<20) flightAt=0;
+    if (automated() && !flightAt && GetEnvironmentVariableA("M1TP2_RANGE_FLIGHT",flight,sizeof flight) &&
+        std::sscanf(flight,"%d:%d:%d",&second,&fx,&fz)==3 && elapsed>=unsigned(second)*100) {
+        flightAt=elapsed;
+        if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)))
+            for (int i=0;i<mem<int>(addr::g_ObjectCount);++i) {
+                const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+                if (!valid(p) || mem<int>(p+0x38)!=9) continue;
+                const auto td=mem<uint32_t>(p+0x288);
+                if ((mem<unsigned>(td+0x30)&0xc000)!=0x8000 || mem<unsigned>(td+0x98)) continue;
+                const auto post=reinterpret_cast<void(__cdecl*)(uint32_t,int,int,int)>(0x4195A0);
+                const auto id=mem<uint32_t>(p);
+                const int x=mem<int>(me+0x40)+fx*256,z=mem<int>(me+0x48)+fz*256;
+                const bool route=std::strstr(flight,"route")!=nullptr;
+                if (route) post(id,0x23,0,0);
+                post(id,0x36,x,z);
+                if (route) post(id,0x2c,x+1500*256,z);
+                LogPrintf("[RANGE] Helicopter %08X ordered to (%d, %d)\n",id,x/256,z/256);
+            }
     }
     if (testRepair && elapsed>=200) {
         testRepair=false;

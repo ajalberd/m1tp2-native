@@ -2,6 +2,9 @@
 #include "forest_cover.h"
 #include "spatial_audio.h"
 #include "tc_spotter.h"
+#include "tc_gun.h"
+#include "crew.h"
+#include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
 #include "glide_gl.h"
@@ -171,6 +174,7 @@ void RealisticSightInstallHooks() {
 // GAS (view 4, F5) is a pure mechanical optical backup telescope and has no electronic LED line.
 namespace {
 tc_spotter::Tracker s_spotter{};
+tc_spotter::Focus s_focus{};
 uint32_t s_layTargetId = 0, s_layTick = 0;  // enemy last under the reticle
 struct WatchedShot { int32_t shell = 0; uint32_t target = 0; };
 WatchedShot s_shots[8]{};
@@ -279,15 +283,15 @@ void RealisticSightDrawOverlay(int winW, int winH) {
 
     // TC spotter cue (GPS & GAS): voice/log only — no floating eyepiece text overlay (matches IRL).
     // Safe from pre-start F3 map spotting because this overlay only executes in GPS (3) / GAS (4) when unpaused.
-    // An enemy is eligible if EITHER the game spotted it (obj+0x148 within 20 s) OR the TC's independent CITV scan
+    // An enemy is eligible if EITHER the game spotted it (obj+0x148 within 20 s) OR the TC's own scan
     // maintains real line-of-sight (terrain, buildings, forests, groves, treelines) for a short dwell window.
     static uint32_t s_lastMissionTick = 0;
     struct LosCacheEntry { uint32_t id = 0; uint32_t tick = 0; bool visible = false; };
     static LosCacheEntry s_losCache[32]{};
     static int s_losNext = 0;
-    struct CitvEntry { uint32_t id = 0; uint32_t lastTick = 0; uint32_t dwellTicks = 0; bool acquired = false; };
-    static CitvEntry s_citv[32]{};
-    static int s_citvNext = 0;
+    struct Noticed { uint32_t id = 0; uint32_t lastTick = 0; uint32_t dwellTicks = 0; bool acquired = false; };
+    static Noticed s_noticed[32]{};
+    static int s_noticedNext = 0;
     auto hasCachedLos = [&](uint32_t now, uint32_t id, const uint8_t* obj, int32_t otype) -> bool {
         for (auto& e : s_losCache) {
             if (e.id == id && now - e.tick < 50u) return e.visible;
@@ -300,17 +304,17 @@ void RealisticSightDrawOverlay(int winW, int winH) {
         s_losNext = (s_losNext + 1) & 31;
         return vis;
     };
-    auto updateCitvDwell = [&](uint32_t now, uint32_t id, bool los, float distM, float spdMps, bool tgtUs,
-                               int32_t unitType, int32_t objType) -> bool {
-        CitvEntry* slot = nullptr;
-        for (auto& e : s_citv) {
+    auto notice = [&](uint32_t now, uint32_t id, bool los, float distM, float spdMps, bool tgtUs,
+                               int32_t unitType, int32_t objType, float offGun, float slower) -> bool {
+        Noticed* slot = nullptr;
+        for (auto& e : s_noticed) {
             if (e.id == id) { slot = &e; break; }
         }
         if (!slot) {
             if (!los) return false;
-            slot = &s_citv[s_citvNext];
+            slot = &s_noticed[s_noticedNext];
             *slot = {id, now, 0u, false};
-            s_citvNext = (s_citvNext + 1) & 31;
+            s_noticedNext = (s_noticedNext + 1) & 31;
         }
         uint32_t dt = (now > slot->lastTick) ? std::min<uint32_t>(now - slot->lastTick, 50u) : 0u;
         slot->lastTick = now;
@@ -320,16 +324,17 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             return false;
         }
         slot->dwellTicks = std::min<uint32_t>(slot->dwellTicks + dt, 1000u);
-        // Realistic CITV thermal acquisition dwell: ~2.5s base @1500m, faster when moving, close, or targeting us.
+        // Time to notice it: ~2.5s base @1500m, faster when moving, close, or targeting us.
+        // slower: what the hatch, the direction and the light make of it.
         float need = 250.f * std::clamp(distM / 1500.f, 0.55f, 1.35f);
         if (spdMps > 2.0f) need *= 0.65f;
         if (tgtUs)         need *= 0.50f;
-        uint32_t needTicks = static_cast<uint32_t>(std::clamp(need, 80.f, 400.f));
+        uint32_t needTicks = static_cast<uint32_t>(std::min(std::clamp(need, 80.f, 400.f) * slower, 1000.f));
         if (!slot->acquired && slot->dwellTicks >= needTicks) {
             slot->acquired = true;
             auto cls = tc_spotter::classifyUnit(unitType, objType);
-            LogPrintf("[SPOTTER] CITV acquired %s id=%u unit=%d dist=%.0fm dwell=%.1fs\n",
-                      tc_spotter::classLabel(cls), id, unitType, distM, slot->dwellTicks / 100.f);
+            LogPrintf("[SPOTTER] Commander %s noticed %s id=%u unit=%d dist=%.0fm off=%.0f after %.1fs\n",
+                      tc_spotter::watchLabel(tc_gun::watch()), tc_spotter::classLabel(cls), id, unitType, distM, offGun, slot->dwellTicks / 100.f);
         }
         return slot->acquired;
     };
@@ -337,12 +342,13 @@ void RealisticSightDrawOverlay(int winW, int winH) {
     uint32_t nowTick = static_cast<uint32_t>(mem<int32_t>(addr::g_GameTicks));
     if (nowTick < s_lastMissionTick) {
         s_spotter.reset();
+        s_focus = {};
         s_layTargetId = 0;
         s_missCue = tc_spotter::Cue::None;
         for (auto& w : s_shots) w = {};
         for (auto& h : s_hits) h = {};
         for (auto& e : s_losCache) e = {};
-        for (auto& e : s_citv) e = {};
+        for (auto& e : s_noticed) e = {};
     }
     s_lastMissionTick = nowTick;
     if (g_cfg.commanderVoice && !mem<int32_t>(addr::g_GamePaused) && nowTick > 100u) {
@@ -382,9 +388,15 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                     friendlyIds[friendlyCount++] = *reinterpret_cast<const uint32_t*>(obj + 0x00);
             }
 
+            // Nobody calls targets once the commander is out of action.
+            const bool commander = *reinterpret_cast<const int32_t*>(td + crew::seat(crew::Commander)) != -1;
+            const auto watch = tc_gun::watch();
+            const float lowVis = combat_ai::OpforLowVisFactor(mem<int>(addr::g_SkyPreset), mem<int>(addr::g_WorldNight) != 0,
+                                                             mem<float>(addr::g_SkyFogStart));
+            s_spotter.pace = tc_spotter::pace(watch);
             tc_spotter::Candidate cands[64]{};
             int candCount = 0;
-            for (int i = 0; i < objCount && candCount < 64; ++i) {
+            for (int i = 0; commander && i < objCount && candCount < 64; ++i) {
                 uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
                 const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
                 if (!ValidPtr(obj)) continue;
@@ -410,8 +422,12 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                 uint32_t enemyTgt = *reinterpret_cast<const uint32_t*>(obj + 0x88);
                 bool tgtPlayer = (myId != 0 && enemyTgt == myId);
                 int32_t unitType = *reinterpret_cast<const int32_t*>(obj + 0x74);
-                bool citvSpotted = updateCitvDwell(nowTick, id, los, dist, eSpd, tgtPlayer, unitType, otype);
-                if (!los || (!gameSpotted && !citvSpotted)) continue;
+                const float offGun = std::atan2(dx * rx + dy * ry + dz * rz, dx * fx + dy * fy + dz * fz) * (180.f / 3.14159265f);
+                const bool fired = *reinterpret_cast<const int32_t*>(obj + 0x144) > static_cast<int32_t>(nowTick);
+                const bool looks = s_focus.looksAt(watch, id, offGun);
+                bool ownSpotted = notice(nowTick, id, los && looks, dist, eSpd, tgtPlayer, unitType, otype, offGun,
+                                         tc_spotter::noticing(watch, offGun, dist, lowVis, fired));
+                if (!los || !looks || (!(gameSpotted && tc_spotter::findsReported(watch, offGun, dist, lowVis)) && !ownSpotted)) continue;
 
                 tc_spotter::Candidate cand{};
                 cand.id       = id;
@@ -422,7 +438,7 @@ void RealisticSightDrawOverlay(int winW, int winH) {
                 float dotR = dx * rx + dy * ry + dz * rz;
                 float dotU = dx * ux + dy * uy + dz * uz;
                 float dotF = dx * fx + dy * fy + dz * fz;
-                cand.yawErrDeg   = std::atan2(dotR, dotF) * (180.f / 3.14159265f);
+                cand.yawErrDeg   = offGun;
                 cand.pitchErrDeg = std::atan2(dotU, std::max(1.f, std::sqrt(dotR * dotR + dotF * dotF))) * (180.f / 3.14159265f);
                 if (tgtPlayer) {
                     cand.targetingPlayer = true;
@@ -435,18 +451,28 @@ void RealisticSightDrawOverlay(int winW, int winH) {
             }
 
             float bestScore = -1e9f;
-            int bestIdx = tc_spotter::chooseTargetIndex(cands, candCount, s_spotter.targetId, bestScore);
+            const uint8_t* held = s_focus.locked ? reinterpret_cast<const uint8_t*>(reinterpret_cast<FindObjFn>(addr::FindObjectById)(static_cast<int32_t>(s_focus.locked))) : nullptr;
+            const uint8_t* heldData = ValidPtr(held) ? *reinterpret_cast<const uint8_t* const*>(held + 0x288) : nullptr;
+            const bool loaded = *reinterpret_cast<const int32_t*>(player + 0x144) <= static_cast<int32_t>(nowTick);
+            const uint32_t before = s_spotter.targetId;
+            int bestIdx = s_focus.choose(nowTick, watch, cands, candCount, s_spotter.targetId, loaded, ValidPtr(heldData) && heldData[0x30], bestScore);
             tc_spotter::Candidate best = (bestIdx >= 0) ? cands[bestIdx] : tc_spotter::Candidate{};
+            if (s_focus.broke) {
+                s_spotter.interrupt();
+                LogPrintf("[SPOTTER] Breaks off id=%u for %s id=%u at %.0fm, off=%.0f\n", before,
+                          tc_spotter::classLabel(tc_spotter::classifyUnit(best.unitType, best.objType)), best.id, best.distM, best.yawErrDeg);
+            }
             bool aligned = false;
             auto voice = SpeechCrewTalking(30) ? tc_spotter::Voice::Crew
                        : SpatialAudioVoiceTicksLeft() > 0 ? tc_spotter::Voice::Own : tc_spotter::Voice::Idle;
             auto cue = tc_spotter::Cue::None;
             if (nowTick - s_missTick > 250u) s_missCue = tc_spotter::Cue::None;
-            if (auto hit = NextHitCue(nowTick, voice == tc_spotter::Voice::Idle, mySide); hit != tc_spotter::Cue::None) {
+            if (auto hit = NextHitCue(nowTick, voice == tc_spotter::Voice::Idle, mySide); hit != tc_spotter::Cue::None &&
+                (commander || hit == tc_spotter::Cue::Burning)) { // the gunner says that one
                 LogPrintf("[SPOTTER] %s\n", tc_spotter::cueLabel(hit));
                 SpatialAudioPlayVoiceFile(tc_spotter::cueClip(hit).c_str());
                 s_spotter.noteSpoken(nowTick, hit);
-            } else if (s_missCue != tc_spotter::Cue::None && voice == tc_spotter::Voice::Idle && nowTick - s_missTick >= 25u) {
+            } else if (commander && s_missCue != tc_spotter::Cue::None && voice == tc_spotter::Voice::Idle && nowTick - s_missTick >= 25u) {
                 LogPrintf("[SPOTTER] %s\n", tc_spotter::cueLabel(s_missCue));
                 SpatialAudioPlayVoiceFile(tc_spotter::cueClip(s_missCue).c_str());
                 s_spotter.noteSpoken(nowTick, s_missCue);

@@ -64,4 +64,5 @@ One or two words with an exclamation mark work best. A voice score of 0.3 to 0.5
 | `burning.wav` | gunner | He's burning! |
 | `my_call.wav` | commander | My call on the fifty! (`J`, automatic) |
 | `tc_hit.wav` | gunner | Commander's hit! |
+| `incoming.wav` | commander | Incoming! (shells close by, he lowers the lid) |
 | `target_cease.wav` | commander | Target! Cease fire! |

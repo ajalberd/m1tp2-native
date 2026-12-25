@@ -11,7 +11,7 @@
 #include <stdlib.h>
 
 #define APP_TITLE       "M1 Tank Platoon II - Native Setup"
-#define APP_VERSION     "v2.0.2"
+#define APP_VERSION     "v2.0.3-rc.1"
 #define PAYLOAD_MAGIC   "M1NATV01"
 
 #define IDC_PATH_EDIT   101
@@ -490,6 +490,7 @@ static int DoUninstall(const char* gameDir, char* errMsg, size_t errCap) {
         "Sound\\tc_spotter\\burning.wav",
         "Sound\\tc_spotter\\my_call.wav",
         "Sound\\tc_spotter\\tc_hit.wav",
+        "Sound\\tc_spotter\\incoming.wav",
         "Sound\\tc_spotter\\target_cease.wav"
     };
     for (size_t i = 0; i < sizeof(removeFiles) / sizeof(removeFiles[0]); ++i) {

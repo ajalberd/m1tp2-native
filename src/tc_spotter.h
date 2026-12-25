@@ -277,6 +277,108 @@ inline int chooseTargetIndex(const Candidate* cands, int count, uint32_t current
     return bestIdx;
 }
 
+// Where the commander keeps watch. Shelter: the lid held low over his head, as crews do under artillery.
+// Blind: buttoned up under shellfire with his thermal viewer stowed.
+enum class Watch : uint8_t { Up, Shelter, Down, Blind };
+inline const char* watchLabel(Watch w) {
+    return w == Watch::Up ? "up" : w == Watch::Shelter ? "sheltering" : w == Watch::Down ? "down" : "down, viewer stowed";
+}
+// How much longer than usual he needs to notice a vehicle. offGun: degrees from where the gun points.
+// lowVis: 0 = clear day, 1 = night. From the hatch he looks all around with his own eyes, which in the dark are good
+// only close in. Inside he has a thermal viewer that sees as well at night but shows a small part of the ground at a
+// time, and he spends most of it near the line of the gun. A vehicle that has just fired gives itself away.
+inline float noticing(Watch w, float offGun, float distM, float lowVis, bool fired) {
+    const float off = std::min(std::fabs(offGun), 180.f), dark = std::clamp(lowVis, 0.f, 1.f);
+    float need;
+    if (w == Watch::Up || w == Watch::Shelter) {
+        const float day = w == Watch::Up ? .6f : 1.f;
+        float night = day + 2.4f * std::clamp((distM - 300.f) / 900.f, 0.f, 1.f);
+        if (off <= 30.f) night = std::min(night, 1.2f); // he can look through the gunner's sight
+        need = day + (night - day) * dark;
+    } else if (w == Watch::Down) {
+        need = off <= 30.f ? 1.f : off <= 90.f ? 1.f + (off - 30.f) / 80.f : 1.75f + (off - 90.f) / 72.f;
+    } else {
+        need = (off <= 30.f ? 1.f : off <= 90.f ? 1.f + (off - 30.f) / 40.f : 2.5f + (off - 90.f) / 36.f) * (1.f + .5f * dark);
+    }
+    return fired ? std::min(need, 1.5f) : need;
+}
+// What others report he finds at once from the hatch while there is light, or when it is near the line of the gun.
+inline bool findsReported(Watch w, float offGun, float distM, float lowVis) {
+    return std::fabs(offGun) <= 45.f || ((w == Watch::Up || w == Watch::Shelter) && (lowVis < .5f || distM < 600.f));
+}
+// How fast he passes on what he sees, in ticks: before he speaks up, between calls, before he repeats a direction
+// and between two fire commands.
+struct Pace { uint32_t delay = 0, gap = 60, repeat = 450, command = 500; };
+inline constexpr Pace pace(Watch w) {
+    return w == Watch::Up ? Pace{0, 40, 300, 300} : w == Watch::Shelter ? Pace{} : Pace{70, 60, 600, 700};
+}
+
+// The doctrine's most dangerous threat: it can kill a tank, has seen this one and is about to fire.
+inline bool mostDangerous(const Candidate& c) {
+    return c.targetingPlayer && !(c.dmgFlags & 0x7Cu) && classifyUnit(c.unitType, c.objType) >= TargetClass::Ifv;
+}
+// Which vehicle he wants engaged, and whether he interrupts for it. With his head out he breaks off an engagement when
+// something aims at the tank and the present target does not. Inside he shares the gunner's view of one target and
+// looks for the next when that one is dead or gone.
+struct Focus {
+    uint32_t locked = 0, seenTick = 0, laidTick = 0; // inside: the engagement he stays with
+    uint32_t alarm = 0, alarmTick = 0;           // outside: what he broke off for
+    uint32_t waitId = 0, waitTick = 0, lastTick = 0, refused = 0, refusedTick = 0;
+    bool broke = false;                          // set in the frame in which he interrupts
+
+    static constexpr uint32_t kLostTicks = 300, kShotTicks = 300, kGapTicks = 1000, kRefusedTicks = 3000;
+    static constexpr uint32_t kChoiceTicks = 400, kAlarmTicks = 1500;
+    static constexpr uint32_t kLeftTicks = 800;  // the gunner has turned to something else for good
+    static constexpr float kSameViewDeg = 15.f;
+
+    // Whether he can notice something there at all.
+    bool looksAt(Watch w, uint32_t id, float offGun) const {
+        return w == Watch::Up || w == Watch::Shelter || !locked || id == locked || std::fabs(offGun) <= kSameViewDeg;
+    }
+    // aboutToFire: loaded and laid on the present target. lockedAlive: the target he stays with still fights.
+    int choose(uint32_t now, Watch w, const Candidate* c, int count, uint32_t current, bool aboutToFire, bool lockedAlive, float& score) {
+        broke = false;
+        const int base = chooseTargetIndex(c, count, current, score);
+        const int engaged = base >= 0 && isSightOnThreat(c[base]) ? base : -1;
+        auto find = [&](uint32_t id) { for (int i = 0; id && i < count; ++i) if (c[i].id == id) return i; return -1; };
+
+        if (w == Watch::Down || w == Watch::Blind) {
+            alarm = waitId = 0;
+            if (engaged >= 0) { locked = c[engaged].id; seenTick = laidTick = now; return engaged; }
+            if (locked && now - laidTick > kLeftTicks) locked = 0;
+            if (!locked) return base;
+            if (const int i = find(locked); i >= 0) { seenTick = now; return i; }
+            if (lockedAlive && now - seenTick < kLostTicks) return -1; // it may come out again
+            locked = 0;
+            return base;
+        }
+        locked = 0;
+        if (alarm) {
+            const int i = find(alarm);
+            const bool settled = i < 0 || engaged == i || now - alarmTick > kAlarmTicks;
+            const bool declined = !settled && engaged >= 0 && now - alarmTick > kChoiceTicks;
+            if (!settled && !declined) return i;
+            if (declined) { refused = alarm; refusedTick = now; } // the gunner finishes what he has
+            alarm = 0;
+            return engaged >= 0 ? engaged : base;
+        }
+        if (engaged < 0 || mostDangerous(c[engaged]) || (lastTick && now - lastTick < kGapTicks)) { waitId = 0; return base; }
+        int worst = -1;
+        float most = -1e9f;
+        for (int i = 0; i < count; ++i) {
+            if (i == engaged || !mostDangerous(c[i]) || (c[i].id == refused && now - refusedTick < kRefusedTicks)) continue;
+            if (const float s = threatScore(c[i], waitId); s > most) { most = s; worst = i; }
+        }
+        if (worst < 0) { waitId = 0; return base; }
+        if (c[worst].id != waitId) { waitId = c[worst].id; waitTick = now; }
+        if (aboutToFire && now - waitTick < kShotTicks) return base;
+        alarm = waitId; alarmTick = lastTick = now; waitId = 0;
+        broke = true;
+        score = most;
+        return worst;
+    }
+};
+
 // Who is on the intercom right now.
 enum class Voice : uint8_t { Idle, Own, Crew }; // nobody / one of the spotter lines / the game's crew or radio
 
@@ -307,6 +409,7 @@ struct Tracker {
     Heard    heard[16]{};
     uint32_t heardNext      = 0;
     uint32_t lastIdentified = 0;
+    Pace     pace{};
 
     static constexpr float    kMaxCalloutRangeM    = 2500.0f; // visual TC identification range
     static constexpr float    kOnDeg               = 3.5f;
@@ -331,8 +434,6 @@ struct Tracker {
     static constexpr uint32_t kStaleTicks          = 150u;    // a cue the crew talked over is dropped
     static constexpr uint32_t kOffTargetGraceTicks = 600u;
     static constexpr uint32_t kFarOffGraceTicks    = 300u;
-    static constexpr uint32_t kRepeatTicks         = 450u;    // repeated traverse calls while not turning
-    static constexpr uint32_t kTargetGapTicks      = 500u;    // min between fire commands
 
     void reset() { *this = {}; }
 
@@ -353,7 +454,7 @@ struct Tracker {
             if (absYaw <= kOnExitDeg) { // already aiming at it: let the gunner engage
                 saidOn = everOn = saidSteady = true;
             } else {
-                announcePending = lastTargetTick == 0 || now - lastTargetTick >= kTargetGapTicks;
+                announcePending = lastTargetTick == 0 || now - lastTargetTick >= pace.command;
             }
         }
         trackRate(now, yawErrDeg);
@@ -364,8 +465,9 @@ struct Tracker {
         if (everOn) return strayed(now, absYaw, voice);
         if (saidOn) saidOn = saidSteady = false; // swung straight past it: guide them back
 
+        if (now - switchTick < pace.delay) return Cue::None;
         if (announcePending) {
-            if (voice == Voice::Idle && gap(now, kCallGapTicks)) {
+            if (voice == Voice::Idle && gap(now, pace.gap)) {
                 announcePending = false;
                 lastTargetTick  = now;
                 return speak(now, Cue::Target);
@@ -388,14 +490,17 @@ struct Tracker {
         if (absYaw >= kRearLockDeg && traverseDir != Cue::None) dir = traverseDir;
         const bool newDir = dir != traverseDir;
         if (!newDir && closing) return Cue::None; // turning the right way already
-        const uint32_t need = !newDir ? kRepeatTicks
+        const uint32_t need = !newDir ? pace.repeat
                             : lastSpoken == Cue::Target ? kBreathTicks
-                            : traverseDir != Cue::None ? kFlipGapTicks : kCallGapTicks;
+                            : traverseDir != Cue::None ? kFlipGapTicks : pace.gap;
         if (voice != Voice::Idle || !gap(now, need)) return Cue::None;
         traverseDir = dir;
         saidSteady  = false;
         return speak(now, dir);
     }
+
+    // He interrupts: the next fire command does not wait its turn.
+    void interrupt() { lastTargetTick = 0; }
 
     // A line spoken outside update() ("Over", "Short") still counts for pacing.
     void noteSpoken(uint32_t now, Cue c) { speak(now, c); }

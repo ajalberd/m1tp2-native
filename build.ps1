@@ -158,7 +158,7 @@ Write-Host "Building m1tp2_recomp.dll (32-bit x86, SDL3 + OpenGL 3.3 + Dear ImGu
     "$src\campaign_hud.cpp" "$src\crew.cpp" "$src\tc_gun.cpp" "$src\action_cam.cpp" "$src\bailout.cpp" "$src\deployment.cpp" "$src\dynamic_campaign.cpp" "$src\campaign_worker.cpp" `
     "$src\campaign_director.cpp" "$src\campaign_tactics.cpp" `
     "$src\gunnery.cpp" `
-    "$src\combat_ai.cpp" `
+    "$src\combat_ai.cpp" "$src\helicopter.cpp" `
     "$src\hit_feedback.cpp" "$src\ricochet_sfx.cpp" "$src\realistic_sight.cpp" `
     "$src\audio_mixer.cpp" "$src\spatial_audio.cpp" `
     "$src\joystick_sdl.cpp" `

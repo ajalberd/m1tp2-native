@@ -6,12 +6,14 @@
 #include "crew.h"
 #include "fieldworks.h"
 #include "forest_cover.h"
+#include "impacts.h"
 #include "diagnostics.h"
 #include "overlay_ui.h"
 #include "patch.h"
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "spatial_audio.h"
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -29,15 +31,16 @@ struct Gun {
 } gun;
 
 Hatch hatch = Hatch::Auto;
-bool setting = true;                 // the switch in the settings as last seen
 bool out = false;                    // his head is above the hatch
 uint32_t outAt = 0, duckFrom = 0, duckUntil = 0, usedAt = 0;
-int bursts = 0, ducks = 0;
+uint32_t threatAt = 0, rifleAt = 0, shellAt = 0; // the last fire at him, of that small arms, and the last shell close by. 0 for none
+bool shelter = false;                // under shellfire: the lid low over his head
+int bursts = 0, ducks = 0, shells = 0;
 // What the crew says about the hatch. It waits for a gap in the radio traffic and is dropped if it comes too late.
 struct Call { const char* clip = nullptr; uint32_t until = 0; bool answer = false; } call; // answer: to the J key, always given
 bool toldDown = false;               // he said that he is ducking, so he also says when he is back
 uint32_t toldAt = 0;
-constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * down = "tc_hit.wav";
+constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * down = "tc_hit.wav", * incoming = "incoming.wav";
 void say(const char* clip, uint32_t now, bool answer = false) { call = {clip, now + (answer ? 150 : 300), answer}; }
 void speak(uint32_t now) {
     if (!call.clip) return;
@@ -52,14 +55,14 @@ std::vector<Body> shown;
 std::unordered_map<uint32_t, int32_t> rings; // see ring(). The gun swings with the turret unless he turns it
 bool outside(int view) { return view == 7 || view == 8; }
 // Climbing out or getting down takes most of a second. The bodies follow what the owner of each tank says.
-void follow(uint32_t id, bool up, bool aims, uint32_t now, uint32_t dt) {
+void follow(uint32_t id, float up, bool aims, uint32_t now, uint32_t dt) {
     auto b = std::find_if(shown.begin(), shown.end(), [&](const Body& s) { return s.id == id; });
     if (b == shown.end()) {
-        if (!up) return;
+        if (up <= 0) return;
         b = shown.insert(b, Body{id, 0, 0, 0});
     }
     auto ease = [&](float& v, float to, float step) { v += std::clamp(to - v, -step * dt, step * dt); };
-    ease(b->rise, up ? 1.f : 0.f, up ? .014f : .025f); // he gets down faster
+    ease(b->rise, up, up > b->rise ? .014f : .025f); // he gets down faster
     ease(b->aim, aims ? 1.f : 0.f, .03f);
     // With nothing to shoot at he looks around, holding each direction for a while.
     const float t = float((now + id * 997) % 100000) / 260, hold = std::floor(t);
@@ -156,7 +159,7 @@ void pick(uint32_t me, uint32_t now, float seeing) {
     gun.visible = false;
     if (now - gun.seenAt > 300) gun.target = 0;
 }
-uint32_t random() { static uint32_t s = 0x9e3779b9; s ^= s << 13; s ^= s >> 17; return s ^= s << 5; }
+uint32_t random() { static uint32_t s = std::random_device{}() | 1; s ^= s << 13; s ^= s >> 17; return s ^= s << 5; }
 double spread() { return (int(random() % 2001) + int(random() % 2001) - 2000) / 2000.; } // -1..1, most near 0
 
 bool working(uint32_t me, uint32_t td) {
@@ -177,28 +180,38 @@ void spend(uint32_t p, const Rifle& r) {
     const auto td = data(p);
     for (int i = 0; i < 6; ++i) if (mem<int>(td + 0x34 + 4 * i) == r.weapon) { --mem<int>(td + 0x4c + 4 * i); return; }
 }
-void underFire(uint32_t me, uint32_t now, const Rifle& r, float dist, float speed) {
-    ++bursts;
-    if (random() % 100000 < unsigned(100000 * risk(r, dist, speed)) && !range::protectedVehicle(mem<uint32_t>(me))) {
-        mem<int>(data(me) + crew::seat(crew::Commander)) = -1;
-        mem<int>(me + 0x14c) = 0; // the other PCs hear of it now
-        out = false;
-        LogPrintf("[TC GUN] The commander was hit by small arms at %.0f m\n", dist);
-        OverlayShowToast("Small arms fire has hit your commander.", 6000);
-        if (g_cfg.commanderVoice) say(down, now);
-        return;
-    }
+void wound(uint32_t me, uint32_t now, const char* by, float dist) {
+    mem<int>(data(me) + crew::seat(crew::Commander)) = -1;
+    mem<int>(me + 0x14c) = 0; // the other PCs hear of it now
+    out = shelter = false;
+    LogPrintf("[TC GUN] The commander was hit by %s at %.0f m\n", by, dist);
+    char text[80];
+    std::snprintf(text, sizeof text, "Your commander was hit by %s.", by);
+    OverlayShowToast(text, 6000);
+    if (g_cfg.commanderVoice) say(down, now);
+}
+// Left to himself he gets inside when somebody shoots at him or shells come down.
+void duck(uint32_t now, bool shells = false) {
+    threatAt = now;
     if (hatch != Hatch::Auto || mem<int>(addr::g_CurrentView) == 6) return;
-    if (int32_t(duckUntil - now) > 0) return;
+    const bool inside = int32_t(duckUntil - now) > 0, wasOut = out;
+    duckUntil = std::max(inside ? duckUntil : 0, now + 800 + random() % 700);
+    if (inside || !wasOut) return;
     ++ducks;
     duckFrom = now + 50; // he needs a moment to get down
-    duckUntil = now + 800 + random() % 700;
     // Under steady fire he ducks again and again. Once in a while is enough.
     if (g_cfg.commanderVoice && (!toldAt || now - toldAt > 3000)) {
-        say(buttoning, now);
+        say(shells ? incoming : buttoning, now); // under shells he only lowers the lid
         toldAt = now;
         toldDown = true;
     }
+}
+void underFire(uint32_t me, uint32_t now, const Rifle& r, float dist, float speed) {
+    ++bursts;
+    if (random() % 100000 < unsigned(100000 * risk(r, dist, speed)) && !range::protectedVehicle(mem<uint32_t>(me)))
+        wound(me, now, "small arms fire", dist);
+    else duck(now);
+    rifleAt = now;
 }
 // Infantry has no use for rifles against a tank, but a man in the hatch is worth shooting at. The tank's own PC
 // fires these rounds, and the game sends them to the others.
@@ -282,10 +295,16 @@ void nextHatch() {
         say(hatch == Hatch::Auto ? choosing : hatch == Hatch::Up ? popping : buttoning, mem<uint32_t>(addr::g_GameTicks), true);
         return;
     }
-    OverlayShowToast(hatch == Hatch::Auto ? "Commander: automatic. Comes up for targets, ducks under fire." :
-                     hatch == Hatch::Up ? "Commander: up. He keeps firing and may be hit." : "Commander: down. The .50 cal stays silent.", 3500);
+    OverlayShowToast(hatch == Hatch::Auto ? "Commander: automatic. Keeps watch from the hatch, takes cover under fire." :
+                     hatch == Hatch::Up ? "Commander: up. He sees all around, warns you of new threats and may be hit." :
+                     "Commander: down. Safe and stays with your target. No .50 cal.", 3500);
 }
 bool exposed() { return out; }
+tc_spotter::Watch watch() {
+    using tc_spotter::Watch;
+    return out ? Watch::Up : shelter ? Watch::Shelter :
+           shellAt && mem<uint32_t>(addr::g_GameTicks) - shellAt < stowed ? Watch::Blind : Watch::Down;
+}
 const std::vector<Body>& bodies() { return shown; }
 bool ring(uint32_t id, int32_t& turned) {
     const auto r = rings.find(id);
@@ -294,17 +313,17 @@ bool ring(uint32_t id, int32_t& turned) {
     return true;
 }
 void reset() {
-    if (bursts) LogPrintf("[TC GUN] %d burst(s) of small arms at the commander, he ducked %d time(s)\n", bursts, ducks);
+    if (bursts || shells) LogPrintf("[TC GUN] %d burst(s) of small arms at the commander and %d round(s) near him, he ducked %d time(s)\n", bursts, shells, ducks);
     shooters.clear();
     shown.clear();
     rings.clear();
-    hatch = g_cfg.commanderGun ? Hatch::Auto : Hatch::Down;
-    setting = g_cfg.commanderGun;
+    hatch = Hatch::Auto;
     out = toldDown = false;
     call = {};
     toldAt = 0;
-    outAt = duckFrom = duckUntil = usedAt = 0;
-    bursts = ducks = 0;
+    outAt = duckFrom = duckUntil = usedAt = threatAt = rifleAt = shellAt = 0;
+    shelter = false;
+    bursts = ducks = shells = 0;
     if (gun.engaged) LogPrintf("[TC GUN] The commander took on %d target(s) and fired %d round(s), %d hit(s), %d kill(s)\n", gun.engaged, gun.fired, gun.hits, gun.kills);
     gun = {};
 }
@@ -312,6 +331,22 @@ void hit(uint32_t shooter, bool killed) {
     if (!shooter || shooter != gun.tank) return;
     ++gun.hits;
     gun.kills += killed;
+}
+void burst(int weapon, float x, float y, float z) {
+    const auto size = impacts::size(weapon);
+    if (size != impacts::Size::Shell && size != impacts::Size::Burst) return;
+    const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (!me || !working(me, data(me))) return;
+    const bool shell = size == impacts::Size::Shell;
+    const float dist = length({x - mem<int>(me + 0x40) / 256.f, y - mem<int>(me + 0x44) / 256.f, z - mem<int>(me + 0x48) / 256.f});
+    if (dist > alarming(shell)) return;
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    if (shell) shellAt = now;
+    shells += out || shelter;
+    if ((out || shelter) && shell) LogPrintf("[TC GUN] Shell %.0f m from the commander\n", dist);
+    if ((out || shelter) && random() % 100000 < unsigned(100000 * splinters(shell, dist) * (out ? 1.f : lidStops)) && !range::protectedVehicle(mem<uint32_t>(me)))
+        wound(me, now, "shell splinters", dist);
+    else duck(now, true);
 }
 int range(uint32_t shooter, int stock) {
     const int view = mem<int>(addr::g_CurrentView);
@@ -328,17 +363,22 @@ void frame() {
     if (!dt || mem<int>(addr::g_GamePaused)) return;
     const auto me = find(id);
     const auto td = me ? data(me) : 0;
-    if (setting != g_cfg.commanderGun) hatch = (setting = g_cfg.commanderGun) ? Hatch::Auto : Hatch::Down;
-    if (gun.tank != id) { gun.tank = id; gun.target = 0; shooters.clear(); out = false; duckUntil = 0; }
+    if (gun.tank != id) { gun.tank = id; gun.target = 0; shooters.clear(); out = shelter = false; duckUntil = threatAt = rifleAt = shellAt = 0; }
     const float lowVis = combat_ai::OpforLowVisFactor(mem<int>(addr::g_SkyPreset), mem<int>(addr::g_WorldNight) != 0,
                                                      mem<float>(addr::g_SkyFogStart));
     // In the hatch view the player is the man in the hatch.
     // Seen from outside he goes on as if the player were in the sight.
     const bool inSight = view == 3 || view == 4 || outside(view), able = td && working(me, td);
     const bool wasOut = out;
-    out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && gun.target &&
-                                                                    now - usedAt < 500 && (int32_t(duckUntil - now) <= 0 ||
-                                                                    (out && int32_t(duckFrom - now) > 0))))));
+    // Left to himself he keeps watch while it is quiet. After fire at him he comes up early only to shoot.
+    const bool leaving = out && int32_t(duckFrom - now) > 0, cover = int32_t(duckUntil - now) > 0;
+    const bool useful = !threatAt || now - threatAt > quiet || (gun.target && now - usedAt < 500);
+    out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && (leaving || (!cover && useful))))));
+    // From shells he shelters under the lid, where he can still look around. Rifles send him all the way down.
+    const bool low = able && !out && inSight && hatch == Hatch::Auto && threatAt && now - threatAt <= quiet &&
+                     (!rifleAt || now - rifleAt > quiet);
+    if (low != shelter) LogPrintf("[TC GUN] %s\n", low ? "Shelters under the lid" : out ? "Out of the hatch again" : "Closes the hatch");
+    shelter = low;
     if (out && !wasOut) {
         outAt = now;
         if (toldDown && g_cfg.commanderVoice) say(popping, now);
@@ -355,11 +395,11 @@ void frame() {
             mem<uint32_t>(td + kYaw) = mem<uint32_t>(me + 0x78) + uint32_t(turned);
         }
         coop::shareHatch(id, out, aims, turned);
-        follow(id, out, aims, now, dt);
+        follow(id, out ? 1.f : shelter ? .14f : 0.f, aims, now, dt);
     }
     coop::hatches([&](uint32_t other, bool up, bool aiming, int32_t turned) {
         if (other == id) return;
-        follow(other, up, aiming, now, dt);
+        follow(other, up ? 1.f : 0.f, aiming, now, dt);
         auto& r = rings[other];
         r += std::clamp(int32_t(uint32_t(turned) - uint32_t(r)), -fast, fast);
         if (const auto p = find(other)) if (const auto d = data(p)) mem<uint32_t>(d + kYaw) = mem<uint32_t>(p + 0x78) + uint32_t(r);
@@ -367,7 +407,7 @@ void frame() {
     std::erase_if(shown, [](const Body& b) { return b.rise <= 0; });
     if (able) smallArms(me, now, lowVis);
     // A tank without a commander has nobody to fire the gun.
-    if (!able || !inSight || hatch == Hatch::Down || mem<int>(td + kRounds) <= keep) {
+    if (!able || !inSight || hatch == Hatch::Down || !g_cfg.commanderGun || mem<int>(td + kRounds) <= keep) {
         gun.target = 0;
         gun.dist = 0;
         return;

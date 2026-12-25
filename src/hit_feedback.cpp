@@ -4,6 +4,7 @@
 #include "coop_field.h"
 #include "diagnostics.h"
 #include "impacts.h"
+#include "tc_gun.h"
 #include "patch.h"
 #include "net_lan.h"
 #include "radio_chatter.h"
@@ -516,6 +517,8 @@ void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId) {
     impacts::pool.record(mem<uint32_t>(addr::g_GameTicks), Rd<int32_t>(round, 0x74),
                          {Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x44) / kUnitsPerM,
                           Rd<int32_t>(round, 0x48) / kUnitsPerM}, hitVehicleId > 0);
+    tc_gun::burst(Rd<int32_t>(round, 0x74), Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x44) / kUnitsPerM,
+                  Rd<int32_t>(round, 0x48) / kUnitsPerM);
 }
 
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery) {
@@ -590,9 +593,10 @@ void HitFeedbackRemoteImpact(int32_t weapon, uint32_t shooter, uint32_t struck, 
 // ---- Per-frame / overlay ---------------------------------------------------------------------------
 void HitFeedbackOnFrame() {
     // Diagnostic trace for friendly attack helos (e.g. AH-1W) to spot why they hold/stall.
-    if (g_heloLogCount >= 10) return;
+    static const bool whole = GetEnvironmentVariableA("M1TP2_RANGE_FLIGHT", nullptr, 0) != 0;
+    if (g_heloLogCount >= 10 && !whole) return;
     int32_t now = Now();
-    if (now < 1000 || (now >= g_lastHeloLogTick && now - g_lastHeloLogTick < 2000)) return;
+    if (now < 1000 || (now >= g_lastHeloLogTick && now - g_lastHeloLogTick < (whole ? 300 : 2000))) return;
     const uint8_t* player = FindObject(mem<int32_t>(addr::g_PlayerVehicleId));
     if (!player) return;
     uint32_t mySide = SideOf(player);
@@ -611,6 +615,11 @@ void HitFeedbackOnFrame() {
         int32_t wpz = Rd<int32_t>(o, (omode != 0x22 && wpc > 0) ? 0x2A4u : 0x3ACu) / 256;
         LogPrintf("[HELO] t=%d id=%08X pos=(%d,%d,%d) dest=(%d,%d) st=%d act=%d tmr=%d wpc=%d mode=0x%X wp=(%d,%d)\n",
                   now, static_cast<uint32_t>(Rd<int32_t>(o, 0x00)), px, py, pz, dx, dz, st, act, timer, wpc, omode, wpx, wpz);
+        if (whole)
+            LogPrintf("[HELO] %08X target=%08X reload=%d burst=%d weapon=%d rule=%d fired=%d ammo=%d/%d/%d/%d flying=%08X range=%d yaw=%d\n",
+                      Rd<uint32_t>(o, 0), Rd<uint32_t>(o, 0x88), Rd<int32_t>(o, 0x144) - now, Rd<int32_t>(td, 0x74), Rd<int32_t>(td, 0x80),
+                      Rd<int32_t>(td, 0xC), Rd<int32_t>(td, 0xD8), Rd<int32_t>(td, 0x4C), Rd<int32_t>(td, 0x50), Rd<int32_t>(td, 0x54),
+                      Rd<int32_t>(td, 0x58), Rd<uint32_t>(o, 0x15C), Rd<int32_t>(td, 0x70) / 256, (Rd<int32_t>(o, 0x78) - Rd<int32_t>(o, 0x4C)) / 11930465);
         any = true;
     }
     if (any) {

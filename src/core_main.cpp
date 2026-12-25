@@ -15,6 +15,7 @@
 #include "objectives.h"
 #include "gunnery.h"
 #include "combat_ai.h"
+#include "helicopter.h"
 #include "audio_mixer.h"
 #include "spatial_audio.h"
 #include "joystick_sdl.h"
@@ -294,6 +295,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::objectives::installHooks();
     m1::GunneryInstallHooks();
     m1::CombatAIInstallHooks();
+    m1::HelicopterInstallHooks();
     m1::InstallForestCoverHooks();
     m1::WorldDynamicInstallHooks();
     m1::InstallMapLakesHook();
