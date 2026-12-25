@@ -1,4 +1,7 @@
 // Compile separately. All generated battle/state files stay in a fresh scratch directory.
+#include "../src/evasion.h"
+#include "../src/gunship.h"
+#include "../src/threat.h"
 #include "../src/campaign_director.cpp"
 #include "../src/deployment.h"
 #include "../src/bunker.h"
@@ -1904,6 +1907,30 @@ void checkModFiles() {
     std::filesystem::remove_all(dir);
 }
 
+void checkRanging() {
+    using namespace m1::combat_ai;
+    Ranging gun;
+    gun.lay(7,1000,1200,0);
+    assert(gun.error(true,0)==.9f && gun.error(false,0)==1.f);
+    float last=gun.error(true,0);
+    for (int t=1800;t<6000;t+=800) { // a parked target: every round is laid better than the one before, up to a point
+        gun.fired(t-800);
+        gun.lay(7,t,1200,0);
+        assert(gun.error(true,0)<last && gun.error(true,0)<gun.error(true,1));
+        last=gun.error(true,0);
+    }
+    assert(last>.35f && last<.5f && gun.rounds==6);
+    Ranging moving=gun;
+    moving.lay(7,6800,1200,100);
+    assert(moving.error(true,0)>last+.1f && moving.error(true,0)<.9f);
+    Ranging closing=gun;
+    closing.lay(7,6800,1080,0); // driving straight in keeps what it has learned
+    assert(closing.error(true,0)==last && closing.error(true,0,true)<last && closing.error(true,0,true)>.15f);
+    Ranging other=gun; other.lay(8,6800,1200,0); assert(other.learned==0 && !other.rounds);
+    gun.lay(7,20000,1200,0); assert(gun.learned==0);
+    assert(TankGun125(38) && TankGun125(39) && TankGun125(40) && !TankGun125(18) && !TankGun125(22));
+}
+
 void checkAirDefense() {
     using namespace m1::combat_ai;
     for (int unit : {8,24,26,40,41,49,50}) assert(IsAirDefense(unit) && AirDefenseScan(unit)<=170);
@@ -1943,6 +1970,128 @@ void checkHelicopters() {
     }
 }
 
+// The enemy's attack helicopters keep their distance and move after every shot.
+static void checkGunships() {
+    using namespace m1::gunship;
+    for (float reach : {3000.f,6000.f}) {
+        const auto r=ring(reach);
+        assert(r.x>=1500 && r.x<r.z && r.z<reach);
+    }
+    Site here{{0,0},false,25,20,0};
+    auto aside=here; aside.travel=700; aside.turn=.65f;
+    assert(score(aside,false)>score(here,false) && score(aside,true)>score(here,true)+30);
+    auto hidden=aside; hidden.masked=true;
+    assert(score(hidden,false)>score(aside,false));
+    auto crowded=aside; crowded.fromMate=200;
+    auto defended=aside; defended.airDefense=1500;
+    assert(score(crowded,false)<score(aside,false) && score(defended,false)<score(aside,false));
+    auto front=aside; front.hullOff=0;
+    auto flank=aside; flank.hullOff=1.6f;
+    assert(score(flank,false)>score(front,false)+20);
+    auto together=aside; together.cross=.1f;
+    auto crossfire=aside; crossfire.cross=1.4f;
+    assert(score(crossfire,false)>score(together,false)+20);
+    // The team lands behind the target or beside its way, not in front of it.
+    Drop ahead; ahead.travel=5000;
+    auto rear=ahead; rear.travel=9000; rear.behind=2; rear.flank=2;
+    auto side=ahead; side.beside=1;
+    auto far_=side; far_.walk=200;
+    assert(score(rear)>score(ahead)+30 && score(side)>score(ahead)+30 && score(far_)<score(side));
+    // From any side to any other it goes around the target, never over it.
+    const Point prey{500,-300};
+    for (int from=0;from<360;from+=15) for (int turn=-86;turn<=86;turn+=43) {
+        const float a=from*.0174532925f,b=(from+turn)*.0174532925f;
+        Point at{prey.x+2700*std::sin(a),prey.z+2700*std::cos(a)};
+        const Point to{prey.x+1840*std::sin(b),prey.z+1840*std::cos(b)};
+        float closest=1e9f;
+        int steps=0;
+        for (;steps<400 && apart(at,to)>60;++steps) {
+            const auto way=heading(at,to,prey,kNever+250);
+            const float d=std::max(apart(at,way),1.f);
+            at={at.x+(way.x-at.x)/d*std::min(d,30.f),at.z+(way.z-at.z)/d*std::min(d,30.f)};
+            closest=std::min(closest,apart(at,prey));
+        }
+        assert(steps<400 && closest>kNever);
+    }
+    const auto distant=hurry({0,0},{0,1000},1000);
+    assert(distant.x==0 && distant.z>1000 && hurry({0,0},{0,150},150).z==150);
+    for (int t=0;t<5000;t+=10) assert(std::abs(weave(t,0x01000004,55))<=55.01f);
+    assert(runsIn(false,true,true,false,99) && !runsIn(true,false,false,true,0));  // rockets while a missile is readied
+    assert(!runsIn(true,true,true,false,50) && runsIn(true,true,true,true,50));    // or while a mate guides his
+}
+
+// Ours usually notice another aircraft first, busy or not. The enemy still has a chance.
+static void checkAirSight() {
+    using namespace m1::helicopter;
+    const auto first=[](bool blueBusy,bool redBusy,float dark) {
+        int n=0;
+        for (int a=0;a<100;++a) for (int b=0;b<100;++b)
+            n+=airSight(true,blueBusy,dark,false,a).notice<airSight(false,redBusy,dark,true,b).notice;
+        return n/100;
+    };
+    assert(first(false,false,0)>75 && first(false,false,0)<98);
+    assert(first(true,false,0)>55 && first(true,false,0)<first(false,false,0));
+    assert(first(true,true,0)>90 && first(true,false,1)>first(true,false,0));
+    for (int i=0;i<16;++i) {
+        const bool busy=i&1,thermal=i&2; const float dark=i&4 ? 1.f : 0.f; const int roll=i&8 ? 99 : 0;
+        const auto blue=airSight(true,busy,dark,thermal,roll), red=airSight(false,busy,dark,thermal,roll);
+        assert(blue.range>red.range && blue.halfView>red.halfView && blue.notice<red.notice && red.range>1500);
+    }
+    Sighting s;
+    s.view(1000); assert(s.since==1000);
+    s.noticed=true; s.view(1300); assert(s.since==1000 && s.noticed);
+    s.view(1800); assert(s.since==1800 && !s.noticed); // lost for a while
+    Lock l;
+    assert(!l.track(7,100) && !l.track(7,150) && l.track(7,200) && !l.track(8,220) && !l.track(0,400));
+}
+
+// Crews notice rounds that come close, and what they do about it.
+static void checkUnderFire() {
+    using namespace m1;
+    assert(threat::passes(0,-2000,0,3000)<.01f && threat::passes(0,2000,0,3000)<0);           // ahead, behind
+    assert(std::abs(threat::passes(12,-2000,0,3000)-12)<.01f && threat::passes(0,-3500,0,3000)<0);
+    assert(threat::passes(-1000,-1000,.78539816339,3000)<.01f);                              // positive yaw turns to -x
+    threat::Alarm a;
+    assert(!a.within(1000,50));
+    a.add(7,1,2,false,100); a.add(7,1,2,true,600);
+    assert(a.count==2 && a.hit && a.within(100,700) && !a.within(100,800));
+    a.add(8,1,2,false,600+threat::Alarm::spell+1);
+    assert(a.count==1 && !a.hit && a.shooter==8);
+    threat::Burst b;
+    int heard=0;
+    for (int i=0;i<24;++i) heard+=b.add(1000+17*i);       // held on the target, six hits a second
+    assert(heard==1);                                     // and not again for half a minute
+    for (int i=0;i<8;++i) heard+=b.add(4200+17*i);
+    assert(heard==2);
+    b={};
+    for (int i=0;i<24;++i) assert(!b.add(5000+100*i));    // a stray hit now and then
+    b={}; for (int i=0;i<7;++i) assert(!b.add(9000+i));
+    assert(!b.add(100) && b.count==1);                    // the clock starts over with a new battle
+
+    using namespace evasion;
+    Situation s;
+    assert(decide(s)==Act::None);
+    s.sinceShot=10; s.shots=1;
+    assert(decide(s)==Act::Shift);                       // halted, cannot answer, nowhere to hide
+    s.cover=true; assert(decide(s)==Act::Cover);
+    s.answers=true; assert(decide(s)==Act::None);        // fights from where it is
+    s.shots=2; assert(decide(s)==Act::Shift);            // until they have its range
+    s.advancing=true; s.answers=false; assert(decide(s)==Act::Cover);
+    s.cover=false; assert(decide(s)==Act::Weave);
+    s.answers=true; s.sinceShot=700; assert(decide(s)==Act::None);
+    s.answers=false; s.sinceShot=kNerve+1; assert(decide(s)==Act::None);
+    s.sinceShot=10; s.dugIn=true; assert(decide(s)==Act::None);
+    // A weave always closes in on the objective.
+    evasion::Point at{0,0};
+    const evasion::Point goal{800,-1500};
+    for (int i=0;i<60 && evasion::apart(at,goal)>70;++i) {
+        const float before=evasion::apart(at,goal);
+        at=leg(at,goal,i%2 ? 40.f : -40.f,70);
+        assert(evasion::apart(at,goal)<before-20);
+    }
+    assert(evasion::apart(at,goal)<=70);
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -1952,9 +2101,13 @@ int main(int argc,char** argv) {
     checkSmoke();
     checkLoadout();
     checkAirDefense();
+    checkRanging();
     checkUpdates();
     checkModFiles();
     checkHelicopters();
+    checkGunships();
+    checkUnderFire();
+    checkAirSight();
     fs::path game=argc>1 ? fs::absolute(argv[1]) : fs::path{};
     fs::path work=fs::absolute("director-"+std::to_string(GetCurrentProcessId()));
     assert(fs::create_directory(work));

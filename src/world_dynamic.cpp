@@ -1909,6 +1909,19 @@ void WorldDynamicPopulateLandmarks(bool desert, TerrainQuery terrain) {
     //    - GulfOil (Iraq/Kuwait): 2-3 Oilfield Gathering & Tank-Farm Stations (paired with 3D pumpjacks,
     //      derricks, raised pipelines & burning Kuwaiti oil wells in WorldInfraOnWorldLoaded!)
     //    - NorthAfrica (Egypt/Libya/NTC): 1-2 Desert Pipeline Pumping Stations + up to 4 Oasis Palm Groves
+    // M1TP2_RANGE_TANKFARM=x:z puts an oil station at a point in metres, to test what it stops.
+    if (char spot[24]{}; range::automated() && GetEnvironmentVariableA("M1TP2_RANGE_TANKFARM", spot, sizeof spot)) {
+        float x = 0, z = 0;
+        if (std::sscanf(spot, "%f:%f", &x, &z) == 2 && installations::place(installations::Kind::Station, x, z, 0)) {
+            const float y = sampleGround(&mem<int>(addr::g_WorldHeights), x, z, mem<int>(addr::g_WorldOriginX) / 256.f, mem<int>(addr::g_WorldOriginZ) / 256.f);
+            int along = 0, across = 0; // metres from the middle at which the outer tank still stops a line of sight
+            for (int k = -14; k <= 14; ++k) {
+                along += CoverBuildingBetween({x + 28 + k, y + 5, z - 220}, {x + 28 + k, y + 5, z + 5});
+                across += CoverBuildingBetween({x + 230, y + 5, z - 20 + k}, {x + 15, y + 5, z - 20 + k});
+            }
+            LogPrintf("[RANGE] Oil tank, 20 m wide: stops %d m of it from the front, %d m from the side\n", along, across);
+        }
+    }
     if (theater == WorldTheater::GulfOil || theater == WorldTheater::NorthAfrica) {
         const int maxOil = (theater == WorldTheater::GulfOil) ? 3 : 2;
         for (float wz = bz0 + 1100.f; wz <= bz1 - 1100.f && oilStations < maxOil; wz += 1800.f) {

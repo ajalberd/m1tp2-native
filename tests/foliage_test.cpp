@@ -108,6 +108,7 @@ std::string m1::VfsFieldworksPath() { return {}; }
 #include "../src/vehicle_driving.cpp"
 #include "../src/forest_cover.cpp"
 void m1::range::bunkerHit(unsigned,uint32_t) {}
+bool m1::range::automated() { return false; }
 bool m1::RadioShooterPosition(uint32_t, float&, float&) { return false; }
 uint32_t m1::RadioShooter(uint32_t) { return 0; }
 const m1::installations::Site* m1::installations::place(Kind, float, float, int) { return nullptr; }
@@ -1119,6 +1120,7 @@ static void checkDamage() {
         // Miss by 30m -> does NOT detonate.
         assert(!proximityCpa({0, 0, 0}, {0, 0, 990}, {0, 0, 1020}, {0, 30, 1005}, 30.f, 22.f, cpa));
         // Too close to muzzle (< 30m arming distance) -> does NOT detonate.
+        assert(mpatLethality(3.f) == 100 && mpatLethality(10.f) == 50 && mpatLethality(16.f) == 0);
         assert(!proximityCpa({0, 0, 0}, {0, 0, 10}, {0, 0, 25}, {0, 5, 20}, 30.f, 22.f, cpa));
     }
     {
@@ -2978,6 +2980,13 @@ static void checkCombatAI() {
         assert(OpforNightSpotChance(c) == 0.0f);
         c.targetJustFired = true;
         assert(OpforNightSpotChance(c) > 0.04f);
+        // The thermal sight of a Mi-28 or Ka-36 does not care about the dark, up to its reach
+        c.thermal = true; c.targetMoving = c.targetJustFired = false;
+        c.distM = 2000.f; assert(OpforNightSpotChance(c) == 1.0f);
+        c.distM = 2900.f; assert(OpforNightSpotChance(c) > 0.2f);
+        c.distM = 3200.f; assert(OpforNightSpotChance(c) == 0.0f);
+        c.targetJustFired = true; assert(OpforNightSpotChance(c) > 0.2f);
+        c.thermal = false; assert(OpforNightSpotChance(c) == 0.0f);
         // Deep twilight (0.55): stationary target at 1100m IS spottable, but 1900m stationary is not
         c.lowVisFactor = 0.55f; c.targetMoving = false; c.targetJustFired = false;
         c.distM = 1100.f; assert(OpforNightSpotChance(c) > 0.10f);

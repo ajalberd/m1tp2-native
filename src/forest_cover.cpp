@@ -206,6 +206,9 @@ unsigned longHead = 0;
 // the true shape of the shooter's enemies. It only adds hits, and never on the shooter's own side.
 int __cdecl flight(int* x, int* y, int* z, int sx, int sy, int sz, uint32_t self, int flags) {
     const int stock = check<false, true>(x, y, z, sx, sy, sz, self, flags);
+    if (stock == -4 && self && mem<int>(self + 0x38) == 6 && range::automated())
+        LogPrintf("[COVER] Missile %08X (weapon %d) bursts on a building at (%d,%d)m, %d m up\n", mem<uint32_t>(self), mem<int>(self + 0x74),
+                  *x / 256, *z / 256, (*y - reinterpret_cast<int(__cdecl*)(int, int)>(0x43F080)(*x, *z)) / 256);
     // In co-op the shooter's PC decides what a round hits.
     if (!self || (NetLanSessionActive() && mem<uint32_t>(self) >> 24 != mem<uint32_t>(addr::g_LocalMachineId))) return stock;
     const shape::V3 from{double(sx), double(sy), double(sz)};
@@ -292,5 +295,16 @@ bool CoverSeesPoint(const float (&from)[3], const float (&to)[3], uint32_t unit)
                                  &e[0], &e[1], &e[2], s[0], s[1], s[2], unit, 0x10);
     struck = kept;
     return hit == 0 || (unit && hit == mem<int>(unit));
+}
+
+bool CoverBuildingBetween(const float (&from)[3], const float (&to)[3]) {
+    int e[3], s[3];
+    for (int i = 0; i < 3; ++i) { e[i] = int(to[i] * 256); s[i] = int(from[i] * 256); }
+    auto& struck = mem<uint32_t>(0x4B01D0);
+    const auto kept = struck;
+    constexpr int noVehicles = 8, building = -4;
+    const int hit = reinterpret_cast<cover::Query>(cover::checkLos)(&e[0], &e[1], &e[2], s[0], s[1], s[2], 0, noVehicles);
+    struck = kept;
+    return hit == building;
 }
 } // namespace m1

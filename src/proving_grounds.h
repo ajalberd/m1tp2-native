@@ -345,6 +345,7 @@ bool automated();
 bool captureFrame();
 void shot(uint32_t shooter, uint32_t projectile, int weapon);
 bool holdFire(const void* vehicle, bool arc = true);
+void ordered(unsigned order); // the player gave his platoon an order
 void onFrame();
 void driveInput(int scan,bool dispatched);
 struct Anchor { float x, y, distance; };
@@ -366,6 +367,7 @@ struct Hit {
 };
 Hit* currentHit();
 bool protectedVehicle(uint32_t id);
+bool protectsTargets();
 void damageEvent(uint32_t p,const char* event,uint32_t projectile);
 void beginHit(Hit& event);
 bool endHit(Hit& event, bool dead, uint32_t newBits);

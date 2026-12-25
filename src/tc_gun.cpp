@@ -50,7 +50,7 @@ void speak(uint32_t now) {
     const bool late = int32_t(call.until - now) < 0;
     if (late && !call.answer) { call = {}; return; }
     if (!late && (SpeechCrewTalking(30) || (!call.answer && SpatialAudioVoiceTicksLeft() > 0))) return;
-    LogPrintf("[TC GUN] Says %s\n", call.clip);
+    LogPrintf("[TC GUN] t=%u Says %s\n", now, call.clip);
     SpatialAudioPlayVoiceFile(call.clip);
     call = {};
 }
@@ -187,13 +187,14 @@ void wound(uint32_t me, uint32_t now, const char* by, float dist) {
     mem<int>(data(me) + crew::seat(crew::Commander)) = -1;
     mem<int>(me + 0x14c) = 0; // the other PCs hear of it now
     out = shelter = false;
-    LogPrintf("[TC GUN] The commander was hit by %s at %.0f m\n", by, dist);
+    LogPrintf("[TC GUN] t=%u The commander was hit by %s at %.0f m\n", now, by, dist);
     char text[80];
     const bool player = commanding(mem<int>(addr::g_CurrentView));
     std::snprintf(text, sizeof text, player ? "You were hit by %s. You carry on from the gunner's seat." : "Your commander was hit by %s.", by);
     if (player) setView(3);
     OverlayShowToast(text, 6000);
-    if (g_cfg.commanderVoice) say(down, now);
+    // The hit that takes him also sets the crew talking, for longer than other lines wait. This one is always said.
+    if (g_cfg.commanderVoice) call = {down, now + 600, true};
 }
 // Left to himself he gets inside when somebody shoots at him or shells come down.
 void duck(uint32_t now, bool shells = false) {
@@ -405,6 +406,10 @@ void reset() {
     if (gun.engaged) LogPrintf("[TC GUN] The commander took on %d target(s) and fired %d round(s), %d hit(s), %d kill(s)\n", gun.engaged, gun.fired, gun.hits, gun.kills);
     gun = {};
     grip = {};
+}
+void testWound() {
+    const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (me && working(me, data(me))) wound(me, mem<uint32_t>(addr::g_GameTicks), "a test", 0);
 }
 void hit(uint32_t shooter, bool killed) {
     if (!shooter || shooter != gun.tank) return;

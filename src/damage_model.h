@@ -174,6 +174,8 @@ inline unsigned trackRepairTicks(int crewSurvivors, int experience) {
     return unsigned(std::clamp(sec, 14, 36)) * 100u;
 }
 struct Vec3f { float x, y, z; };
+// Percent chance that an MPAT airburst this far from an aircraft counts as a hit: certain to 5 m, none from 15 m.
+inline int mpatLethality(float metres) { return int(std::clamp((15.f - metres) * 10.f, 0.f, 100.f)); }
 // Swept segment A->B closest-point proximity check against airborne target T (all in meters).
 // Returns true iff CPA is at least `armDist` from launch origin O and within `radius` of T.
 inline bool proximityCpa(Vec3f o, Vec3f a, Vec3f b, Vec3f t,

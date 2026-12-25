@@ -6,7 +6,7 @@ Click **PROVING GROUNDS** in the launcher. The game goes straight into the range
 
 **With friends on the LAN.** Click **Host on LAN** in the launcher's **Range setup**, or tick **Practice range** in the Waiting Room, then press **START**. Up to four players share one range: the same targets and bunkers, and one hit feed that names the tank that fired. The host sets it up, changes the live settings with **F12 → Range** and ends it for everyone. The platoon needs a campaign under way, but the battle changes nothing in it and repairs, losses and time are not counted. Untick the box to go back to the campaign.
 
-- The default exercise puts one BTR-90 about 1,200 m ahead of your M1A2 on open ground in Iraq. Both vehicles are protected. The player gunner starts on hold fire. Sight lines, AI spotting, reload times and ammunition types still follow the simulation.
+- The default exercise puts one BTR-90 about 1,200 m ahead of your M1A2 on open ground in Iraq. Both vehicles are protected. The player gunner starts on hold fire so that he does not shoot before you do in the sight. The first time you go to the hatch (`F7`), the chase view (`F8`) or an external view he fires at will. `H` and `F` change it at any time. Sight lines, AI spotting, reload times and ammunition types still follow the simulation.
 - Select **MG bunker** for a sandbagged PKM nest or **AT bunker** for a concrete position with stock AT4 infantry. Start at 300–1,000 m in Iraq. The MG crew does not fire beyond about 1,000 m, nor the AT crew beyond about 700 m, and the panel warns you when a bunker is too far away. A force can have up to four, lined up 100 m apart, and you can add as many forces of them as you like. Each one faces the initial player position. The Iraq range is level for these exercises. Campaign terrain stays unchanged.
 - The MG crew holds fire on a buttoned-up tank or IFV beyond 400 m, so it can stay hidden until you are close. It opens up when your commander is out of his hatch, when it is hit, and on infantry and light vehicles at any distance it can reach. Its fire can hit an exposed commander. The rounds spread with distance: roughly half hit a tank at 400–600 m and a quarter at 1,000 m.
 - Once the MG crew opens fire, it fires six 100-round belts at 10 rounds per second with about four seconds between belts. The label shows **Reloading** or **Empty**. Suppression pauses fire without replacing the belt. Reset to replenish the bunker.
@@ -58,6 +58,14 @@ python tools/run_range.py --enemy bunker-mg --count 3 --distance 900 --group bun
 python tools/run_range.py --enemy t72 --count 4 --distance 2000 --group su25:2:4000:20 --group a10:2:3000:180 --group ah64d:2:1200:160 --live --seconds 90
 python tools/run_range.py --help
 ```
+
+To compare how enemy helicopters and tanks fight before and after a change, run the same exercises on two builds. The report counts kills, shots, hits and the closest approach. `--suite` is `helo`, `tank` or `attack`:
+
+```powershell
+python tools/check_ai.py run build/ai-new --binaries build --suite helo --seeds 4 --seconds 100 --jobs 8
+```
+
+Enemy tanks react to incoming fire on the range only with **Invincible targets** off. `M1TP2_RANGE_AIR=1` gives your tank MPAT alone with the fuze on Air. `M1TP2_RANGE_COAX=1` makes helicopters within 1,700 m feel a steady coax burst. `M1TP2_RANGE_TC_HIT=1` takes out your commander while the crew is talking.
 
 Use `--campaign-ai` to exercise contact reactions with intact native platoons. The separate `--maneuver` drill uses scripted individual elements. `--ally` puts a requisition platoon in front of a non-firing observer. `--battle path/to/battle.txt` loads a trusted scenario in a scratch worker and preserves its roster and orders. In this mode the battle file determines the map and forces, and the CSV setup column only describes the worker options. Training does not run campaign debriefs or build the director's extra scenery.
 

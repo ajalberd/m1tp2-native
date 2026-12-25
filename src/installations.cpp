@@ -11,18 +11,40 @@ bool loading = false;
 
 int ground(int x, int z) { return reinterpret_cast<int(__cdecl*)(int, int)>(0x43F080)(x, z); }
 
-// The stock pool refuses a box across the seam between two terrain triangles, so split it there.
+// The terrain triangle a point is on. The pool keeps one list of boxes for each.
+int triangle(int x, int z) {
+    const int size = mem<int>(addr::g_WorldTileSize);
+    x -= mem<int>(addr::g_WorldOriginX);
+    z -= mem<int>(addr::g_WorldOriginZ);
+    if (size <= 0 || x < 0 || z < 0 || x / size > 63 || z / size > 63) return -1;
+    return (z / size * 64 + x / size) * 2 + (x % size > z % size);
+}
+
+// The stock function refuses a box that overlaps another, stands on some kinds of ground or crosses the seam between
+// two triangles. An oil tank is two crossed boxes, so half of it let everything through. Add the box to the list of
+// every triangle it touches instead.
 void solid(std::vector<uint32_t>& out, int id, float x, float z, float w, float d, float h) {
     const int before = mem<int>(addr::g_BuildingCount);
     if (before >= roomInPool) return;
     int* row = &mem<int>(table + rowSize * id);
     constexpr int margin = 0x492; // the game widens every building by this much
     row[2] = int(w * 256) - margin; row[3] = int(h * 256); row[4] = int(d * 256) - margin;
-    reinterpret_cast<int(__cdecl*)(int, int, int, int)>(0x441E10)(id, int(x * 256), int(z * 256), 0);
+    const int cx = int(x * 256), cz = int(z * 256);
+    reinterpret_cast<int(__cdecl*)(int, int, int, int)>(0x441E10)(id, cx, cz, 0);
     if (mem<int>(addr::g_BuildingCount) > before) { out.push_back(uint32_t(before)); return; }
-    if (std::max(w, d) < 5) return;
-    if (w >= d) for (float k : {-.25f, .25f}) solid(out, id, x + w * k, z, w * .5f, d, h);
-    else        for (float k : {-.25f, .25f}) solid(out, id, x, z + d * k, w, d * .5f, h);
+    int* box = &mem<int>(0x4C94B8); // as the call above has filled it in: corners from the middle at +8, +10h, +14h and +1Ch
+    const int left = box[2], near_ = box[4], right = box[5], far_ = box[7];
+    int done[8], n = 0;
+    for (int i = 0; i <= 4; ++i) for (int k = 0; k <= 4; ++k) {
+        const int px = cx + left + (right - left) * i / 4, pz = cz + near_ + (far_ - near_) * k / 4, t = triangle(px, pz);
+        if (t < 0 || n == 8 || std::find(done, done + n, t) != done + n) continue;
+        done[n++] = t;
+        box[2] = left + cx - px; box[5] = right + cx - px; // the same box, seen from a point on that triangle
+        box[4] = near_ + cz - pz; box[7] = far_ + cz - pz;
+        const int at = mem<int>(addr::g_BuildingCount);
+        reinterpret_cast<int(__cdecl*)(int, int, int, int*)>(0x4418B0)(px, pz, 0, box);
+        if (mem<int>(addr::g_BuildingCount) > at) out.push_back(uint32_t(at));
+    }
 }
 } // namespace
 

@@ -34,6 +34,9 @@ struct RadioSubtitle { const char* text; float ageSeconds; };
 int RadioGetSubtitles(RadioSubtitle* out, int max);
 void RadioPushSubtitle(const char* text);
 
+// A helicopter sets down troops. A friendly crew that sees it calls it in. False while nobody does.
+bool RadioTroopLanding(uint32_t helicopter);
+
 // Plays a stock phrase queued behind whatever the crew/radio is already saying (urgent: right after the
 // line now being spoken, ahead of waiting ones). The subtitle appears when the line starts. Returns the
 // delay in 1/100 s until it starts, or -1 when the queue is longer than maxWait (subtitle shown at once).

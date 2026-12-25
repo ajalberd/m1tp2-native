@@ -101,6 +101,7 @@ const std::vector<Body>& bodies();
 bool ring(uint32_t id, int32_t& turned);
 bool exposed();                          // the commander of the player's tank is out of his hatch
 tc_spotter::Watch watch();               // how he keeps watch
+void testWound(); // range tests: the commander is hit now
 void nextHatch();                        // the J key: automatic, up, down. The player's own head when he is the commander
 bool inCommand();                        // the player is out of the hatch himself
 void handle(bool held);                  // the turret handle, for as long as the button is down

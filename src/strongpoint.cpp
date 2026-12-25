@@ -504,6 +504,10 @@ void ordered(uint32_t vehicle,unsigned order) {
         release();
 }
 
+bool held(uint32_t id) {
+    return std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.id==id; });
+}
+
 // Runs just before the stock movement update. Its orders would otherwise walk a squad out of
 // the trench and drive the tanks from their bays. Arrived at its goal, a unit stays halted.
 bool hold(uint32_t p) {

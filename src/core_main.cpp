@@ -285,7 +285,7 @@ void SaveConfig() {
 
 extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::LogInit();
-    m1::LogPrintf("[BUILD] m1tp2-native %s\n", M1TP2_BUILD_TAG);
+    m1::LogPrintf("[BUILD] m1tp2-native %s %s\n", M1TP2_BUILD_TAG, M1TP2_TEST_LABEL);
     m1::LoadConfig();
     AddVectoredExceptionHandler(1, m1::CrashHandler);
     m1::HeapGuardInit();

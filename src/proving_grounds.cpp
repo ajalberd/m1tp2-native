@@ -18,6 +18,8 @@
 #include "radio_chatter.h"
 #include "tc_gun.h"
 #include "patch.h"
+#include "threat.h"
+#include "installations.h"
 #include "deployment.h"
 #include <windows.h>
 #include <SDL3/SDL.h>
@@ -65,7 +67,7 @@ const char* unitName(uint32_t p) {
 }
 
 unsigned autoSeconds;
-bool testFires, testBail, testRepair, testShells, testDrive, testSabot, sabotFired, holdBlue, hatchSet;
+bool testFires, testBail, testRepair, testShells, testDrive, testSabot, sabotFired, holdBlue, hatchSet, gunnerTold;
 unsigned driveStep;
 int testAlly;
 bool testCampaign, testBattle, coverPlaced;
@@ -335,7 +337,7 @@ void __cdecl train(int index) {
         running = setup;
         coverUntil = GetTickCount()+20000;
         remember();
-        std::string text = running.battle(automated() && !testFires && !testAlly && !holdBlue,testAlly);
+        std::string text = running.battle(automated() && !testFires && !testAlly && !holdBlue && !GetEnvironmentVariableA("M1TP2_RANGE_VIEW",nullptr,0),testAlly);
         if (testBattle) {
             FILE* battle=std::fopen(".range-battle","rb");
             if (!battle) ExitProcess(2);
@@ -730,6 +732,23 @@ bool holdFire(const void* vehicle, bool arc) {
     return valid(td) && (mem<uint32_t>(td+0x30) & 0xc000) == 0x4000;
 }
 
+void ordered(unsigned order) { if (order==1 || order==2) gunnerTold=true; }
+// The gunner starts on hold fire so that he does not shoot before the player does in the sight. In the hatch, the chase
+// view and the external views nobody else can fire the gun, so there he fires at will until F or H says otherwise.
+static void freeGunner() {
+    const int view=mem<int>(addr::g_CurrentView);
+    if (gunnerTold || view<6 || view>8) return;
+    const auto p=object(mem<unsigned>(addr::g_PlayerVehicleId));
+    if (!p) return;
+    gunnerTold=true;
+    const auto orders=mem<int>(p+0x294)!=0x22 && mem<int>(p+0x28c)>0 ? p+0x28c+0x14 : p+0x28c+0x11c;
+    auto& rule=mem<int>(orders+0x18);
+    LogPrintf("[RANGE] Gunner fires at will from view %d (rule was %d)\n",view,rule);
+    if (rule!=2) return;
+    rule=1; // his own tank only, not the platoon on the LAN
+    OverlayShowToast("Gunner: fire at will (H = hold fire, F = fire)");
+}
+
 void driveInput(int scan,bool dispatched) {
     if (csv && started && !leaving)
         record(dispatched?"drive":"key",object(mem<unsigned>(addr::g_PlayerVehicleId)),0,0,-1,nullptr,"",scan);
@@ -773,6 +792,8 @@ void onFrame() {
         if (testBattle) LogPrintf("[RANGE] Loaded battle fixture, objective type=%d grid=%d,%d\n",
                                   mem<int>(0x87aaa4),mem<int>(0x87aaa8)/25600,mem<int>(0x87aaac)/25600);
         driveStep=0;
+        // M1TP2_RANGE_VIEW: a test starts like a player, with the gunner on hold, and then goes to this view.
+        gunnerTold=automated() && !GetEnvironmentVariableA("M1TP2_RANGE_VIEW",nullptr,0);
         startTick = now;
         coverPlaced = false;
         started = true;
@@ -787,6 +808,12 @@ void onFrame() {
         if (automated()) vehicles([](uint32_t p,uint32_t td) {
             LogPrintf("[RANGE] unit=%d id=%u skill=%d crew=%d,%d,%d,%d\n",mem<int>(p+0x74),mem<unsigned>(p),mem<int>(td+0x1c),
                       mem<int>(td+0x20),mem<int>(td+0x24),mem<int>(td+0x28),mem<int>(td+0x2c));
+        });
+        // M1TP2_RANGE_AIR: the player's tank carries MPAT only, with the fuze on Air.
+        if (automated() && GetEnvironmentVariableA("M1TP2_RANGE_AIR",nullptr,0)) vehicles([](uint32_t p,uint32_t td) {
+            if (mem<unsigned>(p)!=mem<unsigned>(addr::g_PlayerVehicleId)) return;
+            mem<int>(td+0xf8)=1;
+            for (int i=0;i<6;++i) if (mem<int>(td+0x34+4*i)!=24) mem<int>(td+0x4c+4*i)=0;
         });
         if (testFires) {
             int index=0;
@@ -829,6 +856,7 @@ void onFrame() {
     if (automated() && elapsed>=20 && !hatchSet && GetEnvironmentVariableA("M1TP2_RANGE_HATCH",hatch,sizeof hatch))
         for (int i=std::atoi(hatch);i>0;--i) tc_gun::nextHatch();
     if (elapsed>=20) hatchSet=true;
+    freeGunner();
     // M1TP2_RANGE_HANDLE=degrees: at 2 s the player looks that far to the left, holds the turret handle for 4 s
     // and lets go. M1TP2_RANGE_KEYJ: the J key at 1 s.
     static int gripStep=0;
@@ -867,6 +895,29 @@ void onFrame() {
         if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)); me && caller)
             reinterpret_cast<void(__cdecl*)(int,int,int,int,int,int,uint32_t)>(0x42DF10)(mem<int>(me+0x40),0,mem<int>(me+0x48),52,8,
                 mem<int>(caller+0x17c),mem<uint32_t>(caller));
+    }
+    // M1TP2_RANGE_TC_HIT: the commander is hit after ten seconds, as soon as the crew is talking.
+    if (static bool wounded=false; automated() && GetEnvironmentVariableA("M1TP2_RANGE_TC_HIT",nullptr,0)) {
+        if (elapsed<20) wounded=false;
+        if (!wounded && elapsed>=1000 && SpeechCrewTalking(30)) {
+            wounded=true;
+            for (int i=0;i<4;++i) // they go on talking
+                reinterpret_cast<void(__cdecl*)(uint32_t,int,int,int)>(0x456D30)(mem<unsigned>(addr::g_PlayerVehicleId),13,0,0);
+            tc_gun::testWound();
+        }
+    }
+    // M1TP2_RANGE_COAX: helicopters within 1,700 m take coax hits from the player, six a second as in a well laid burst.
+    if (static unsigned nextRound=0; automated() && GetEnvironmentVariableA("M1TP2_RANGE_COAX",nullptr,0)) {
+        if (elapsed<20) nextRound=0;
+        const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId));
+        if (me && elapsed>=nextRound) {
+            nextRound=elapsed+17;
+            aircraft([&](uint32_t p, uint32_t) {
+                const threat::Point a{mem<int>(me+0x40)/256.f,mem<int>(me+0x48)/256.f},b{mem<int>(p+0x40)/256.f,mem<int>(p+0x48)/256.f};
+                if (std::hypot(a.x-b.x,a.z-b.z)<1700 && threat::clear(a,mem<int>(me+0x44)/256.f+2,b,mem<int>(p+0x44)/256.f+2))
+                    threat::struck(p,mem<unsigned>(me),49);
+            });
+        }
     }
     // M1TP2_RANGE_FLIGHT=second:x:z[:route] sends our helicopters to a point in metres from the player, as IVIS does.
     // With "route" it becomes the first of two waypoints and the second lies 1,500 m beyond.
@@ -937,6 +988,7 @@ void onFrame() {
 }
 
 Hit* currentHit() { return current; }
+bool protectsTargets() { return active() && setup.targets; }
 bool protectedVehicle(uint32_t id) {
     const bool player = id==mem<unsigned>(addr::g_PlayerVehicleId) || (lanOn && crewTank(object(id)));
     return active() && (player ? setup.protect : setup.targets);

@@ -10,11 +10,15 @@
 #include "realistic_sight.h"
 #include "crew.h"
 #include "tc_gun.h"
+#include "threat.h"
+#include "gunship.h"
+#include "evasion.h"
 #include "action_cam.h"
 #include "bailout.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
 #include "strongpoint.h"
+#include "objectives.h"
 #include "common.h"
 #include "diagnostics.h"
 #include "patch.h"
@@ -291,6 +295,7 @@ struct Call {
     int32_t notBefore, expires;
     int32_t targetId;     // contact reports: enemy that must still be alive and shown on the map
     char    desc[64];
+    char    more[96];     // for the subtitle only, after the spoken words
 };
 
 // The map (0x455840) shows an enemy only while it was spotted in the last 20 s (Object+0x148 = tick of the
@@ -704,6 +709,10 @@ void SendCall(Call& c) {
     {
         char text[200];
         BuildTranscript(c.phrase, a, c.phrase == kPhFragoAck ? 2 : 8, text, sizeof(text));
+        if (c.more[0]) {
+            const size_t n = std::strlen(text);
+            std::snprintf(text + n, sizeof(text) - n, " %s", c.more);
+        }
         AddSubtitle(text);
     }
     LogPrintf("[RADIO] %s %d -> %s six: %s (phrase %d) tick=%d\n", CsName(p->cs), speaker + 1, CsName(a[0]),
@@ -1191,8 +1200,11 @@ void __cdecl Hook_ApplyHit(uint32_t target, uint32_t proj, uint32_t a2, uint32_t
         killRow = &mem<int32_t>(0x479a74 + Rd<uint32_t>(v,0x74)*128);
         killChance = std::exchange(*killRow, 100);
     }
+    uint32_t launcher = uint32_t(ShooterOf(proj)); // a missile carries it, and is gone after the hit
+    if (const auto* round = launcher || !proj ? nullptr : FindObject(int32_t(proj)); Valid(round) && ObjType(round) == 6) launcher = Rd<uint32_t>(round, 0x158);
     reinterpret_cast<Fwd8Fn>(kApplyHit)(target, proj, a2, fx, fy, fz, a6, a7);
     if (v && aliveBefore && int(a2) == tc_gun::weapon) tc_gun::hit(uint32_t(ShooterOf(proj)), !AliveOf(v));
+    if (v && aliveBefore) threat::struck(reinterpret_cast<uint32_t>(v), launcher, int(a2));
     if (v && aliveBefore) action_cam::hit(uint32_t(target), uint32_t(ShooterOf(proj)), int(a2), !AliveOf(v));
     if (killRow) {
         *killRow = killChance;
@@ -1233,7 +1245,7 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
         a1 += off(bunker::scatter * .6f);
     }
     reinterpret_cast<Fwd9Fn>(kSpawnShell)(a0, a1, a2, a3, a4, a5, shooterVeh, a7, a8);
-    if (g_shellAllocated && Valid(s)) { giveAway(s); action_cam::shot(uint32_t(g_currentShooter), int(a7)); }
+    if (g_shellAllocated && Valid(s)) { giveAway(s); action_cam::shot(uint32_t(g_currentShooter), int(a7)); threat::shot(shooterVeh, int(a7), a0); }
     if (g_shellAllocated && heavy && uint32_t(g_currentShooter) == mem<uint32_t>(addr::g_PlayerVehicleId)) coop::shareHeavyGun(uint32_t(g_currentShooter));
     if (g_shellAllocated && damage::tankRound(int(a7))) coop::shareFlash(uint32_t(g_currentShooter));
     // SpawnShell receives the transformed muzzle and the actual ammo row.
@@ -1261,6 +1273,7 @@ void __cdecl Hook_SpawnMissile(uint32_t yaw, uint32_t pitch, uint32_t x, uint32_
 void __cdecl Hook_PlatoonOrder(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     reinterpret_cast<Fwd4Fn>(kPlatoonOrder)(a0, a1, a2, a3);
     strongpoint::ordered(a0, a1);
+    range::ordered(a1);
     OnPlayerPlatoonOrder();
 }
 
@@ -1416,6 +1429,9 @@ void RadioOnDelayedLoss(unsigned id,unsigned priorDamage,unsigned projectile) {
 
 void RadioOnMissionStart() {
     tactics::start();
+    threat::reset();
+    gunship::reset();
+    evasion::reset();
     crew::start();
     tc_gun::reset();
     bailout::reset();
@@ -1449,6 +1465,40 @@ void RadioHear(uint32_t side, uint32_t phrase, const int32_t args[8]) {
     }
     Hook_GameVoice(side, phrase, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
 }
+bool RadioTroopLanding(uint32_t helicopter) {
+    const uint8_t* helo = FindObject(static_cast<int32_t>(helicopter));
+    const uint8_t* player = FindObject(PlayerId());
+    if (!Enabled() || !helo || !player || SideOf(helo) == PlayerSide()) return true; // nothing to say
+    if (Now() - g_platoonsBuiltAt > 100 || Now() < g_platoonsBuiltAt) RebuildPlatoons();
+    const auto metres = [](const uint8_t* o, int at) { return Rd<int32_t>(o, at) / 256.f; };
+    const float to[3] = {metres(helo, 0x40), metres(helo, 0x44) + 2, metres(helo, 0x48)};
+    Platoon* best = nullptr;
+    int slot = -1, nearest = 3500;
+    for (int i = 0; i < g_platoonCount; ++i) for (int s = 0; s < 4; ++s) {
+        if (!CanSpeak(&g_platoons[i], s)) continue;
+        const uint8_t* v = FindObject(g_platoons[i].members[s]);
+        const int d = DistMetres(v, helo);
+        const float from[3] = {metres(v, 0x40), metres(v, 0x44) + 2.4f, metres(v, 0x48)};
+        if (d >= nearest || !CoverSeesPoint(from, to, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(helo)))) continue;
+        nearest = d; best = &g_platoons[i]; slot = s;
+    }
+    if (!best) return false;
+    const float dx = to[0] - metres(player, 0x40), dz = to[2] - metres(player, 0x48);
+    // Clock directions as the crews use them, from the player's hull. A positive heading turns to -x.
+    const double off = std::remainder(std::atan2(-dx, -dz) - Rd<int32_t>(player, 0x4C) * (6.283185307179586 / 4294967296.), 6.283185307179586);
+    const int dir = int(std::lround(-off / .78539816339)) & 7;
+    const bool withDir = DirectionClipComplete(dir) || !RowAvailable(kPhContactNoDir);
+    const int32_t tail[2] = {2, dir}; // troops
+    Call* c = Enqueue(kPrioHeavyFire, withDir ? kPhContact : kPhContactNoDir, best, slot, tail, withDir ? 2 : 1, 0, "CONTACT, helicopter landing troops");
+    if (!c) return false;
+    std::snprintf(c->more, sizeof(c->more), "Hind landing troops %d m %s of you, grid %03d %03d.", int(std::lround(std::hypot(dx, dz) / 50)) * 50,
+                  objectives::compass(dx, dz), int(to[0] / 100), int(to[2] / 100));
+    g_lastContactReport = Now();
+    // On the map as well, the way a crew reports what it sees.
+    reinterpret_cast<Fwd8Fn>(0x457740)(helicopter, 0x47, 0, 0, 0, 0, 0, 0);
+    LogPrintf("[RADIO] %s %d sees %08X land troops at %d m\n", CsName(best->cs), slot + 1, helicopter, nearest);
+    return true;
+}
 void RadioArtilleryImpact(const uint8_t* round) { OnArtilleryImpact(round); }
 
 void RadioOnMissionEnd() {
@@ -1460,6 +1510,7 @@ void RadioOnMissionEnd() {
 }
 
 void RadioOnFrame() {
+    threat::frame();
     tactics::frame();
     crew::frame();
     tc_gun::frame();

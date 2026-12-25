@@ -923,6 +923,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
             ImGui::SetWindowFontScale(1.0f);
             ImGui::SameLine(0.0f, S(10.0f));
             ImGui::TextColored(ImVec4(0.55f, 0.66f, 0.78f, 1.0f), "v%s (%s)", kLauncherVersion, M1TP2_BUILD_GIT_SHA);
+            if (*M1TP2_TEST_LABEL) {
+                ImGui::SameLine();
+                ImGui::TextColored(launcher::warnCol, "%s", M1TP2_TEST_LABEL);
+            }
 
             // Non-intrusive GitHub Release Auto-Update Banner (top-right of header)
             {

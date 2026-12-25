@@ -1,7 +1,9 @@
 #include "helicopter.h"
 #include "combat_ai.h"
 #include "common.h"
+#include "gunship.h"
 #include "patch.h"
+#include "threat.h"
 #include <unordered_map>
 #include <windows.h>
 
@@ -9,6 +11,7 @@ namespace m1 {
 namespace helicopter {
 namespace {
 constexpr uint32_t stockFly = 0x4050E0, flySite = 0x42D288;
+constexpr uint32_t stockJet = 0x420640, jetSite = 0x421BC8;
 constexpr uint32_t stockHide = 0x404DE0, hideSite = 0x405BBD; // after a contact it has no weapon for
 constexpr uint32_t postOrder = 0x4195A0, targetValue = 0x415D20;
 constexpr uint32_t stockText = 0x448F10, textSites[] = {0x43004D, 0x430549}; // IVIS, Current Action
@@ -17,6 +20,7 @@ uint32_t shoot = 0; // what those sites called before: the gunnery hook
 enum State { Holding, Hiding, Closing, Attacking, Leaving, Unloading };
 
 std::unordered_map<uint32_t, Pilot> pilots;
+std::unordered_map<uint32_t, Lock> locks;
 uint32_t lastTick;
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
@@ -170,10 +174,121 @@ void steer(uint32_t p, uint32_t td) {
     go(p, td, hunt(me, at(prey), pilot.side = -pilot.side, CombatAIWeaponReach(weapon)));
 }
 
+uint32_t sideOf(uint32_t td) { return mem<uint32_t>(td + 0x30) & 0xc000; }
+// Somebody on this side has a missile on its way to it.
+bool chased(uint32_t target, uint32_t side) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(o) || mem<int>(o + 0x38) != 6 || mem<uint32_t>(o + 0x88) != target) continue;
+        const auto shooter = find(mem<uint32_t>(o + 0x158));
+        if (const auto td = valid(shooter) ? data(shooter) : 0; td && sideOf(td) == side) return true;
+    }
+    return false;
+}
+bool aircraft(uint32_t p) { return valid(p) && (mem<int>(p + 0x38) == 9 || mem<int>(p + 0x38) == 14); }
+// Keeps track of the enemy aircraft this crew has in view. Returns the nearest one it noticed that a missile can reach.
+uint32_t watch(uint32_t p, uint32_t td, Lock& lock, int now, float nearest, float farthest) {
+    const auto me = at(p);
+    const float eye = mem<int>(p + 0x44) / 256.f;
+    const auto id = mem<uint32_t>(p);
+    const int unit = mem<int>(p + 0x74);
+    const bool blue = sideOf(td) != 0x4000, jet = mem<int>(p + 0x38) == 14;
+    const auto work = find(mem<uint32_t>(p + 0x88));
+    const bool busy = valid(work) && !aircraft(work);
+    const float dark = CombatAIDark() ? 1.f : 0.f;
+    uint32_t best = 0;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!aircraft(o)) continue;
+        const auto other = data(o);
+        if (!other || !mem<uint8_t>(other + 0x30) || sideOf(other) == sideOf(td)) continue;
+        const auto to = at(o);
+        const auto target = mem<uint32_t>(o);
+        const float d = apart(me, to);
+        const auto bearing = uint32_t(int64_t(std::atan2(double(me.x - to.x), double(me.z - to.z)) * (4294967296. / 6.283185307179586)));
+        const float off = std::abs(int32_t(bearing - mem<uint32_t>(p + 0x4c)) * (360.f / 4294967296.f));
+        auto it = std::find_if(lock.sky.begin(), lock.sky.end(), [&](const Sighting& s) { return s.id == target; });
+        const int since = it != lock.sky.end() && now - it->last <= Sighting::forgets ? it->since : now;
+        const auto sight = airSight(blue, busy, dark, unit == 67 || unit == 68, luck(id, target, since));
+        // Once noticed it is not lost again at the edge of the view.
+        const bool known = it != lock.sky.end() && it->noticed && now - it->last <= Sighting::forgets;
+        if (d > sight.range * (known ? 1.2f : 1.f) || off > sight.halfView + (known ? 30 : 0)) continue;
+        if (!threat::clear({me.x, me.z}, eye, {to.x, to.z}, mem<int>(o + 0x44) / 256.f)) continue;
+        if (it == lock.sky.end()) { lock.sky.push_back({target}); it = lock.sky.end() - 1; }
+        it->view(now);
+        if (!it->noticed) {
+            if (now - it->since < sight.notice) continue;
+            it->noticed = true;
+            LogPrintf("[AIR] t=%d %s %08X (unit %d) notices %08X (unit %d), %.0f m, %.1f s%s\n", now, blue ? "blue" : "red", id, unit, target,
+                      mem<int>(o + 0x74), d, (now - it->since) / 100.f, busy ? ", busy" : "");
+        }
+        if (d < nearest || d > farthest || off > (jet ? 45 : 79)) continue;
+        farthest = d;
+        best = o;
+    }
+    std::erase_if(lock.sky, [&](const Sighting& s) { return now - s.last > 2000; });
+    return best;
+}
+// A crew with nothing more urgent to do puts an anti-aircraft missile on an enemy aircraft. The missile finds its own way,
+// so the attack or the flight goes on as if nothing had happened.
+void duel(uint32_t p) {
+    if (!g_cfg.realisticCombatAI || !aircraft(p)) return;
+    const auto td = data(p);
+    const bool jet = mem<int>(p + 0x38) == 14;
+    if (!td || !mem<int>(td) || !mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 || (!jet && mem<int>(td + 0x28) == -1)) return;
+    const auto id = mem<uint32_t>(p);
+    if (id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return;
+    const int now = mem<int>(addr::g_GameTicks);
+    auto& lock = locks[id];
+    if (now < lock.nextLook) return;
+    lock.nextLook = now + 25;
+    int weapon = -1;
+    for (int i = 0; i < 6; ++i) {
+        const int w = mem<int>(td + 0x34 + 4 * i);
+        if ((w == 8 || w == 21) && mem<int>(td + 0x4c + 4 * i) > 0) weapon = w;
+    }
+    const float closest = weapon < 0 ? 0 : std::max(400.f, mem<int>(0x46AE38u + uint32_t(weapon) * 112u + 4) / 256.f);
+    auto foe = watch(p, td, lock, now, closest, weapon < 0 ? 0 : CombatAIWeaponReach(weapon) * .92f);
+    // An AGM-65 needs no more help from its aircraft. A Hellfire, an AT-5 or an AT-9 does.
+    const bool leaving = mem<int>(td + 0x18) >= (jet ? 5 : int(Leaving));
+    if (leaving || (guiding(p) && !(jet && sideOf(td) != 0x4000)) || !gunship::freeHands(p)) foe = 0;
+    if (!lock.track(foe ? mem<uint32_t>(foe) : 0, now) || mem<int>(p + 0x144) > now || mem<int>(td + 0x74) > 0 ||
+        chased(lock.foe, sideOf(td))) return;
+
+    int yaw = 0, pitch = 0, dist = 0;
+    reinterpret_cast<void(__cdecl*)(int, int, int, int, int, int, int*, int*, int*)>(0x4064f0)(
+        mem<int>(foe + 0x40), mem<int>(foe + 0x44), mem<int>(foe + 0x48), mem<int>(p + 0x40), mem<int>(p + 0x44), mem<int>(p + 0x48), &yaw, &pitch, &dist);
+    const uint32_t fields[] = {p + 0x78, p + 0x7c, p + 0x88, td + 0x68, td + 0x70, td + 0x74, td + 0x80, td + 0xd8};
+    int before[8], slots[8];
+    for (int i = 0; i < 8; ++i) before[i] = mem<int>(fields[i]), slots[i] = mem<int>(p + 0x15c + 4 * i);
+    mem<int>(p + 0x78) = yaw;
+    mem<int>(p + 0x7c) = pitch;
+    mem<uint32_t>(p + 0x88) = mem<uint32_t>(td + 0x68) = lock.foe;
+    mem<int>(td + 0x70) = dist;
+    mem<int>(td + 0x74) = mem<int>(td + 0xd8) = 0;
+    mem<int>(td + 0x80) = weapon;
+    const int fired = reinterpret_cast<int(__cdecl*)(uint32_t)>(shoot)(p);
+    for (int i = 0; i < 8; ++i) mem<int>(fields[i]) = before[i];
+    if (!fired) { lock.nextShot = now + 100; return; }
+    for (int i = 0; i < 8; ++i) mem<int>(p + 0x15c + 4 * i) = slots[i]; // it is not one to guide
+    mem<int>(p + 0x144) = std::min(mem<int>(p + 0x144), now + 150);
+    lock.nextShot = now + Lock::gap;
+    LogPrintf("[AIR] t=%d %s %08X fires %s at %08X, %d m\n", now, sideOf(td) != 0x4000 ? "blue" : "red", id, weapon == 8 ? "a Stinger" : "an SA-16", lock.foe, dist / 256);
+}
+
+void __cdecl flyJet(uint32_t p) {
+    if (mem<uint32_t>(addr::g_GameTicks) < lastTick) { pilots.clear(); locks.clear(); lastTick = 0; }
+    duel(p);
+    reinterpret_cast<void(__cdecl*)(uint32_t)>(stockJet)(p);
+}
 void __cdecl fly(uint32_t p) {
     const auto now = mem<uint32_t>(addr::g_GameTicks);
-    if (now < lastTick) pilots.clear(); // a new battle
+    if (now < lastTick) { pilots.clear(); locks.clear(); } // a new battle
     if (const auto td = flying(p)) steer(p, td);
+    else if (valid(p) && data(p) && !ours(data(p))) gunship::fly(p);
+    duel(p);
     lastTick = now;
     reinterpret_cast<void(__cdecl*)(uint32_t)>(stockFly)(p);
 }
@@ -195,7 +310,7 @@ int __cdecl fire(uint32_t p) {
     return reinterpret_cast<int(__cdecl*)(uint32_t)>(shoot)(p);
 }
 int __cdecl hide(uint32_t p, int x, int z) {
-    if (flying(p)) return 0; // it stays with its orders
+    if (flying(p) || gunship::controls(p)) return 0; // it stays with its orders
     return reinterpret_cast<int(__cdecl*)(uint32_t, int, int)>(stockHide)(p, x, z);
 }
 extern "C" __attribute__((used)) const char* __cdecl HelicopterAction(const char* stock, uint32_t p) {
@@ -215,6 +330,15 @@ __attribute__((naked)) void actionText() {
 }
 } // namespace
 
+bool noticed(uint32_t observer, uint32_t target) {
+    const auto id = mem<uint32_t>(observer);
+    if (id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return true;
+    const auto it = locks.find(id);
+    if (it == locks.end()) return false;
+    const int now = mem<int>(addr::g_GameTicks);
+    for (const auto& s : it->second.sky) if (s.id == mem<uint32_t>(target)) return s.noticed && now - s.last <= Sighting::forgets;
+    return false;
+}
 bool takes(uint32_t p, int weapon) {
     const auto td = flying(p);
     const auto it = td ? pilots.find(mem<uint32_t>(p)) : pilots.end();
@@ -230,10 +354,13 @@ bool takes(uint32_t p, int weapon) {
 void HelicopterInstallHooks() {
     using namespace helicopter;
     if (GetEnvironmentVariableA("M1TP2_STOCK_FLIGHT", nullptr, 0)) return; // to compare
+    gunship::install();
     bool ok = InstallCallVerified(flySite, stockFly, reinterpret_cast<void*>(&fly)) &&
                     InstallCallVerified(hideSite, stockHide, reinterpret_cast<void*>(&hide));
     shoot = fireSites[0] + 5 + mem<uint32_t>(fireSites[0] + 1);
     for (auto site : fireSites) ok &= InstallCallVerified(site, shoot, reinterpret_cast<void*>(&fire));
+    const bool jets = InstallCallVerified(jetSite, stockJet, reinterpret_cast<void*>(&flyJet));
+    LogPrintf("[AIR] Jets %s\n", jets ? "OK" : "SKIP");
     int text = 0;
     for (auto site : textSites) text += InstallCallVerified(site, stockText, reinterpret_cast<void*>(&actionText));
     LogPrintf("[HELO] Orders and hunting %s, IVIS text %d/2\n", ok ? "OK" : "SKIP", text);

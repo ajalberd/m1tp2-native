@@ -1,6 +1,7 @@
 #include "campaign_tactics.h"
 #include "campaign_hud.h"
 #include "common.h"
+#include "evasion.h"
 #include "net_lan.h"
 #include "patch.h"
 #include "resupply.h"
@@ -66,13 +67,31 @@ bool bounding(unsigned p,int now) {
     return distance>900*metre && distance<2900*metre;
 }
 
+// A halted platoon turns its hulls to the heading in its orders, in eighths of a circle. The game derives the first one
+// from the battle file half a circle off, so each battle began with platoons on both sides turning their rear to the enemy.
+void keepFront(unsigned p) {
+    if (mem<int>(addr::g_GameTicks)>=200 || !(liveVehicle(p,0x8000) || liveVehicle(p,0x4000)) || mem<int>(p+0x38)!=1) return;
+    const int front=12+int(((mem<unsigned>(p+0x4c)+0x10000000u)>>29)&7u);
+    for (unsigned order : {0x2a0u,0x3a8u}) { // the first route point, and the place to halt
+        auto& heading=mem<int>(p+order+0xc);
+        if (heading==front || std::hypot(double(mem<int>(p+order)-x(p)),double(mem<int>(p+order+4)-z(p)))>300*metre) continue;
+        heading=front;
+        mem<unsigned>(p+0x98)=mem<unsigned>(p+0x4c); // it may have begun to turn
+    }
+}
+
 // Only the movement calculation sees a local goal. The platoon, formations,
 // mission waypoints, fire orders and contact selection remain native.
 void __cdecl move(unsigned p) {
     auto stock=reinterpret_cast<decltype(&move)>(0x41be90);
+    keepFront(p);
     if (resupply::drive(p)) {
         stock(p);
         return resupply::endDrive(p);
+    }
+    if (evasion::begin(p)) {
+        stock(p);
+        return evasion::end(p);
     }
     if (!active || !liveVehicle(p,0x4000)) return stock(p);
     int now=mem<int>(addr::g_GameTicks);

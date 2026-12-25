@@ -71,7 +71,7 @@ struct MpatShell {
 };
 MpatShell g_mpatShells[16]{};
 constexpr float kMpatArmDistM = 30.f;
-constexpr float kMpatProxRadM = 22.f; // inside MPAT's 30m (7680 unit) splash radius
+constexpr float kMpatProxRadM = 16.f; // inside MPAT's 30m (7680 unit) splash radius
 static int aliveCrewCount(unsigned td) {
     int survivors = 0;
     for (int j = 0; j < 4; j++) survivors += mem<int>(td + 0x20 + 4 * j) != -1;
@@ -821,7 +821,7 @@ static void tickMpatProximity() {
     for (auto& ms : g_mpatShells) {
         if (!ms.active) continue;
         unsigned sh = object(ms.id);
-        if (!sh || mem<int>(sh + 0x38) != 2 || mem<int>(sh + 0x74) != 24) {
+        if (!sh || mem<int>(sh + 0x38) != 5 || mem<int>(sh + 0x74) != 24) {
             ms.active = false;
             continue;
         }
@@ -837,12 +837,13 @@ static void tickMpatProximity() {
             if (!valid(tgt)) continue;
             int ttype = mem<int>(tgt + 0x38);
             if (ttype != 9 && ttype != 14) continue; // helicopters & fixed-wing aircraft only
-            unsigned ttd = data(tgt);
-            if (!ttd || !mem<uint8_t>(ttd + 0x30)) continue;
+            unsigned ttd = mem<uint32_t>(tgt + 0x288); // data() is for ground vehicles
+            if (!valid(ttd) || !mem<uint8_t>(ttd + 0x30)) continue;
             if ((mem<unsigned>(ttd + 0x30) & 0xC000u) == ms.playerSide) continue;
             Vec3f tp{mem<int>(tgt + 0x40) / 256.f, mem<int>(tgt + 0x44) / 256.f, mem<int>(tgt + 0x48) / 256.f};
             Vec3f cpa{};
             if (!proximityCpa(ms.origin, ms.prev, cur, tp, kMpatArmDistM, kMpatProxRadM, cpa)) continue;
+            if (cpa.x == cur.x && cpa.y == cur.y && cpa.z == cur.z) continue; // still closing in
             float dist = std::sqrt((cpa.x - tp.x) * (cpa.x - tp.x) + (cpa.y - tp.y) * (cpa.y - tp.y) +
                                    (cpa.z - tp.z) * (cpa.z - tp.z));
             mem<int>(sh + 0x40) = int(std::lround(cpa.x * 256.f));
@@ -852,7 +853,9 @@ static void tickMpatProximity() {
             ms.active = false;
             LogPrintf("[MPAT] Proximity airburst shell=%u target=%u (type=%d) dist=%.1fm\n",
                       ms.id, tid, ttype, dist);
-            reinterpret_cast<DetonateFn>(0x409760u)(sh, 0);
+            // Close by, the burst does what a hit does. Farther out the stock splash is left, which rarely harms anything.
+            const bool struck = randomRoll(100) < mpatLethality(dist);
+            reinterpret_cast<DetonateFn>(0x409760u)(sh, struck ? int32_t(tid) : 0);
             mem<uint32_t>(sh + 0x38) = 0; // same cleanup as native 0x407065
             OverlayShowToast("MPAT airburst!", 1800);
             detonated = true;

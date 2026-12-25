@@ -19,7 +19,10 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
 int CombatAIHeloWeapon(uint32_t helo, uint32_t targetId);
 float CombatAIWeaponReach(int weapon); // metres
 bool CombatAIGuided(int weapon);
+bool CombatAIDark();                                  // night or deep twilight
 bool CombatAISees(uint32_t observer, uint32_t target); // two vehicles, not ids
+bool CombatAICanAnswer(uint32_t vehicle, uint32_t shooter);  // sees it and has a weapon that reaches it
+void CombatAISmoke(uint32_t vehicle);                        // pops a bank, if it has one left and did not just do so
 
 namespace combat_ai {
 
@@ -277,6 +280,7 @@ struct NightSpotContext {
     bool  targetMoving    = false;
     bool  targetJustFired = false; // recent muzzle flash extends night visibility
     bool  forceSpot       = false; // existing lock maintenance (+250m hysteresis)
+    bool  thermal         = false; // Mi-28 and Ka-36: a first generation thermal sight
     float distM           = 0.f;
 };
 
@@ -295,6 +299,11 @@ inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     float maxRangeM = baseStat;
     if (ctx.targetMoving)    maxRangeM = baseMov;
     if (ctx.targetJustFired) maxRangeM = baseFire;
+    if (ctx.thermal) {
+        // Heat shows a tank at 3 km whether it moves or not. Close to that it takes a few looks.
+        const float reach = std::max(maxRangeM, ctx.targetJustFired ? 3400.0f : 3000.0f) + (ctx.forceSpot ? 250.0f : 0.0f);
+        return ctx.distM > reach ? 0.0f : ctx.distM <= reach * .75f ? 1.0f : .25f;
+    }
     if (ctx.forceSpot)       maxRangeM += 250.0f; // hysteresis so existing lock doesn't flicker
 
     if (ctx.distM > maxRangeM) return 0.0f;
@@ -485,6 +494,31 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     }
     return j;
 }
+
+// A 125 mm gunner watches where his round goes and corrects the next one. What he has learned fades
+// while either tank moves sideways, and is gone with a new target or after a minute.
+struct Ranging {
+    uint32_t target = 0;
+    int last = 0, rounds = 0;
+    float learned = 0, x = 0, z = 0; // x and z: target relative to the gun at the last shot
+    static constexpr int forgets = 6000;
+    static constexpr float perShot = .35f;
+    void lay(uint32_t id, int now, float dx, float dz) { // before each shot
+        if (id != target || now < last || now - last > forgets) *this = {id, now};
+        else { // closing in along the line of fire spoils nothing
+            const float aside = std::abs(x * dz - z * dx) / std::max(std::hypot(dx, dz), 1.f);
+            learned *= std::clamp(1.f - aside / 200.f, .3f, 1.f);
+        }
+        x = dx; z = dz;
+    }
+    void fired(int now) { last = now; ++rounds; learned += (1 - learned) * perShot; }
+    // Share of the usual error that is left. In the dark he sees less of the splash.
+    // On the move most of the error is the ride, five times that of a halted tank, so there is more to correct.
+    float error(bool t72, float lowVis, bool driving = false) const {
+        return (t72 ? .9f : 1.f) * (1 - ((driving ? .85f : .6f) - .25f * lowVis) * learned);
+    }
+};
+inline bool TankGun125(int weapon) { return weapon >= 38 && weapon <= 40; }
 
 // In-flight SACLOS wire / beam-riding ATGM steering drift (degrees).
 // Stationary targets stay deadly (0 drift); fast-crossing or jinking targets pull

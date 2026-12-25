@@ -6,7 +6,9 @@
 #include "tc_gun.h"
 #include "proving_grounds.h"
 #include "crew.h"
+#include "gunship.h"
 #include "helicopter.h"
+#include "threat.h"
 #include "vehicle_damage.h"
 #include "vehicle_shape.h"
 #include "common.h"
@@ -314,6 +316,11 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange, bool
 
     int32_t chosen = combat_ai::ChooseBestWeapon(sc, tgt, slots, 6);
     if (look) return chosen;
+    if (sc.isHelo && gunship::controls(uint32_t(reinterpret_cast<uintptr_t>(shooterVeh)))) {
+        chosen = gunship::weapon(uint32_t(reinterpret_cast<uintptr_t>(shooterVeh)), chosen);
+        reinterpret_cast<SetWepFn>(kSetActiveWeapon)(shooterVeh, chosen, 0);
+        return chosen;
+    }
     // Attack states 2 (closing) and 3 (hovering) do nothing at all without a weapon, so a helicopter
     // that spent its long-range missiles hung there for the rest of the battle. State 0 picks again:
     // it closes in when a remaining weapon could do the job, and drops the target when none can.
@@ -341,6 +348,7 @@ static int32_t __cdecl Hook_SelectBestWeaponHeloAcquire(void* shooterVeh) {
 
 static int32_t __cdecl Hook_HeloPostShotRetreat(void* heloVeh, int32_t x, int32_t z) {
     using RetreatFn = int32_t(__cdecl*)(void*, int32_t, int32_t);
+    if (ValidPtr(heloVeh) && gunship::controls(uint32_t(reinterpret_cast<uintptr_t>(heloVeh)))) return 0; // it breaks off on its own
     if (!CombatAIActive() || !ValidPtr(heloVeh)) {
         return reinterpret_cast<RetreatFn>(kHeloFindRetreat)(heloVeh, x, z);
     }
@@ -559,6 +567,10 @@ static bool IsAir(const uint8_t* obj) {
     return type == 9 || type == 0xE;
 }
 
+// The stock look at a jet goes 1.8 m over its middle, which is above the true fuselage. From level or from above
+// it met nothing, so no aircraft ever saw a jet. JetBox makes room for that look.
+static bool g_lookAtJet = false;
+
 static int32_t SpotAndReport(void* targetObj, void* observerObj, int32_t forceSpot) {
     using SpotFn = int32_t(__cdecl*)(void*, void*, int32_t);
     const auto spot = reinterpret_cast<SpotFn>(kCanSpotTarget);
@@ -570,7 +582,9 @@ static int32_t SpotAndReport(void* targetObj, void* observerObj, int32_t forceSp
     auto& sighted = *reinterpret_cast<int32_t*>(tgt + 0x148);
     const int32_t before = sighted;
     g_keepQuiet = !combat_ai::ReportsToMap(IsAir(obs), IsAir(tgt), dist);
+    g_lookAtJet = *reinterpret_cast<const int32_t*>(tgt + 0x38) == 0xE;
     const int32_t seen = spot(targetObj, observerObj, forceSpot);
+    g_lookAtJet = false;
     if (g_keepQuiet) sighted = before;
     g_keepQuiet = false;
     // Name the spotter when an enemy comes (back) onto the map.
@@ -587,6 +601,10 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
     float lowVis = CombatAIActive() ? CurrentOpforLowVis() : 0.0f;
+    // Aircraft take a moment to notice each other.
+    if (CombatAIActive() && ValidPtr(observerObj) && ValidPtr(targetObj) && IsAir(static_cast<const uint8_t*>(observerObj)) &&
+        IsAir(static_cast<const uint8_t*>(targetObj)) &&
+        !helicopter::noticed(uint32_t(reinterpret_cast<uintptr_t>(observerObj)), uint32_t(reinterpret_cast<uintptr_t>(targetObj)))) return 0;
     if (ValidPtr(observerObj)) {
         if (!forceSpot) {
             auto s=crew::skills(*static_cast<unsigned*>(observerObj));
@@ -625,9 +643,13 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
                 ctx.targetMoving    = (tgtSpd >= 512 || tgtSpd <= -512);
                 ctx.targetJustFired = (reloadEnd > nowTick && (reloadEnd - nowTick) < 1200);
                 ctx.forceSpot       = (forceSpot != 0);
+                const int32_t obsUnit = *reinterpret_cast<const int32_t*>(obs + 0x74);
+                ctx.thermal         = obsUnit == 67 || obsUnit == 68;
                 ctx.distM           = static_cast<float>(distU) / 256.0f;
 
                 float chance = combat_ai::OpforNightSpotChance(ctx);
+                // It shoots at the place where the flash was.
+                if (gunship::marked(uint32_t(reinterpret_cast<uintptr_t>(obs)), *reinterpret_cast<const uint32_t*>(tgt))) chance = 1.0f;
                 if (chance <= 0.0f) return 0;
                 if (chance < 1.0f && NightRandUnit() > chance) return 0;
             }
@@ -637,6 +659,8 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
 }
 
 } // namespace
+
+static std::unordered_map<uint32_t, combat_ai::Ranging> g_ranging;
 
 int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void*)) {
     using GetTgtFn = void*(__cdecl*)(void*);
@@ -654,6 +678,9 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
         return fireFn(shooterObj);
     }
 
+    // The crew may have picked its weapon a second ago, before the oil tank came in between.
+    if (aiActive && *reinterpret_cast<const int32_t*>(sData + 0x74) <= 0 &&
+        gunship::blocked(uint32_t(reinterpret_cast<uintptr_t>(shooterObj)))) return 0;
     uint32_t shooterId = *reinterpret_cast<const uint32_t*>(shooter + 0x00);
     bool isPlayer = (shooterId == mem<unsigned>(addr::g_PlayerVehicleId));
     uint32_t side = *reinterpret_cast<const uint32_t*>(sData + 0x30) & 0xC000u;
@@ -709,6 +736,21 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
         fcsYaw   = fj.yawHalfDeg;
         fcsPitch = fj.pitchHalfDeg;
         fcsRng   = fj.rangeFracErr;
+        // Stock helicopters fire like a benchrest. A salvo of rockets covers a place, and a gun under the nose shakes.
+        if (!guidance && gunship::controls(uint32_t(reinterpret_cast<uintptr_t>(shooterObj)))) {
+            fcsYaw   = wid == 50 ? .42f : .15f;
+            fcsPitch = wid == 50 ? .16f : .09f;
+            j = {}; // it aims at the flash or through its thermal sight, not at what it can make out in the dark
+            if (lowVis > .5f && gunship::blind(uint32_t(reinterpret_cast<uintptr_t>(shooterObj)))) fcsYaw *= 1.6f, fcsPitch *= 1.6f;
+        }
+    }
+    combat_ai::Ranging* ranging = nullptr;
+    if (applyFcs && side == 0x4000u && combat_ai::TankGun125(wid)) {
+        const int unit = *reinterpret_cast<const int32_t*>(shooter + 0x74);
+        ranging = &g_ranging[shooterId];
+        ranging->lay(*reinterpret_cast<const uint32_t*>(tgt), mem<int32_t>(addr::g_GameTicks), dx / 256.f, dz / 256.f);
+        const float left = ranging->error(combat_ai::ClassifyVehicleFcs(unit) == combat_ai::FcsTier::Older2Plane, lowVis, dbgShooterMps > 3);
+        for (float* e : {&fcsYaw, &fcsPitch, &fcsRng, &j.yawHalfDeg, &j.pitchHalfDeg, &j.rangeFracErr}) *e *= left;
     }
     if (team && wid>=22 && wid<=25) {
         float error=team->aim();
@@ -750,10 +792,11 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     *reinterpret_cast<int32_t*>(shooter + 0x78) = origYaw;
     *reinterpret_cast<int32_t*>(shooter + 0x7C) = origPitch;
     *reinterpret_cast<int32_t*>(sData + 0x70)   = origRange;
+    if (res && ranging) ranging->fired(mem<int32_t>(addr::g_GameTicks));
     if (res && applyFcs && (fcsYaw > 0.f || fcsPitch > 0.f)) {
-        LogPrintf("[FCS] unit=%d w=%d(g=%d) dist=%.0fm sSpd=%.1f xSpd=%.1f acc=%.2f sig=(%.2f,%.2f) d=(%+.2f,%+.2f)\n",
+        LogPrintf("[FCS] unit=%d w=%d(g=%d) dist=%.0fm sSpd=%.1f xSpd=%.1f acc=%.2f sig=(%.2f,%.2f) d=(%+.2f,%+.2f) round=%d\n",
                   *reinterpret_cast<const int32_t*>(shooter + 0x74), wid, guidance, distM,
-                  dbgShooterMps, dbgCrossMps, dbgAccel, fcsYaw, fcsPitch, dYawDeg, dPitchDeg);
+                  dbgShooterMps, dbgCrossMps, dbgAccel, fcsYaw, fcsPitch, dYawDeg, dPitchDeg, ranging ? ranging->rounds : 0);
     }
     return res;
 }
@@ -781,6 +824,7 @@ static float g_loggedLowVis = -1.f;
 
 void CombatAIOnMissionStart() {
     g_heloShotsSinceRetreat.clear();
+    g_ranging.clear();
     for (auto& e : g_velCache) e = {};
     for (auto& s : g_smokeState) s = {};
     g_velLastTick = 0;
@@ -809,7 +853,7 @@ void CombatAIOnFrame() {
         uint32_t va = mem<uint32_t>(addr::g_ObjectSlots + 4u * static_cast<uint32_t>(i));
         const uint8_t* obj = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(va));
         if (!ValidPtr(obj)) continue;
-        if (*reinterpret_cast<const int32_t*>(obj + 0x38) != 1) continue;
+        if (const int type = *reinterpret_cast<const int32_t*>(obj + 0x38); type != 1 && type != 9) continue;
         const uint8_t* td = *reinterpret_cast<const uint8_t* const*>(obj + 0x288);
         if (!ValidPtr(td) || !td[0x30]) continue;
 
@@ -979,6 +1023,7 @@ static void __cdecl Hook_AtgmSteer(int32_t ax, int32_t ay, int32_t az,
     }
     AtgmSteer(ax, ay, az, x, y, z, outYaw, outPitch, outDist);
     if (missile) DiveOnTarget(missile, double(ax) - x, double(ay) - y, double(az) - z, *outYaw, *outPitch);
+    else if (CombatAIActive() && outYaw && outPitch) gunship::beam(x, y, z, outYaw, outPitch);
 }
 
 // What a round, a missile, a laser or a look can touch is a box per object type (0x43F9xx). Jets had the one for infantry:
@@ -987,7 +1032,7 @@ constexpr uint32_t kBoxCase = 0x43FDD0u, kBoxOfInfantry = 0x43FDD8u + 12;
 extern "C" __attribute__((used)) void __cdecl JetBox(uint32_t jet) {
     constexpr int reach = 5 * 256; // wings and nose reach 7 m, but not the corners
     const auto* shape = shape::of(mem<int>(jet + 0x74));
-    const int bottom = shape ? shape->hull.bottom : -512, top = shape ? shape->hull.top : 256;
+    const int bottom = shape ? shape->hull.bottom : -512, top = std::max(shape ? shape->hull.top : 256, g_lookAtJet ? 0x1D4 + 64 : 0);
     mem<int>(0x67DA10) = mem<int>(jet + 0x40) - reach;
     mem<int>(0x67DA1C) = mem<int>(jet + 0x40) + reach;
     mem<int>(0x67DA14) = mem<int>(jet + 0x44) + bottom;
@@ -1048,6 +1093,17 @@ static bool HasWeaponReach(const uint8_t* td, uint32_t dmg, const uint8_t* shoot
     return false;
 }
 
+// Chance per look that an enemy crew sees a ground vehicle at this distance in the present light.
+bool CombatAIDark() { return CombatAIActive() && CurrentOpforLowVis() > .5f; }
+static float NightSight(double metres, bool moves, bool fired) {
+    combat_ai::NightSpotContext ctx{};
+    ctx.lowVisFactor = CombatAIActive() ? CurrentOpforLowVis() : 0.f;
+    ctx.observerIsOpfor = true;
+    ctx.targetMoving = moves;
+    ctx.targetJustFired = fired;
+    ctx.distM = float(metres);
+    return combat_ai::OpforNightSpotChance(ctx);
+}
 extern "C" void __cdecl ApplyHitSmokeEntry(void* veh, int32_t mode, uint32_t projId, int32_t weapon, uint32_t flags) {
     using PopSmokeFn = void(__cdecl*)(void*, int32_t);
     using FindFn     = void*(__cdecl*)(uint32_t);
@@ -1133,6 +1189,12 @@ extern "C" void __cdecl ApplyHitSmokeEntry(void* veh, int32_t mode, uint32_t pro
         const bool recentlySpotted = (lastSpotted != 0 && (now - static_cast<int32_t>(lastSpotted)) <= 3000);
         c.knowsShooter = (targetId == shooterId) || losClear || recentlySpotted;
         c.cantSeeShooter = !losClear && !recentlySpotted && (targetId != shooterId);
+        // At night a clear line of sight is not enough: the crew has no idea what hit it.
+        if (side == 0x4000u && targetId != shooterId &&
+            NightSight(std::hypot(double(sx - vx), double(sz - vz)) / 256., false, true) <= 0.f) {
+            c.cantSeeShooter = true;
+            c.knowsShooter = false;
+        }
         const uint8_t* sTd = *reinterpret_cast<const uint8_t* const*>(shooter + 0x288);
         if (ValidPtr(sTd)) {
             const int32_t dist = reinterpret_cast<Dist3DFn>(kDist3D)(sx - vx, sy - vy, sz - vz);
@@ -1180,6 +1242,31 @@ int CombatAIHeloWeapon(uint32_t helo, uint32_t targetId) {
     const int weapon = SelectBestWeaponImpl(reinterpret_cast<void*>(helo), true, true);
     mem<uint32_t>(helo + 0x88) = before;
     return weapon;
+}
+bool CombatAICanAnswer(uint32_t p, uint32_t shooter) {
+    auto* v = reinterpret_cast<uint8_t*>(p);
+    auto* s = reinterpret_cast<uint8_t*>(shooter);
+    auto* td = *reinterpret_cast<uint8_t**>(v + 0x288);
+    auto* sTd = *reinterpret_cast<uint8_t**>(s + 0x288);
+    if (!ValidPtr(td) || !ValidPtr(sTd) || !sTd[0x30] || mem<int32_t>(uint32_t(reinterpret_cast<uintptr_t>(td)) + 0x28) == -1) return false;
+    const double dx = mem<int32_t>(p + 0x40) - mem<int32_t>(shooter + 0x40), dz = mem<int32_t>(p + 0x48) - mem<int32_t>(shooter + 0x48);
+    const double d = std::hypot(dx, dz);
+    if (!HasWeaponReach(td, mem<uint32_t>(uint32_t(reinterpret_cast<uintptr_t>(td)) + 0xb4), sTd, int32_t(d))) return false;
+    if (mem<uint32_t>(p + 0x88) == mem<uint32_t>(shooter)) return true;
+    return CoverHasLineOfSight(v, s, mem<int32_t>(shooter), mem<int32_t>(shooter + 0x38)) && NightSight(d / 256., false, true) > .12f;
+}
+void CombatAISmoke(uint32_t p) {
+    const auto td = mem<uint32_t>(p + 0x288);
+    const auto now = uint32_t(mem<int32_t>(addr::g_GameTicks));
+    auto& st = FindSmokeState(mem<uint32_t>(p), now);
+    if (!smoke::hasLaunchers(mem<int32_t>(p + 0x74)) || (mem<uint32_t>(td + 0x13c) & 3) == 3 || mem<int32_t>(td + 0x2c) == -1 ||
+        (st.hasSmoke && now - st.lastSmokeTick < uint32_t(smoke::kCooldownTicks))) return;
+    const auto banks = mem<uint32_t>(td + 0x13c);
+    reinterpret_cast<void(__cdecl*)(void*, int32_t)>(kPopSmokeFn)(reinterpret_cast<void*>(p), 0);
+    if (mem<uint32_t>(td + 0x13c) == banks) return;
+    st.hasSmoke = true;
+    st.lastSmokeTick = now;
+    LogPrintf("[SMOKE] tick=%u id=%u unit=%d pop=1 reason=near_miss\n", now, mem<uint32_t>(p), mem<int32_t>(p + 0x74));
 }
 bool CombatAISees(uint32_t observer, uint32_t target) {
     return Hook_CanSpotTarget(reinterpret_cast<void*>(target), reinterpret_cast<void*>(observer), 0) != 0;

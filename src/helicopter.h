@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace m1 {
 void HelicopterInstallHooks();
@@ -66,6 +67,50 @@ struct Pilot {
         return true;
     }
 };
+// How an aircraft notices another one: how far off, how far to each side, and how long it takes. Ours have the better
+// radar picture and warning, so they are usually first, even while they work on ground targets. Not always.
+struct AirSight { float range, halfView; int notice; }; // metres, degrees, ticks
+// busy: with a ground target. dark: 0 to 1. roll: 0 to 99, the luck of this sighting.
+inline AirSight airSight(bool blue, bool busy, float dark, bool thermal, int roll) {
+    AirSight s = blue ? AirSight{7000, 120, 150 + 3 * roll} : AirSight{5500, 90, 250 + 4 * roll};
+    if (busy) {
+        s.range -= blue ? 1000 : 1500;
+        s.halfView -= blue ? 20 : 30;
+        s.notice += blue ? 100 : 200;
+    }
+    s.range *= 1 - dark * (blue ? .15f : thermal ? .25f : .45f);
+    if (!blue) s.notice = int(s.notice * (1 + dark * (thermal ? .2f : .5f)));
+    return s;
+}
+inline int luck(uint32_t observer, uint32_t target, int since) {
+    uint32_t h = (observer * 2654435761u) ^ (target * 2246822519u) ^ (uint32_t(since) * 3266489917u);
+    h = (h ^ (h >> 15)) * 2246822519u;
+    return int((h ^ (h >> 13)) % 100);
+}
+struct Sighting {
+    static constexpr int forgets = 400; // ticks out of view
+    uint32_t id = 0;
+    int since = 0, last = -100000;
+    bool noticed = false;
+    void view(int now) {
+        if (now - last > forgets) { since = now; noticed = false; }
+        last = now;
+    }
+};
+// Aircraft against aircraft. The stock crews hardly ever fired their Stingers and SA-16 at one.
+struct Lock {
+    static constexpr int hold = 100, gap = 900; // ticks to lock on, and from one missile to the next
+    std::vector<Sighting> sky;
+    uint32_t foe = 0;
+    int since = 0, nextLook = 0, nextShot = 0;
+    // The target it could fire at now, or 0. True when it may.
+    bool track(uint32_t seen, int now) {
+        if (seen != foe) { foe = seen; since = now; }
+        return foe && now >= nextShot && now - since >= hold;
+    }
+};
+// The crew has noticed this aircraft. Always true for observers that another PC flies.
+bool noticed(uint32_t observer, uint32_t target);
 // Where to look for a contact from: closer each time, from a new side, but not on top of it.
 inline Point hunt(Point at, Point prey, int side, float reach) {
     const float d = std::max(apart(at, prey), 1.f);
