@@ -769,6 +769,32 @@ void faceFront(uint32_t self) {
         std::atan2(double(mem<int>(self + 0x40)) - mem<int>(target + 0x40), double(mem<int>(self + 0x48)) - mem<int>(target + 0x48)) *
         (4294967296. / 6.28318530718)));
 }
+// The game adds speed * dt / 100 to the position in whole units of 4 mm and drops the rest. At 100 steps a second a tank
+// that pulls away stood still up to 0.4 m/s and then went faster in jumps of 0.4 m/s, so the ground stuttered past.
+extern "C" int __cdecl Impl_MoveStep(int speed, int dt, uint32_t self, int axis) {
+    static struct { uint32_t id; int left[2]; } rest[1024]{};
+    const uint32_t id = mem<uint32_t>(self);
+    auto& r = rest[(id ^ (id >> 24) * 61) & 1023];
+    if (r.id != id) r = {id, {0, 0}};
+    return wholeStep(speed, dt, r.left[axis]);
+}
+// Both calls are divide(speed, dt, 100) with the vehicle in esi.
+#define M1_MOVE_STEP(name, axis) \
+    __attribute__((naked)) void name() { \
+        asm volatile( \
+            "movl 4(%esp),%eax\n\t" \
+            "movl 8(%esp),%ecx\n\t" \
+            "pushl $" axis "\n\t" \
+            "pushl %esi\n\t" \
+            "pushl %ecx\n\t" \
+            "pushl %eax\n\t" \
+            "call _Impl_MoveStep\n\t" \
+            "addl $16,%esp\n\t" \
+            "ret\n\t"); \
+    }
+M1_MOVE_STEP(moveStepX, "0")
+M1_MOVE_STEP(moveStepZ, "1")
+#undef M1_MOVE_STEP
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (holdEmplacement(self) || strongpoint::hold(self)) {
         *yield = *contact = 0;
@@ -815,6 +841,9 @@ void VehicleDrivingInstallHooks() {
     for (uint32_t site : {0x41B3CC, 0x41B7A2, 0x41B8C3, 0x41B9CD})
         ok += InstallCallVerified(site, 0x43FDF0, reinterpret_cast<void*>(&driving::probe));
     driving::installed = ok == 5;
+    const bool smooth = InstallCallVerified(0x41C636, 0x45B58B, reinterpret_cast<void*>(&driving::moveStepX)) &&
+                        InstallCallVerified(0x41C653, 0x45B58B, reinterpret_cast<void*>(&driving::moveStepZ));
+    LogPrintf("[DRIVING] Smooth movement steps %s\n", smooth ? "OK" : "FAILED");
     LogPrintf("[DRIVING] %d/5 movement hooks, %s\n", ok, driving::installed ? "OK" : "stock fallback");
 }
 } // namespace m1

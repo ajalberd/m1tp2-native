@@ -101,7 +101,7 @@ GLuint g_glideVao  = 0;
 GLuint g_glideVbo  = 0;
 GLuint g_lfbProg   = 0;
 GLuint g_sightProg = 0;
-GLint  g_uSightCenter = -1, g_uSightRadius = -1, g_uSightEye = -1, g_uSightShade = -1;
+GLint  g_uSightCenter = -1, g_uSightRadius = -1, g_uSightEye = -1, g_uSightShade = -1, g_uSightAspect = -1;
 GLuint g_lfbTex    = 0;
 
 // M1IP / M1A2 TIS thermal post-process resolve FBO & shader
@@ -382,12 +382,13 @@ void main() {
 static const char* kSightFS = R"GLSL(
 #version 330 core
 uniform vec2  uCenter;  // window px
-uniform float uRadius;  // window px
+uniform float uRadius;  // window px, half the height
+uniform float uAspect;  // width to height
 uniform vec2  uEye;     // eye offset, window px (GL y up)
 uniform float uShade;   // 0..1
 out vec4 FragColor;
 void main() {
-    vec2 p = gl_FragCoord.xy - uCenter;
+    vec2 p = (gl_FragCoord.xy - uCenter) / vec2(uAspect, 1.0);
     float d = length(p) / uRadius;
     float soft = max(2.0 / uRadius, 0.006);
     float inside = 1.0 - smoothstep(1.0 - soft, 1.0, d);
@@ -558,6 +559,7 @@ static void EnsureGlideGLInit() {
     g_uSightCenter = gl::GetUniformLocation(g_sightProg, "uCenter");
     g_uSightRadius = gl::GetUniformLocation(g_sightProg, "uRadius");
     g_uSightEye    = gl::GetUniformLocation(g_sightProg, "uEye");
+    g_uSightAspect = gl::GetUniformLocation(g_sightProg, "uAspect");
     g_uSightShade  = gl::GetUniformLocation(g_sightProg, "uShade");
 
     g_tisProg        = gl::BuildProgram(tis::kTisVS, tis::kTisFS, "ThermalTIS");
@@ -810,6 +812,17 @@ static void SetGlideViewport(int x, int y, int w, int h) {
 }
 
 static void BeginWorldJolt() {
+    // Tests: M1TP2_RANGE_MOTION logs the player's tank and the camera in every frame.
+    static const bool motion = GetEnvironmentVariableA("M1TP2_RANGE_MOTION", nullptr, 0) != 0;
+    if (motion && g_stats.inGlide3D) {
+        const auto p = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(addr::g_PlayerVehicleId));
+        const auto* c = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(addr::g_CameraMatrix));
+        const int* eye = &mem<int>(addr::g_CameraPosition);
+        if (p >= 0x10000 && p < 0x80000000)
+            LogPrintf("[MOTION] %.2f %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", SDL_GetTicksNS() * 1e-6, mem<uint32_t>(addr::g_GameTicks),
+                      mem<int>(addr::g_FrameDelta), mem<int>(p + 0x40), mem<int>(p + 0x44), mem<int>(p + 0x48), mem<int>(p + 0x4c), mem<int>(p + 0x50),
+                      mem<int>(p + 0x54), mem<int>(p + 0x58), mem<int>(p + 0x60), mem<int>(p + 0x70), eye[0], eye[1], eye[2], c[2], c[5], c[8]);
+    }
     float jx = 0.f, jy = 0.f;
     HitFeedbackGetViewShake(jx, jy);
     BinocularsSway(jx, jy);
@@ -821,7 +834,16 @@ static void BeginWorldJolt() {
     int b = std::clamp(mem<int>(addr::g_ClipBottom), t, 479) + 1;
     float halfW = std::max(20.f, (r - l) * .5f), halfH = std::max(20.f, (b - t) * .5f);
     float grow = std::max(std::fabs(jx) / halfW, std::fabs(jy) / halfH) * 1.15f;
+    // The picture is larger than the oval. Growing it with every sway of the hands looked like a pulsing zoom.
+    if (BinocularsActive()) grow = std::max(0.f, std::max(std::fabs(jx), std::fabs(jy)) - 34.f) / halfH;
     g_worldJolt = WorldJolt{ true, jx, jy, 1.f + std::min(grow, .12f) };
+    static const bool measure = GetEnvironmentVariableA("M1TP2_RANGE_SWAY", nullptr, 0) != 0; // tests: how steady the picture is
+    if (measure && BinocularsActive()) {
+        const auto* c = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(addr::g_CameraMatrix));
+        const SightEye eye = RealisticSightEye();
+        LogPrintf("[SWAY] %llu %.2f %.2f %.4f %.3f %.3f %.4f %.4f\n", static_cast<unsigned long long>(SDL_GetTicks()), jx, jy, g_worldJolt.scale,
+                  eye.x, eye.y, std::atan2(float(c[2]), float(c[8])) * 1000.f, std::atan2(float(c[5]), std::hypot(float(c[2]), float(c[8]))) * 1000.f);
+    }
 }
 
 static void BindGlideTargetAndState(const GlideBatchState& st) {
@@ -1080,6 +1102,7 @@ static void CompositeRealisticSight(bool lfbHasPixels) {
     gl::UseProgram(g_sightProg);
     gl::Uniform2f(g_uSightCenter, cx, cy);
     gl::Uniform1f(g_uSightRadius, kSightRadius * sy);
+    gl::Uniform1f(g_uSightAspect, 1.f);
     gl::Uniform2f(g_uSightEye, eye.x * kSightRadius * sy, -eye.y * kSightRadius * sy);
     gl::Uniform1f(g_uSightShade, eye.shade);
     VideoDrawFullscreenQuad();
@@ -1148,7 +1171,7 @@ static void CompositeRealisticSight(bool lfbHasPixels) {
     glViewport(vx, vy, vw, vh);
 }
 
-// The commander's binoculars: one round field in place of the stock figure eight. Of the stock layer only the
+// The commander's binoculars: one oval field in place of the stock figure eight. Of the stock layer only the
 // messages along the top and the coloured mouse pointer stay.
 static void CompositeBinoculars(bool lfbHasPixels) {
     int vx, vy, vw, vh, winW = 0, winH = 0;
@@ -1156,7 +1179,7 @@ static void CompositeBinoculars(bool lfbHasPixels) {
     else VideoGetViewport(true, vx, vy, vw, vh);
     VideoGetWindowSize(winW, winH);
     if (vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 || !g_sightProg) return;
-    const float radius = kBinocularRadius * vh / 480.f;
+    const float radius = kBinocularHigh * vh / 480.f;
     const SightEye eye = RealisticSightEye();
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -1166,6 +1189,7 @@ static void CompositeBinoculars(bool lfbHasPixels) {
     gl::UseProgram(g_sightProg);
     gl::Uniform2f(g_uSightCenter, vx + vw * .5f, vy + vh * .5f);
     gl::Uniform1f(g_uSightRadius, radius);
+    gl::Uniform1f(g_uSightAspect, kBinocularWide / kBinocularHigh);
     gl::Uniform2f(g_uSightEye, eye.x * radius, -eye.y * radius);
     gl::Uniform1f(g_uSightShade, eye.shade);
     VideoDrawFullscreenQuad();

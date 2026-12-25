@@ -925,7 +925,7 @@ void drawLabels(int height) {
             continue;
         if (mem<int>(addr::g_CurrentView) == 7) {
             auto inLens = [&](float u, float v) {
-                if (BinocularsActive()) return std::hypot(u - vx - w * .5f, v - top - h * .5f) < kBinocularRadius * sy;
+                if (BinocularsActive()) return InBinoculars((u - vx - w * .5f) / sy, (v - top - h * .5f) / sy);
                 return std::hypot(std::abs(u - vx - w * .5f) - 140.f * sy, v - top - 195.f * sy) < 143.f * sy;
             };
             if (!inLens(x, y) || !inLens(box.l, box.t) || !inLens(box.r, box.t)) continue;

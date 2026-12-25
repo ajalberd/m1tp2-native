@@ -17,6 +17,7 @@
 #include "realistic_sight.h"
 #include "radio_chatter.h"
 #include "tc_gun.h"
+#include "gunnery.h"
 #include "patch.h"
 #include "threat.h"
 #include "installations.h"
@@ -888,6 +889,49 @@ void onFrame() {
             else if (gripStep==3 && elapsed>=600) { report("laid"); press(false); gripStep=4; }
             else if (gripStep==4 && elapsed>=1100) { report("5 s later"); gripStep=5; }
         }
+    // M1TP2_RANGE_TRIGGER=coax|50: a click takes the sight or the gun at 2.5 s, then the button is held from 3 s to 8 s.
+    static int triggerStep=0;
+    if (elapsed<20) triggerStep=0;
+    char trigger[8]{};
+    if (automated() && triggerStep<5 && GetEnvironmentVariableA("M1TP2_RANGE_TRIGGER",trigger,sizeof trigger))
+        if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)); me && tankData(me)) {
+            const auto td=tankData(me);
+            const auto press=[](bool down) {
+                int w=0,h=0;
+                VideoGetWindowSize(w,h);
+                SDL_Event e{};
+                e.type=down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                e.button.button=SDL_BUTTON_LEFT; e.button.down=down; e.button.x=w/2.f; e.button.y=h/2.f;
+                SDL_PushEvent(&e);
+            };
+            const auto report=[&](const char* what) {
+                GunneryTelemetry gun;
+                GunneryGetTelemetry(gun);
+                LogPrintf("[RANGE] Trigger %s: t=%u coax fired %u, .50 left %d\n",what,elapsed,gun.coaxRounds,mem<int>(td+0x130));
+            };
+            if (triggerStep==0 && elapsed>=200) {
+                if (trigger[0]=='c') for (bool down : {true,false}) {
+                    SDL_Event e{};
+                    e.type=down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                    e.key.scancode=SDL_SCANCODE_5; e.key.down=down;
+                    SDL_PushEvent(&e);
+                }
+                triggerStep=1;
+            } else if (triggerStep==1 && elapsed>=250) { press(true); triggerStep=2; }
+            else if (triggerStep==2 && elapsed>=260) { press(false); triggerStep=3; }
+            else if (triggerStep==3 && elapsed>=300) { report("pulled"); press(true); triggerStep=4; }
+            else if (triggerStep==4 && elapsed>=800) { report("let go"); press(false); triggerStep=5; }
+        }
+    if (static bool counted=false; automated() && triggerStep>=4) {
+        if (triggerStep==4) counted=false;
+        else if (!counted && elapsed>=900) {
+            counted=true;
+            GunneryTelemetry gun;
+            GunneryGetTelemetry(gun);
+            if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)); me && tankData(me))
+                LogPrintf("[RANGE] Trigger after: coax fired %u, .50 left %d\n",gun.coaxRounds,mem<int>(tankData(me)+0x130));
+        }
+    }
     if (testShells && elapsed>=500) {
         testShells=false;
         uint32_t caller=0;
@@ -1174,7 +1218,7 @@ void drawLabels(int height) {
         // Stock binoculars mask the top and bottom of the world pass.
         if (mem<int>(addr::g_CurrentView)==7) {
             auto inLens = [&](float u,float v) {
-                if (BinocularsActive()) return std::hypot(u-vx-w*.5f,v-top-h*.5f)<kBinocularRadius*sy;
+                if (BinocularsActive()) return InBinoculars((u-vx-w*.5f)/sy,(v-top-h*.5f)/sy);
                 return std::hypot(std::abs(u-vx-w*.5f)-140*sy,v-top-195*sy)<143*sy;
             };
             if (!inLens(x,y) || !inLens(box.l,box.t) || !inLens(box.r,box.t)) continue;

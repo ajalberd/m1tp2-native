@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <cstdint>
 
 namespace m1 {
@@ -16,13 +17,24 @@ constexpr float kSightStockRadius = 212.f; // stock eyepiece opening, 640x480 un
 constexpr float kSightRadius      = 262.f; // realistic eyepiece radius, 640x480 units
 
 // The commander's M22 7x50 binoculars, Z in the hatch view. The game already magnifies 7 times there. The real field
-// of 7.1 degrees at that power is a circle of this radius, and both eyes see one circle, not the film's figure eight.
+// of 7.1 degrees at that power is a circle of 222. Both eyes together see it a little wider than high, as one oval.
 constexpr float kBinocularZoom   = 7.f;
-constexpr float kBinocularRadius = 222.f; // 512 * 7 * tan(3.55 degrees), 640x480 units
+constexpr float kBinocularHigh   = 200.f; // half the height and half the width of the oval, 640x480 units
+constexpr float kBinocularWide   = 280.f;
+inline bool InBinoculars(float x, float y) { // from the centre, in the same units
+    return x * x / (kBinocularWide * kBinocularWide) + y * y / (kBinocularHigh * kBinocularHigh) < 1;
+}
 constexpr float kBinocularMil    = 512.f * kBinocularZoom * 6.2831853f / 6400.f; // one mil in the same units
 bool BinocularsActive();                             // same option, view 7
 void BinocularsDrawOverlay(int winW, int winH);      // mil reticle
 void BinocularsSway(float& x, float& y);             // the hands holding them, 640x480 units
+// How far off the picture is, in mils, after `t` seconds at `speed` m/s. He braces in the hatch, so that most of
+// the ride goes into his arms: about half a mil standing still and one and a half at full speed.
+inline void BinocularWander(float t, float speed, float& x, float& y) {
+    const float ride = .045f * (speed < 0 ? 0 : speed > 18 ? 18 : speed);
+    x = .22f * (std::sin(t * .9f) + .5f * std::sin(t * 2.1f + 1)) + ride * .5f * (std::sin(t * 3.1f) + .4f * std::sin(t * 5.3f + 2));
+    y = .22f * (std::sin(t * 1.1f + 2) + .5f * std::sin(t * 1.9f)) + ride * (std::sin(t * 3.7f + 1) + .4f * std::sin(t * 6.1f));
+}
 
 bool RealisticSightActive(); // option on, in 3D, GPS view
 // 0 = normal live view, 1 = vehicle destroyed (blackout), 2 = thermal damaged while thermal on

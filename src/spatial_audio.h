@@ -44,6 +44,9 @@ struct SpatialParams {
 };
 
 constexpr int32_t kSoundHeavyRound = 30; // one .50 cal round, cut from the three in hmg41.wav (sound 7)
+constexpr int32_t kSoundCoaxRound = 31;  // one 7.62 mm round, cut from the six in mg61.wav (sound 8)
+// The stock recording a sound comes from.
+constexpr int32_t SpatialStockSound(int32_t i) { return i == kSoundHeavyRound ? 7 : i == kSoundCoaxRound ? 8 : i; }
 inline SpatialCategory SpatialClassifySound(int32_t soundIdx) {
     switch (soundIdx) {
         case 0: case 1: case 2: case 5: case 11: case 12: case 15: case 27:
@@ -52,7 +55,7 @@ inline SpatialCategory SpatialClassifySound(int32_t soundIdx) {
             return SpatialCategory::Missile;
         case 4: case 6: case 7: case kSoundHeavyRound:
             return SpatialCategory::Autocannon;
-        case 8: case 9: case 25:
+        case 8: case 9: case 25: case kSoundCoaxRound:
             return SpatialCategory::SmallArms;
         case 13: case 14: case 23: case 24: case 29:
             return SpatialCategory::HullImpact;

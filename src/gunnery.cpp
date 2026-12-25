@@ -3,10 +3,13 @@
 #include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
+#include "spatial_audio.h"
 #include "strongpoint.h"
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace m1 {
 
@@ -382,6 +385,44 @@ extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
     return fired;
 }
 
+// ==================== The Player's Trigger ====================
+//
+// The coax fires six rounds 0.16 s apart and then rests a second (weapon row 49), for the player and the AI alike.
+// These two calls are the player's own trigger, so the AI crews are not affected.
+extern "C" int32_t __cdecl Hook_PlayerFireWeapon(void* vehicle) {
+    auto fire = reinterpret_cast<FireWeaponFn>(addr::FireWeapon);
+    auto* veh = static_cast<uint8_t*>(vehicle);
+    uint8_t* td = veh ? *reinterpret_cast<uint8_t**>(veh + 0x288) : nullptr;
+    constexpr int kCoax = 49;
+    if (!td || !TdI32(td, kTdCoaxMode) || TdI32(td, kTdAmmoType) != kCoax) return fire(vehicle);
+
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
+    static FullAuto gun;
+    if (!gun.fires(now, kCoaxRate)) return 0;
+    auto& ready = *reinterpret_cast<uint32_t*>(veh + 0x7E0);
+    ready = now;
+    // The stock recording is a whole burst. Here every round has its own sound.
+    int* sounds = &mem<int>(0x46AE38 + kCoax * 0x70 + 26 * 4);
+    const int first = std::exchange(sounds[0], -1), later = std::exchange(sounds[1], -1);
+    const int32_t before = TdI32(td, kTdAmmoCount);
+    const int32_t fired = fire(vehicle);
+    sounds[0] = first;
+    sounds[1] = later;
+    if (TdI32(td, kTdAmmoCount) >= before) return fired;
+    ready = now + int(6000 / kCoaxRate);
+    ++g_tel.coaxRounds;
+    const int at[] = {*reinterpret_cast<int*>(veh + 0x40), *reinterpret_cast<int*>(veh + 0x44) + 468, *reinterpret_cast<int*>(veh + 0x48)};
+    if (g_cfg.spatialAudio3D) SpatialAudioPlayOneShot(kSoundCoaxRound, at[0], at[1], at[2]);
+    // The other PCs, and the stock sound engine here, get the recording as often as it lasts.
+    static uint32_t recording = 0;
+    if (now - recording >= 74) {
+        recording = now;
+        if (!g_cfg.spatialAudio3D) SpatialAudioPlayOneShot(first, at[0], at[1], at[2]);
+        reinterpret_cast<void(__cdecl*)(int, int, int, int)>(0x458900)(first, at[0], at[1], at[2]);
+    }
+    return fired;
+}
+
 // ==================== Register-Preserving Naked x86 Thunks ====================
 
 // 0x43594F: call 0x434980(vpRect, scaleX, scaleY) with ebx=tankObj, edi=tankData
@@ -468,6 +509,10 @@ void GunneryInstallHooks() {
                            addr::CallAiFireOtherC,   addr::CallAiFireOtherD }) {
         InstallCallVerified(site, addr::FireWeapon, reinterpret_cast<void*>(&Hook_AiFireWeapon));
     }
+
+    if (!InstallCallVerified(0x43528C, addr::FireWeapon, reinterpret_cast<void*>(&Hook_PlayerFireWeapon)) ||
+        !InstallCallVerified(0x435AAB, addr::FireWeapon, reinterpret_cast<void*>(&Hook_PlayerFireWeapon)))
+        LogPrintf("[GUNNERY] Unknown trigger code, the coax keeps its stock bursts\n");
 
     LogPrintf("[GUNNERY] Installed precision mouse, ballistic FCS & AI-gunner ammo hooks (mouseMode=%d sens=%.2f leadMode=%d keepAmmo=%d)\n",
               g_cfg.gunnerMouseMode, g_cfg.gunnerMouseSens, g_cfg.ballisticLeadMode, g_cfg.keepAmmoAfterAiFire ? 1 : 0);

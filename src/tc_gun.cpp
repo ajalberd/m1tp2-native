@@ -5,6 +5,7 @@
 #include "coop_field.h"
 #include "crew.h"
 #include "fieldworks.h"
+#include "gunnery.h"
 #include "forest_cover.h"
 #include "impacts.h"
 #include "diagnostics.h"
@@ -343,6 +344,19 @@ void traverseTurret(uint32_t me, uint32_t td, uint32_t now, uint32_t dt, int vie
 // sound, so what is heard matches what is fired. The other PCs play theirs when they hear of the round.
 void __cdecl roundSound(int, int x, int y, int z) { SpatialAudioPlayOneShot(kSoundHeavyRound, x, y, z); }
 void __cdecl noBroadcast(int, int, int, int) {}
+// The player's own trigger in the hatch (its only caller). With the mouse he fires for as long as he holds it, one
+// round at a time. Enter gives three rounds, as before, and so does the commander when he works the gun himself.
+void __cdecl playerTrigger(uint32_t me) {
+    const auto request = reinterpret_cast<void(__cdecl*)(uint32_t)>(burstRequest);
+    const auto td = data(me);
+    if (!td || !(mem<uint32_t>(0x87a3b8) & 1)) return request(me);
+    static FullAuto trigger;
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    if (!trigger.fires(now, kRoofRate)) return;
+    mem<uint32_t>(td + kNext) = now;
+    request(me);
+    if (mem<int>(td + kBurst) > 0) mem<int>(td + kBurst) = 1;
+}
 void install() {
     constexpr uint8_t gap[] = {0x83, 0xc0, 0x10}, later[] = {0x8b, 0x1d, 0x64, 0xbe, 0x46, 0x00};
     if (std::memcmp(reinterpret_cast<void*>(0x41691e), gap, sizeof gap) || std::memcmp(reinterpret_cast<void*>(0x4168b4), later, sizeof later) ||
@@ -354,6 +368,8 @@ void install() {
     const uint8_t faster = cycle, first = 0x60; // later rounds use the sound slot of the first one
     WriteBytes(0x416920, &faster, 1);
     WriteBytes(0x4168b6, &first, 1);
+    if (!InstallCallVerified(0x436ef2, burstRequest, reinterpret_cast<void*>(&playerTrigger)))
+        LogPrintf("[TC GUN] Unknown trigger code, the player fires bursts\n");
 }
 void nextHatch() {
     const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));

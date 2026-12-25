@@ -104,8 +104,9 @@ SightGeometry RealisticSightGetGeometry() { return g_geom; }
 
 void RealisticSightKickEye(float vx, float vy) {
     if (!RealisticSightActive() && !BinocularsActive()) return;
-    g_eye.vx = std::clamp(g_eye.vx + vx, -7.f, 7.f);
-    g_eye.vy = std::clamp(g_eye.vy + vy, -7.f, 7.f);
+    const float held = BinocularsActive() ? .3f : 1.f; // his hands move the binoculars with his head
+    g_eye.vx = std::clamp(g_eye.vx + vx * held, -7.f, 7.f);
+    g_eye.vy = std::clamp(g_eye.vy + vy * held, -7.f, 7.f);
 }
 
 void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
@@ -131,7 +132,7 @@ void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
         g_eye.lastPitch = pitch;
         g_eye.lastRoll = roll;
         g_eye.lastShot = lastPlayerShotTick;
-        if (binoculars) g_eye.y = .6f; // coming up to his eyes
+        if (binoculars) g_eye.y = .4f; // coming up to his eyes
         return;
     }
     float dt = std::clamp(static_cast<float>(now - g_eye.lastMs) * .001f, 0.f, .05f);
@@ -150,8 +151,8 @@ void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
     // Main-gun recoil: the head is thrown off the brow pad, then comes back.
     if (lastPlayerShotTick != g_eye.lastShot) {
         g_eye.lastShot = lastPlayerShotTick;
-        g_eye.vy += 2.6f;
-        g_eye.vx += (static_cast<float>(SDL_GetTicks() % 7) - 3.f) * .12f;
+        g_eye.vy += binoculars ? .8f : 2.6f;
+        if (!binoculars) g_eye.vx += (static_cast<float>(SDL_GetTicks() % 7) - 3.f) * .12f;
     }
 
     // Hull rates push the eye; hit jolts too (the picture already moves, the eye lags behind it).
@@ -160,8 +161,10 @@ void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
     float targetX = std::clamp(-.010f * g_eye.rateRoll - jx / kSightRadius * 2.5f, -.45f, .45f);
     float targetY = std::clamp(.012f * g_eye.ratePitch + jy / kSightRadius * 2.5f, -.45f, .45f);
 
-    // Damped spring toward the target offset (~2.2 Hz, slightly underdamped).
-    const float w = 2.f * 3.14159265f * 2.2f, zeta = .55f;
+    if (binoculars) targetX *= .2f, targetY *= .2f;
+
+    // Damped spring toward the target offset (~2.2 Hz, slightly underdamped). Hand-held binoculars settle without a bounce.
+    const float w = 2.f * 3.14159265f * 2.2f, zeta = binoculars ? 1.f : .55f;
     g_eye.vx += (w * w * (targetX - g_eye.x) - 2.f * zeta * w * g_eye.vx) * dt;
     g_eye.vy += (w * w * (targetY - g_eye.y) - 2.f * zeta * w * g_eye.vy) * dt;
     g_eye.x = std::clamp(g_eye.x + g_eye.vx * dt, -.6f, .6f);
@@ -278,11 +281,15 @@ void BinocularsSway(float& x, float& y) {
     if (!player) return;
     const float vx = *reinterpret_cast<const int32_t*>(player + 0x58) / 256.f, vz = *reinterpret_cast<const int32_t*>(player + 0x60) / 256.f;
     static float s_speed = 0;
-    s_speed += (std::min(std::hypot(vx, vz), 18.f) - s_speed) * .03f;
-    const float t = static_cast<float>(SDL_GetTicks() % 1000000u) * .001f;
-    const float hand = .35f * kBinocularMil, ride = .16f * kBinocularMil * s_speed;
-    x += hand * (std::sin(t * 1.3f) + .5f * std::sin(t * 3.1f + 1)) + ride * .6f * (std::sin(t * 7.3f) + .5f * std::sin(t * 12.7f + 2));
-    y += hand * (std::sin(t * 1.7f + 2) + .5f * std::sin(t * 2.6f)) + ride * (std::sin(t * 8.9f + 1) + .5f * std::sin(t * 14.3f));
+    static uint64_t s_last = 0;
+    const uint64_t now = SDL_GetTicks();
+    const float dt = std::min(static_cast<float>(now - s_last) * .001f, .1f);
+    s_last = now;
+    s_speed += (std::hypot(vx, vz) - s_speed) * (1 - std::exp(-dt / .6f));
+    float wx = 0, wy = 0;
+    BinocularWander(static_cast<float>(now % 1000000u) * .001f, s_speed, wx, wy);
+    x += wx * kBinocularMil;
+    y += wy * kBinocularMil;
 }
 
 // The mil scales of the M22 reticle: small marks every 5 mils and large ones every 10, on both lines. It is etched

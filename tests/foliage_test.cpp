@@ -26,6 +26,7 @@ template <class T> T& testMem(uint32_t address) {
 void range::collectLabels(Project) {}
 namespace coop { void collectLabels(range::Project) {} }
 bool range::levelIraqRange() { return false; }
+bool BinocularsActive() { return false; }
 const crew::Skills* crew::skills(unsigned) { return nullptr; }
 Config g_cfg;
 FrameStats g_stats;

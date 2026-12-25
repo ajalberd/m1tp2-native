@@ -17,7 +17,7 @@ namespace m1 {
 namespace {
 
 constexpr int   kSampleRate   = 48000;
-constexpr int   kSoundCount   = 31; // the 30 stock sounds and kSoundHeavyRound
+constexpr int   kSoundCount   = 32; // the 30 stock sounds and two single rounds
 constexpr int   kMaxOneShots  = 40;
 constexpr int   kItdRingSize  = 64;   // >= 30 samples max ITD + margin (power of 2)
 constexpr int   kItdRingMask  = kItdRingSize - 1;
@@ -230,7 +230,7 @@ static bool EnsureClipLoadedLocked(int32_t soundIdx) {
     if (clip.tried) return clip.loaded;
     clip.tried = true;
 
-    uint32_t row = kSoundTableAddr + static_cast<uint32_t>(soundIdx == kSoundHeavyRound ? 7 : soundIdx) * 100u;
+    uint32_t row = kSoundTableAddr + static_cast<uint32_t>(SpatialStockSound(soundIdx)) * 100u;
     uint32_t strPtr = mem<uint32_t>(row + 0x14u);
     int32_t  defVol = mem<int32_t>(row + 0x1Cu);
     clip.defaultVol = (defVol > 0) ? SpatialVolPctToGain(defVol) : 1.0f;
@@ -246,8 +246,9 @@ static bool EnsureClipLoadedLocked(int32_t soundIdx) {
         LogPrintf("[AUDIO3D] Failed to decode WAV %s: %s\n", path.c_str(), SDL_GetError());
         return false;
     }
-    if (soundIdx == kSoundHeavyRound) {
-        constexpr size_t one = kSampleRate / 5, fade = one / 4; // the recording has a round every 0.2 s
+    if (soundIdx >= kSoundHeavyRound) {
+        const size_t one = soundIdx == kSoundHeavyRound ? kSampleRate / 5 : kSampleRate * 12 / 100; // the time between rounds in the recording
+        const size_t fade = one / 4;
         clip.pcm.resize(std::min(clip.pcm.size(), one));
         for (size_t i = 0; i < std::min(fade, clip.pcm.size()); ++i) clip.pcm[clip.pcm.size() - 1 - i] *= float(i) / fade;
     }
@@ -581,7 +582,7 @@ static void UpdateFlyersLocked(const SpatialListener& L) {
 static void TriggerOneShotInternal(int32_t soundIdx, int32_t x, int32_t y, int32_t z,
                                    int32_t volPct, int32_t pitchPct) {
     if (!g_cfg.spatialAudio3D) {
-        if (soundIdx == kSoundHeavyRound) soundIdx = 7;
+        soundIdx = SpatialStockSound(soundIdx);
         reinterpret_cast<PlayOneShotFn>(kFnPlayOneShot3D)(soundIdx, x, y, z);
         if (volPct != 100 || pitchPct != 0)
             reinterpret_cast<UpdateSndFn>(kFnUpdateSound3D)(soundIdx, x, y, z, volPct, pitchPct);
@@ -639,7 +640,7 @@ static void TriggerOneShotInternal(int32_t soundIdx, int32_t x, int32_t y, int32
     }
 
     if (fallbackStock) {
-        if (soundIdx == kSoundHeavyRound) soundIdx = 7;
+        soundIdx = SpatialStockSound(soundIdx);
         reinterpret_cast<PlayOneShotFn>(kFnPlayOneShot3D)(soundIdx, x, y, z);
         if (volPct != 100 || pitchPct != 0)
             reinterpret_cast<UpdateSndFn>(kFnUpdateSound3D)(soundIdx, x, y, z, volPct, pitchPct);

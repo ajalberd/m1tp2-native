@@ -23,6 +23,9 @@
 #include "../src/settings.h"
 #include "../src/launcher_update.h"
 #include "../src/launcher_data.h"
+#include "../src/realistic_sight.h"
+#include "../src/vehicle_driving.h"
+#include "../src/gunnery.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -1955,6 +1958,40 @@ void checkModFiles() {
     std::filesystem::remove_all(dir);
 }
 
+void checkSmoothSteps() {
+    // No distance is lost at any speed, forwards or back, and a vehicle that stops keeps nothing for later.
+    for (int speed : {1, 37, 99, 256, 4321, -1, -37, -4321}) for (int dt : {1, 2, 3}) {
+        int left=0; int64_t moved=0;
+        for (int i=0;i<1000;++i) moved+=m1::driving::wholeStep(speed,dt,left);
+        assert(moved==int64_t(speed)*dt*10);
+        assert(!left);
+        m1::driving::wholeStep(speed,dt,left);
+        assert(!m1::driving::wholeStep(0,dt,left) && !left);
+    }
+    // A held machine gun keeps its rate at any frame rate, and a pause does not save up rounds.
+    for (double fps : {30., 60., 100., 144.}) for (double rate : {m1::kCoaxRate, m1::kRoofRate}) {
+        m1::FullAuto gun;
+        int rounds=0;
+        const auto hold=[&](int from,int to) { for (int i=int(from*fps);i<int(to*fps);++i) rounds+=gun.fires(uint32_t(i*100/fps),rate); };
+        hold(100,160);
+        assert(std::abs(rounds-rate)<=1);
+        rounds=0;
+        hold(200,206);
+        assert(std::abs(rounds-rate/10)<=1);
+        assert(gun.fires(5,rate) && !gun.fires(6,rate)); // the clock starts over with a new battle
+    }
+    // The hands holding the binoculars: under a mil standing, about two at most, and slow enough to follow.
+    float still=0, fast=0, rate=0, px=0, py=0;
+    for (int i=0;i<60000;++i) {
+        float x, y;
+        m1::BinocularWander(i*.01f,0,x,y); still=std::max(still,std::hypot(x,y));
+        m1::BinocularWander(i*.01f,40,x,y); fast=std::max(fast,std::hypot(x,y));
+        if (i) rate=std::max(rate,std::hypot(x-px,y-py)*100);
+        px=x; py=y;
+    }
+    assert(still>.2f && still<.6f && fast>still && fast<2.2f && rate<8);
+    assert(m1::InBinoculars(0,0) && m1::InBinoculars(270,0) && !m1::InBinoculars(0,210) && !m1::InBinoculars(230,150));
+}
 void checkRanging() {
     using namespace m1::combat_ai;
     Ranging gun;
@@ -2114,6 +2151,7 @@ static void checkUnderFire() {
     b={};
     for (int i=0;i<24;++i) assert(!b.add(5000+100*i));    // a stray hit now and then
     b={}; for (int i=0;i<7;++i) assert(!b.add(9000+i));
+    b={}; for (int i=0;i<16;++i) assert(!b.add(12000+7*i)); // the player's coax at full rate needs as long
     assert(!b.add(100) && b.count==1);                    // the clock starts over with a new battle
 
     using namespace evasion;
@@ -2150,6 +2188,7 @@ int main(int argc,char** argv) {
     checkLoadout();
     checkAirDefense();
     checkRanging();
+    checkSmoothSteps();
     checkUpdates();
     checkModFiles();
     checkHelicopters();

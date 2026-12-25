@@ -30,9 +30,12 @@ struct Alarm {
 // It works once in a while. Otherwise the coax alone would keep a flight away for good.
 struct Burst {
     static constexpr int hits = 8, window = 400, calm = 3000;
-    int since = 0, count = 0, scared = -100000;
+    static constexpr int apart = 16; // the player's coax at full rate counts no more than the six a second of a stock burst
+    int since = 0, count = 0, scared = -100000, last = -100000;
     bool add(int now) { // true when the crew has had enough
         if (now >= scared && now - scared < calm) return false;
+        if (now >= last && now - last < apart) return false;
+        last = now;
         if (!count || now < since || now - since > window) { since = now; count = 0; }
         if (++count < hits) return false;
         count = 0;
