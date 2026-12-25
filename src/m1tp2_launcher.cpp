@@ -73,6 +73,7 @@ struct LauncherCfg {
     int   gunnerMouseMode       = 0;    // 0=smooth stick, 1=direct
     float gunnerMouseSens       = 1.0f;
     bool  lockMouse             = true;
+    int   turretHandle          = 1002; // set with F12 in the game
     bool  commanderGun          = true;
     bool  commanderVoice        = true;
     int   muteCrewOutside       = 1;
@@ -169,6 +170,14 @@ static void SaveIni(const std::string& path, const LauncherCfg& c) {
 }
 
 static bool LaunchMainGame(const std::string& dir) {
+    if (const std::string bad = launcher::BrokenModFile(dir); !bad.empty()) {
+        MessageBoxA(nullptr,
+                    (bad + " is missing, blocked or not the mod's own file, so the game cannot start with the mod.\n\n"
+                     "Antivirus software may have removed it. Check its history, restore the file if it is there, "
+                     "then run the M1TP2 Native setup again for this folder:\n" + dir).c_str(),
+                    "M1TP2 Native Launcher", MB_ICONERROR);
+        return false;
+    }
     std::string origExe = dir + "\\M1TP2.exe";
     std::string binExe  = dir + "\\M1TP2_bin.exe";
     if (!FileExists(binExe)) {
@@ -1280,7 +1289,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
                         ImGui::Checkbox("Commander's gunnery calls", &cfg.commanderVoice);
                         tip("Your commander calls targets and turret corrections, and where your misses land.");
                         ImGui::Checkbox("Commander fires the .50 cal", &cfg.commanderGun);
-                        tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
+                        tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours, and J gets you down and up again. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
                         ImGui::Checkbox("Radio subtitles", &cfg.radioSubtitles);
                         tip("Shows the last five radio calls in the top left corner.");
                         ImGui::EndGroup();

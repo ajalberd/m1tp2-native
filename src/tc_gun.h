@@ -5,7 +5,8 @@
 #include <cstdint>
 #include <vector>
 
-// The commander works his .50 cal while the player is in the gunner's sight.
+// The commander works his .50 cal while the player is in the gunner's sight. In the hatch (F7) and at the
+// binoculars (Z there) the player is the commander.
 namespace m1::tc_gun {
 constexpr int weapon = 36;          // "50cal SLAP" in the weapon table
 constexpr float reach = 1800;       // metres, against vehicles
@@ -74,6 +75,22 @@ constexpr double turn = 4294967296.0 / 6.283185307179586; // game angle units pe
 inline uint32_t yaw(V d) { return uint32_t(int64_t(std::llround(std::atan2(-d.x, -d.z) * turn))); }
 inline uint32_t pitch(V d) { return uint32_t(int64_t(std::llround(std::atan2(d.y, std::hypot(d.x, d.z)) * turn))); }
 
+// The power control handle: it brings the turret to where the commander looks. One step of dt ticks in game angle
+// units: 40 degrees a second, a third of a second to get there, and a soft stop.
+constexpr float traverse = 40;
+inline int32_t slew(int32_t left, float spool, uint32_t dt) {
+    const double most = traverse * .01 * turn * .017453292519943295 * std::clamp(spool, 0.f, 1.f);
+    const double step = std::clamp(double(left) * .06, -most, most) * dt;
+    return int32_t(std::abs(step) > std::abs(double(left)) ? left : step);
+}
+// Off the line of sight, in degrees. The gunner takes the enemy nearest to it.
+inline float offLine(V look, V to) {
+    const float a = std::sqrt(look.x * look.x + look.y * look.y + look.z * look.z), b = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+    if (a <= 0 || b <= 0) return 180;
+    return std::acos(std::clamp((look.x * to.x + look.y * to.y + look.z * to.z) / (a * b), -1.f, 1.f)) * 57.29578f;
+}
+constexpr bool commanding(int view) { return view == 6 || view == 7; } // the hatch, and the binoculars used from it
+
 void install();
 void frame();
 void reset();
@@ -84,7 +101,9 @@ const std::vector<Body>& bodies();
 bool ring(uint32_t id, int32_t& turned);
 bool exposed();                          // the commander of the player's tank is out of his hatch
 tc_spotter::Watch watch();               // how he keeps watch
-void nextHatch();                        // the J key: automatic, up, down
+void nextHatch();                        // the J key: automatic, up, down. The player's own head when he is the commander
+bool inCommand();                        // the player is out of the hatch himself
+void handle(bool held);                  // the turret handle, for as long as the button is down
 void hit(uint32_t shooter, bool killed);
 void burst(int weapon, float x, float y, float z); // a round came down there, in metres
 int range(uint32_t shooter, int stock); // the sight setting for the round being fired

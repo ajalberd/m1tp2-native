@@ -804,7 +804,7 @@ void SpatialAudioUpdateListener() {
     }
 
     int32_t view = mem<int32_t>(addr::g_CurrentView);
-    L.buttonedUp = (view <= 5); // 0=TC,1=Gnr,2=Map,3=GPS,4=GAS,5=VisBlk; 6=Hatch,7=Chase,8=Ext
+    L.buttonedUp = (view <= 5); // 0=TC,1=Gnr,2=Map,3=GPS,4=GAS,5=VisBlk; 6=Hatch,7=Binoculars,8=Chase/Ext
     L.mapView    = (view == 2); // F3 tactical map
 
     float master = g_cfg.audioMute ? 0.f : std::clamp(g_cfg.audioMasterVol, 0.f, 1.f);

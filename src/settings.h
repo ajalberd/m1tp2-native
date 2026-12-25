@@ -68,6 +68,7 @@ template <class C> void read(C& c, const char* key, const char* val) {
     if (is("GunnerMouseMode")) c.gunnerMouseMode = std::atoi(val) == 1; // 2 was the 1998 stick
     real("GunnerMouseSens", c.gunnerMouseSens, .25f, 3.f);
     on("LockMouse", c.lockMouse);
+    number("TurretHandle", c.turretHandle, 0, 1005);
     on("AudioMute", c.audioMute);
     real("AudioMasterVol", c.audioMasterVol, 0.f, 1.f);
     real("AudioMusicVol", c.audioMusicVol, 0.f, 1.f);
@@ -129,6 +130,8 @@ template <class C> void write(FILE* f, const C& c) {
     num("GunnerMouseMode", c.gunnerMouseMode);
     real("GunnerMouseSens", c.gunnerMouseSens);
     num("LockMouse", c.lockMouse);
+    note("TurretHandle: turns the turret to where you look in the hatch view. 1002 = middle mouse button, 1004 and 1005 = side buttons, 0 = none, others are SDL key codes");
+    num("TurretHandle", c.turretHandle);
     num("CommanderGun", c.commanderGun);
     num("DisableJoystick", c.disableJoystick);
     str("JoyDeviceName", text(c.joyDeviceName)[0] ? text(c.joyDeviceName) : "Auto");

@@ -81,6 +81,7 @@ void SpatialAudioOnMissionStart() {}
 void SpatialAudioOnMissionEnd() {}
 void SpatialAudioUpdateListener() {}
 bool RealisticSightActive() { return false; }
+void BinocularsSway(float&, float&) {}
 int g_testSightBlank = 0;
 int RealisticSightBlankState() { return g_testSightBlank; }
 SightEye RealisticSightEye() { return {}; }
@@ -1519,6 +1520,13 @@ static void checkGunfire() {
     damage::flameCount=1;
     render(1200*32);
     assert(lighting3d::scene.count==1 && !gunfireBatch.smoke.empty() && !gunfireBatch.cores.empty());
+    assert(gunfireBatch.frames.empty()); // soft glow at range
+    const auto last = impacts::frame(impacts::Reel::Flame,impacts::frames(impacts::Reel::Flame)-1);
+    assert(last.u1 <= 1 && last.v1 == 1);
+    // Close up the stock flames replace the round puffs, unless the game art is missing.
+    damage::flames[0]={100,10,120,1,0};
+    render(1200*32);
+    assert(gunfireBatch.frames.size() == (BlastTexture() ? 18u : 0u) && gunfireBatch.cores.empty() == (BlastTexture() != 0));
     damage::flameCount=0;
     pool.record(time, 23, 1, 44, muzzle);
     assert((render(1200*32) & 255) > 170 && lighting3d::scene.count == 1);

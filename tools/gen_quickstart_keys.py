@@ -280,6 +280,7 @@ def build_image(out_path):
             "Use Shift+F1..F4 to jump directly into Tank #1-#4.",
             "Press F1 (TC Cockpit) -> ] CITV Search -> LMB Designates target.",
             "Press F7 (TC Outhatch) for .50 Cal MG (Z=Binos, T=NVG, K=Stab).",
+            "In F7, hold Middle Mouse to turn the turret to where you look.",
             "Press Shift+G to align Hull armor toward your Gun direction.",
         ]),
         ("3. NATIVE RECOMP HOTKEYS & TIPS", (60, 240, 145), [

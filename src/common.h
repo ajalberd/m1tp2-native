@@ -250,7 +250,7 @@ namespace addr {
     constexpr uint32_t g_NearZ              = 0x477E88;
     constexpr uint32_t g_NoGlideFlag        = 0x4810FC;
     constexpr uint32_t g_GlideInited        = 0x48467C;
-    constexpr uint32_t g_CurrentView        = 0x486150; // 0=TC,1=Gnr,2=Map,3=GPS,4=GAS,5=VisBlk,6=Hatch,7=Chase,8=Ext
+    constexpr uint32_t g_CurrentView        = 0x486150; // 0=TC,1=Gnr,2=Map,3=GPS,4=GAS,5=VisBlk,6=Hatch,7=Binoculars,8=Chase/Ext
     constexpr uint32_t g_ClipLeft           = 0x4F7EE4;
     constexpr uint32_t g_ClipTop            = 0x4F7EE8;
     constexpr uint32_t g_ClipRight          = 0x4F7EEC;
@@ -427,6 +427,7 @@ struct Config {
     int  gunnerMouseMode       = GUNNER_PRECISION_STICK;
     float gunnerMouseSens      = 1.0f;  // 0.25x .. 3.00x
     bool lockMouse             = true;  // keep the cursor in the window while it controls the turret
+    int  turretHandle          = 1002;  // commander's turret handle: 1000 + mouse button, or an SDL key code. 0 = none
     int  ballisticLeadMode     = LEAD_SMOOTH_FCS;
     bool keepAmmoAfterAiFire   = true;  // Keep a round selected after the AI gunner fires your tank's gun
     bool reservePoolForShells  = true;  // Keep the last 48 of 512 object slots free of smoke/dust effects

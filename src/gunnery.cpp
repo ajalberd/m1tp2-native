@@ -3,6 +3,7 @@
 #include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
+#include "strongpoint.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -344,7 +345,7 @@ extern "C" int32_t __cdecl Hook_AiFireWeapon(void* vehicle) {
     }
     uint8_t* veh = static_cast<uint8_t*>(vehicle);
     if (*reinterpret_cast<int32_t*>(veh) != mem<int32_t>(addr::g_PlayerVehicleId)) {
-        if (range::holdFire(vehicle)) return 0;
+        if (range::holdFire(vehicle) || strongpoint::holdsFire(uint32_t(reinterpret_cast<uintptr_t>(vehicle)))) return 0;
         // Non-player AI vehicles: apply OPFOR night/low-visibility gunnery degradation when active.
         return CombatAIWrapAiFireWeapon(vehicle, fire);
     }

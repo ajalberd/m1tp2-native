@@ -83,6 +83,10 @@ bool RealisticSightActive() {
     return g_cfg.realisticSight && g_stats.inGlide3D && (view == 3 || view == 4);
 }
 
+bool BinocularsActive() {
+    return g_cfg.realisticSight && g_stats.inGlide3D && mem<int32_t>(addr::g_CurrentView) == 7;
+}
+
 int RealisticSightBlankState() {
     const uint8_t* player = PlayerObject();
     const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
@@ -99,7 +103,7 @@ void RealisticSightSetGeometry(const SightGeometry& g) { g_geom = g; }
 SightGeometry RealisticSightGetGeometry() { return g_geom; }
 
 void RealisticSightKickEye(float vx, float vy) {
-    if (!RealisticSightActive()) return;
+    if (!RealisticSightActive() && !BinocularsActive()) return;
     g_eye.vx = std::clamp(g_eye.vx + vx, -7.f, 7.f);
     g_eye.vy = std::clamp(g_eye.vy + vy, -7.f, 7.f);
 }
@@ -107,7 +111,10 @@ void RealisticSightKickEye(float vx, float vy) {
 void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
     uint64_t now = SDL_GetTicks();
     const uint8_t* player = PlayerObject();
-    if (!RealisticSightActive() || !player) {
+    const bool binoculars = BinocularsActive();
+    static bool s_binoculars = false;
+    if (std::exchange(s_binoculars, binoculars) != binoculars) g_eye = EyeState{};
+    if ((!RealisticSightActive() && !binoculars) || !player) {
         g_eye = EyeState{};
         g_sightEye = SightEye{};
         return;
@@ -124,6 +131,7 @@ void RealisticSightOnFrame(int32_t lastPlayerShotTick) {
         g_eye.lastPitch = pitch;
         g_eye.lastRoll = roll;
         g_eye.lastShot = lastPlayerShotTick;
+        if (binoculars) g_eye.y = .6f; // coming up to his eyes
         return;
     }
     float dt = std::clamp(static_cast<float>(now - g_eye.lastMs) * .001f, 0.f, .05f);
@@ -260,6 +268,51 @@ void TcSpotterOnImpact(const uint8_t* round, int32_t hitVehicleId) {
                   std::sqrt(tx * tx + tz * tz),
                   s_missCue == tc_spotter::Cue::None ? "no call" : tc_spotter::cueLabel(s_missCue));
         return;
+    }
+}
+
+// Hands are never quite still, and a moving tank shakes them. Slow waves that do not repeat together.
+void BinocularsSway(float& x, float& y) {
+    if (!BinocularsActive() || mem<uint32_t>(addr::g_GamePaused)) return;
+    const uint8_t* player = PlayerObject();
+    if (!player) return;
+    const float vx = *reinterpret_cast<const int32_t*>(player + 0x58) / 256.f, vz = *reinterpret_cast<const int32_t*>(player + 0x60) / 256.f;
+    static float s_speed = 0;
+    s_speed += (std::min(std::hypot(vx, vz), 18.f) - s_speed) * .03f;
+    const float t = static_cast<float>(SDL_GetTicks() % 1000000u) * .001f;
+    const float hand = .35f * kBinocularMil, ride = .16f * kBinocularMil * s_speed;
+    x += hand * (std::sin(t * 1.3f) + .5f * std::sin(t * 3.1f + 1)) + ride * .6f * (std::sin(t * 7.3f) + .5f * std::sin(t * 12.7f + 2));
+    y += hand * (std::sin(t * 1.7f + 2) + .5f * std::sin(t * 2.6f)) + ride * (std::sin(t * 8.9f + 1) + .5f * std::sin(t * 14.3f));
+}
+
+// The mil scales of the M22 reticle: small marks every 5 mils and large ones every 10, on both lines. It is etched
+// glass in the left barrel, so it is black, unlit and hard to see at night.
+void BinocularsDrawOverlay(int winW, int winH) {
+    if (!BinocularsActive()) return;
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    if (GlideIsHorPlusView()) VideoGet43Viewport(vx, vy, vw, vh);
+    else VideoGetViewport(true, vx, vy, vw, vh);
+    if (vw <= 0 || vh <= 0) return;
+    const float s = vh / 480.f, cx = vx + vw * .5f, cy = float(winH - (vy + vh)) + vh * .5f, mil = kBinocularMil * s;
+    const float line = std::max(1.f, .8f * s);
+    const auto ink = IM_COL32(12, 14, 12, int(215 * (1 - .8f * g_sightEye.shade)));
+    auto* dl = ImGui::GetBackgroundDrawList();
+    auto* font = ImGui::GetFont();
+    dl->AddLine({cx - 50 * mil, cy}, {cx + 50 * mil, cy}, ink, line);
+    dl->AddLine({cx, cy - 50 * mil}, {cx, cy + 50 * mil}, ink, line);
+    for (int m = -50; m <= 50; m += 5) {
+        if (!m) continue;
+        const bool large = m % 10 == 0;
+        const float tick = (large ? 2.2f : 1.1f) * mil, at = m * mil;
+        dl->AddLine({cx + at, cy - tick}, {cx + at, cy + (large ? tick : 0)}, ink, line);
+        dl->AddLine({cx - (large ? tick : 0), cy + at}, {cx + tick, cy + at}, ink, line);
+        if (!large) continue;
+        char text[8];
+        std::snprintf(text, sizeof text, "%d", std::abs(m));
+        const float size = 9.5f * s;
+        const ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0, text);
+        dl->AddText(font, size, {cx + at - box.x * .5f, cy + tick + .5f * s}, ink, text);
+        dl->AddText(font, size, {cx + tick + 2 * s, cy + at - box.y * .5f}, ink, text);
     }
 }
 

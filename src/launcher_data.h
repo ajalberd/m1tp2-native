@@ -26,6 +26,18 @@ inline Bytes Read(const std::string& path, long limit) {
     return data;
 }
 
+// The mod file that would keep the game from starting with the mod, or empty when all is well.
+// Without our ddraw.dll the 1998 game starts on Windows' own and stops at SetDisplayMode().
+inline std::string BrokenModFile(const std::string& dir) {
+    const Bytes shim = Read(dir + "\\ddraw.dll", 16 * 1024 * 1024);
+    static const char mark[] = "M1TP2_RecompInit";
+    if (std::search(shim.begin(), shim.end(), mark, mark + sizeof mark - 1) == shim.end()) return "ddraw.dll";
+    FILE* core = std::fopen((dir + "\\m1tp2_recomp.dll").c_str(), "rb");
+    if (!core) return "m1tp2_recomp.dll";
+    std::fclose(core);
+    return {};
+}
+
 inline uint16_t Word(const Bytes& b, size_t off) {
     return static_cast<uint16_t>(b[off] | (uint16_t(b[off + 1]) << 8));
 }

@@ -64,16 +64,18 @@ inline Barrage preparation() {
     b.gap = 40;
     return b;
 }
+// Enemy attack helicopters on a hold wait this far in front of our line, in reach of their missiles.
+inline constexpr float flightStation=2500;
 // Extra enemy platoons on a hold, beyond the formation the map shows.
 inline int echelon(int difficulty) { return difficulty<=0 ? 0 : difficulty==1 ? 3 : 4; }
 inline Barrage barrage(int difficulty,bool silenced) {
     Barrage b;
     if (silenced || difficulty<=0) return b;
     const bool hard=difficulty>=2;
-    b.missions = hard ? 5 : 3;
+    b.missions = hard ? 7 : 5;
     b.rounds = hard ? 12 : 8;
-    b.first = hard ? 35 : 50;
-    b.gap = hard ? 75 : 100;
+    b.first = hard ? 35 : 45;
+    b.gap = hard ? 65 : 80;
     b.smoke = true;
     return b;
 }
@@ -242,6 +244,11 @@ inline bool flanked(float fx,float fz,float dx,float dz) {
     const float range=std::hypot(dx,dz);
     return range>1 && fx*dx+fz*dz<.26f*range; // 75 degrees off the front
 }
+// The garrison of the place ahead of a hold keeps quiet until someone comes this close or fires at it.
+inline constexpr float openFireRange = 2000, noticeFire = 60; // metres
+bool holdsFire(uint32_t unit);
+// A round of ours came down at (x,z).
+void firedOn(float x,float z);
 // True for a unit in prepared cover, which stays where it is.
 bool hold(uint32_t unit);
 void bunkerStruck(uint32_t shelter,bool light=false);

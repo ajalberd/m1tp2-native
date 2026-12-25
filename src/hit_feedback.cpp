@@ -13,6 +13,7 @@
 #include "ricochet_sfx.h"
 #include "realistic_sight.h"
 #include "spatial_audio.h"
+#include "strongpoint.h"
 #include <imgui.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -482,7 +483,7 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
         KickSightEye(player, srcXm, srcZm, 2.4f);
         Rock(player, dx, dy, dz, 0x02B00000); // ~0.75x main-gun recoil
         RicochetPlay(ViewPan(player, srcXm, srcZm), w.ke > 0 ? .9f : .6f, // sabot/AP glances ring loudest
-                     mem<int32_t>(addr::g_CurrentView) <= 6); // views 0..6 are inside the tank
+                     mem<int32_t>(addr::g_CurrentView) <= 7); // views 0..7 are at the tank
         LogPrintf("[HITFX] DEFLECTED %s%s from %d o'clock (shooter %08X)\n", wname, from, dir.clock, static_cast<uint32_t>(shooterId));
         if (SubtitleReady(Kind::Deflected, 200)) {
             std::snprintf(msg, sizeof(msg), "deflected %s%s, %d o'clock, no damage", wname, from, dir.clock);
@@ -495,7 +496,7 @@ void HitFeedbackOnApplyHit(int32_t targetId, int32_t projectileId, int32_t weapo
     const bool strike = weaponId == 67 && !splash;
     if (now < g_lastPlinkSoundTick || now - g_lastPlinkSoundTick >= 6) {
         g_lastPlinkSoundTick = now;
-        if (!BulletStrikePlay(ViewPan(player, srcXm, srcZm), strike ? .6f : .4f, mem<int32_t>(addr::g_CurrentView) <= 6))
+        if (!BulletStrikePlay(ViewPan(player, srcXm, srcZm), strike ? .6f : .4f, mem<int32_t>(addr::g_CurrentView) <= 7))
             PlayAt(kSndHitSmall, player, dirX, dirZ, strike ? 3.f : 4.f, strike ? 88 : 45, strike ? 145 + (now % 7) * 5 : 105 + (now % 4) * 8);
         if (strike) {
             AddShake(player,srcXm,srcZm,.62f,true);
@@ -522,6 +523,10 @@ void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId) {
 }
 
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery) {
+    // Artillery does not tell a garrison that anyone is in sight. Direct fire does.
+    if (ValidPtr(round) && !artillery)
+        if (const uint8_t* by = FindObject(ShooterOfRound(Rd<int32_t>(round, 0x00), round)); by && SideOf(by) == 0x8000)
+            strongpoint::firedOn(Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x48) / kUnitsPerM);
     int32_t playerId = mem<int32_t>(addr::g_PlayerVehicleId);
     if (!ValidPtr(round) || playerId == 0 || hitVehicleId == playerId) return; // direct hits: ApplyHit path
     const uint8_t* player = FindObject(playerId);

@@ -740,7 +740,7 @@ static bool loadStockOilFx(std::vector<uint8_t>& atlas) {
 static void initBlastTexture() {
     if (g_blastTex) return;
     if (!readStockArt()) return;
-    constexpr int W = 2048, H = 1408; // see impacts::Reel for the layout
+    constexpr int W = 2048, H = 1536; // see impacts::Reel for the layout
     std::vector<uint8_t> atlas(size_t(W) * H * 4, 0);
     auto copy = [&](const char* name, int sx, int size, int dx, int dy) {
         auto t = stockArt(name);
@@ -761,6 +761,8 @@ static void initBlastTexture() {
         if (i >= 14) continue;
         std::snprintf(name, sizeof name, "hit%d.pcx", i / 2);
         ok &= copy(name, i % 2 * 128, 128, i * 128, 1280);
+        std::snprintf(name, sizeof name, "fire%02d.pcx", i);
+        ok &= copy(name, 0, 128, i * 128, 1408);
     }
     LogPrintf("[WORLD-DYN] Long-range bursts from stock explosion frames: %s\n", ok ? "yes" : "no");
     if (!ok) return;
@@ -2761,7 +2763,7 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     const int view=mem<int>(addr::g_CurrentView);
     for (const auto& b:tc_gun::bodies()) {
         // From inside his own tank the player is behind armor or is the man himself.
-        if (b.id==mem<uint32_t>(addr::g_PlayerVehicleId) && view!=7 && view!=8) continue;
+        if (b.id==mem<uint32_t>(addr::g_PlayerVehicleId) && view!=8) continue;
         const auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(b.id);
         if (p<0x10000 || p>=0x80000000 || mem<uint32_t>(p)!=b.id || mem<int>(p+0x38)!=1 || mem<int>(p+0x74)!=0) continue;
         const auto td=mem<uint32_t>(p+0x288);

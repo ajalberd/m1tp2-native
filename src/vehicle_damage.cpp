@@ -1031,7 +1031,7 @@ bool platoonWear(Wear out[4]) {
 bool warning() {
     if (!enabled()) return false;
     int view=mem<int>(addr::g_CurrentView);
-    return view>=0 && view<=6 && view!=2 &&
+    return view>=0 && view<=7 && view!=2 &&
            (cabin>0 || trackRepairActive || trackPromptMinor || bailConfirmUntil>0 ||
             (flashed && now()-flashAt<42));
 }

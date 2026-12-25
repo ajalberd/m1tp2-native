@@ -41,16 +41,16 @@ constexpr Look look(Size s) {
     }
 }
 
-// The stock explosion frames, played larger so they read at long range. One 2048x1408 sheet:
-// the artillery burst and the dirt burst at 256 px, the fireball and the small hit at 128 px.
-enum class Reel : uint8_t { None, Artillery, Dirt, Fireball, Hit };
+// The stock explosion frames, played larger so they read at long range. One 2048x1536 sheet:
+// the artillery burst and the dirt burst at 256 px, the fireball, the small hit and the vehicle flame at 128 px.
+enum class Reel : uint8_t { None, Artillery, Dirt, Fireball, Hit, Flame };
 struct Frame { float u0, v0, u1, v1; };
 constexpr int frames(Reel r) { return r == Reel::Fireball ? 27 : 14; }
 constexpr Frame frame(Reel r, int i) {
     const bool big = r == Reel::Artillery || r == Reel::Dirt;
     const int n = r == Reel::Dirt ? i+14 : i, size = big ? 256 : 128, row = 2048/size;
-    const float x = float(n%row*size), y = float(n/row*size+(r == Reel::Fireball ? 1024 : r == Reel::Hit ? 1280 : 0));
-    return {x/2048, y/1408, (x+size)/2048, (y+size)/1408};
+    const float x = float(n%row*size), y = float(n/row*size+(r == Reel::Fireball ? 1024 : r == Reel::Hit ? 1280 : r == Reel::Flame ? 1408 : 0));
+    return {x/2048, y/1536, (x+size)/2048, (y+size)/1536};
 }
 // Which frames to show, their width in metres and the least width on screen, both for the whole frame.
 struct Clip { Reel reel = Reel::None; float width = 0, pixels = 0; int first = 0, ticks = 0; float ease = 1; };

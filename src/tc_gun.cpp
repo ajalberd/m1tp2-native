@@ -22,6 +22,9 @@ namespace {
 constexpr uint32_t burstRequest = 0x416780; // three rounds, as the trigger in the hatch view does
 constexpr int kYaw = 0x128, kPitch = 0x12c, kRounds = 0x130, kBurst = 0x134, kNext = 0x138;
 constexpr double degree = turn * .017453292519943295;
+constexpr int kTurretYaw = 0x78, kTurretPitch = 0x7c, kTarget = 0x88; // of the tank
+void setView(int view) { reinterpret_cast<void(__cdecl*)(int)>(0x437F30)(view); }
+struct Handle { bool held = false, on = false, watch = false; uint32_t yaw = 0; int32_t pitch = 0; float spool = 0; } grip;
 
 struct Gun {
     uint32_t tank = 0, target = 0, last = 0, seenAt = 0, readyAt = 0, scanAt = 0, jitterAt = 0;
@@ -53,7 +56,7 @@ void speak(uint32_t now) {
 }
 std::vector<Body> shown;
 std::unordered_map<uint32_t, int32_t> rings; // see ring(). The gun swings with the turret unless he turns it
-bool outside(int view) { return view == 7 || view == 8; }
+bool outside(int view) { return view == 8; }
 // Climbing out or getting down takes most of a second. The bodies follow what the owner of each tank says.
 void follow(uint32_t id, float up, bool aims, uint32_t now, uint32_t dt) {
     auto b = std::find_if(shown.begin(), shown.end(), [&](const Body& s) { return s.id == id; });
@@ -186,14 +189,16 @@ void wound(uint32_t me, uint32_t now, const char* by, float dist) {
     out = shelter = false;
     LogPrintf("[TC GUN] The commander was hit by %s at %.0f m\n", by, dist);
     char text[80];
-    std::snprintf(text, sizeof text, "Your commander was hit by %s.", by);
+    const bool player = commanding(mem<int>(addr::g_CurrentView));
+    std::snprintf(text, sizeof text, player ? "You were hit by %s. You carry on from the gunner's seat." : "Your commander was hit by %s.", by);
+    if (player) setView(3);
     OverlayShowToast(text, 6000);
     if (g_cfg.commanderVoice) say(down, now);
 }
 // Left to himself he gets inside when somebody shoots at him or shells come down.
 void duck(uint32_t now, bool shells = false) {
     threatAt = now;
-    if (hatch != Hatch::Auto || mem<int>(addr::g_CurrentView) == 6) return;
+    if (hatch != Hatch::Auto || commanding(mem<int>(addr::g_CurrentView))) return;
     const bool inside = int32_t(duckUntil - now) > 0, wasOut = out;
     duckUntil = std::max(inside ? duckUntil : 0, now + 800 + random() % 700);
     if (inside || !wasOut) return;
@@ -266,6 +271,71 @@ void smallArms(uint32_t me, uint32_t now, float lowVis) {
     }
     std::erase_if(shooters, [](const Shooter& s) { return !s.id; });
 }
+// The enemy nearest to where the commander looks.
+uint32_t lookedAt(uint32_t me, V look, float within) {
+    struct Option { uint32_t p = 0; float off = 0; } best[3];
+    objects([&](uint32_t p, int type) {
+        if (side(p) == side(me)) return;
+        V to = gap(me, p);
+        to.y -= type == 9 ? 2.f : 1.2f; // from his eyes to the middle of it
+        Option o{p, offLine(look, to)};
+        if (o.off > within || length(to) > 4000) return;
+        for (auto& b : best) if (!b.p || o.off < b.off) std::swap(b, o);
+    });
+    for (const auto& b : best) if (b.p && sight(me, b.p)) return b.p;
+    return 0;
+}
+// The commander's handle overrides the gunner. When he lets go, the gunner gets the target, just as when it is
+// designated with the thermal viewer (0x435135), or else watches that direction.
+void traverseTurret(uint32_t me, uint32_t td, uint32_t now, uint32_t dt, int view, bool held) {
+    if (!held && !grip.on && !grip.watch) return;
+    const auto* c = reinterpret_cast<const int16_t*>(static_cast<uintptr_t>(addr::g_CameraMatrix));
+    const V look{float(c[2]), float(c[5]), float(c[8])};
+    auto& layYaw = mem<uint32_t>(me + kTurretYaw);
+    auto& layPitch = mem<int32_t>(me + kTurretPitch);
+    if (held) {
+        if (!grip.on) {
+            grip = {true, true, false, layYaw, layPitch, 0};
+            LogPrintf("[TC GUN] Takes the turret\n");
+        }
+        grip.spool = std::min(1.f, grip.spool + dt / 33.f);
+        const uint32_t looks = mem<uint32_t>(td + kYaw);
+        const int32_t up = std::clamp(int32_t(pitch(look)), int32_t(-10 * degree), int32_t(20 * degree));
+        grip.yaw += uint32_t(slew(int32_t(looks - grip.yaw), grip.spool, dt));
+        grip.pitch += slew(up - grip.pitch, grip.spool, dt);
+        layYaw = grip.yaw;
+        layPitch = grip.pitch;
+        // The loose cupola rides on the turret. Keep his eyes where they are while it turns under him.
+        if (view == 6 && !mem<int>(0x493590)) mem<uint32_t>(me + 0x7d4) = looks - grip.yaw;
+        mem<uint32_t>(me + kTarget) = mem<uint32_t>(td + 0xd0) = 0;
+        mem<uint32_t>(td + 8) = now + 30; // the gunner does not look for one of his own meanwhile
+        mem<uint32_t>(td + 4) = grip.yaw - mem<uint32_t>(me + 0x4c); // or he pulls it back to his own sector
+        return;
+    }
+    if (grip.watch) {
+        // He keeps the gun on that direction until he finds a target or the player takes the sight. Then it is his again.
+        if (mem<uint32_t>(me + kTarget) || mem<int>(td + 0xf0) || view <= 4) { grip.watch = false; return; }
+        if (view == 6 && !mem<int>(0x493590)) mem<uint32_t>(me + 0x7d4) += layYaw - grip.yaw;
+        layYaw = grip.yaw;
+        layPitch = grip.pitch;
+        mem<uint32_t>(td + 4) = grip.yaw - mem<uint32_t>(me + 0x4c);
+        return;
+    }
+    grip.on = false;
+    if (!commanding(view)) return;
+    const auto target = lookedAt(me, look, view == 7 ? 1.2f : 2.5f);
+    mem<uint32_t>(td + 8) = now;
+    if (target) {
+        const auto id = mem<uint32_t>(target);
+        mem<uint32_t>(me + kTarget) = mem<uint32_t>(td + 0xd0) = id;
+        const int kind = reinterpret_cast<int(__cdecl*)(uint32_t)>(0x416A60)(id);
+        reinterpret_cast<void(__cdecl*)(uint32_t, int, int)>(0x456D30)(mem<uint32_t>(me), 0x15, kind);
+        LogPrintf("[TC GUN] Hands target %u to the gunner, %.0f m\n", id, length(gap(me, target)));
+    } else {
+        grip.watch = true;
+        LogPrintf("[TC GUN] Lets go of the turret, no target there\n");
+    }
+}
 } // namespace
 
 // The stock gun fires 3 rounds 0.16 s apart and plays one recording of all three. Here every round has its own
@@ -288,6 +358,12 @@ void nextHatch() {
     const auto me = find(mem<uint32_t>(addr::g_PlayerVehicleId));
     if (!me) return;
     if (!working(me, data(me))) { OverlayShowToast("Your commander is out of action.", 2500); return; }
+    // The player is the commander: the key moves his own head and leaves the setting for the gunner's sight alone.
+    if (const int view = mem<int>(addr::g_CurrentView); commanding(view) || view == 5) {
+        setView(view == 5 ? 6 : 5);
+        LogPrintf("[TC GUN] The player %s\n", view == 5 ? "comes up" : "gets down");
+        return;
+    }
     hatch = hatch == Hatch::Auto ? Hatch::Up : hatch == Hatch::Up ? Hatch::Down : Hatch::Auto;
     LogPrintf("[TC GUN] Hatch setting %d\n", int(hatch));
     toldDown = false;
@@ -300,6 +376,8 @@ void nextHatch() {
                      "Commander: down. Safe and stays with your target. No .50 cal.", 3500);
 }
 bool exposed() { return out; }
+bool inCommand() { return commanding(mem<int>(addr::g_CurrentView)) && g_stats.inGlide3D; }
+void handle(bool held) { grip.held = held; }
 tc_spotter::Watch watch() {
     using tc_spotter::Watch;
     return out ? Watch::Up : shelter ? Watch::Shelter :
@@ -326,6 +404,7 @@ void reset() {
     bursts = ducks = shells = 0;
     if (gun.engaged) LogPrintf("[TC GUN] The commander took on %d target(s) and fired %d round(s), %d hit(s), %d kill(s)\n", gun.engaged, gun.fired, gun.hits, gun.kills);
     gun = {};
+    grip = {};
 }
 void hit(uint32_t shooter, bool killed) {
     if (!shooter || shooter != gun.tank) return;
@@ -363,17 +442,17 @@ void frame() {
     if (!dt || mem<int>(addr::g_GamePaused)) return;
     const auto me = find(id);
     const auto td = me ? data(me) : 0;
-    if (gun.tank != id) { gun.tank = id; gun.target = 0; shooters.clear(); out = shelter = false; duckUntil = threatAt = rifleAt = shellAt = 0; }
+    if (gun.tank != id) { gun.tank = id; gun.target = 0; grip = {}; shooters.clear(); out = shelter = false; duckUntil = threatAt = rifleAt = shellAt = 0; }
     const float lowVis = combat_ai::OpforLowVisFactor(mem<int>(addr::g_SkyPreset), mem<int>(addr::g_WorldNight) != 0,
                                                      mem<float>(addr::g_SkyFogStart));
-    // In the hatch view the player is the man in the hatch.
+    // In the hatch view and at the binoculars the player is the man in the hatch.
     // Seen from outside he goes on as if the player were in the sight.
     const bool inSight = view == 3 || view == 4 || outside(view), able = td && working(me, td);
     const bool wasOut = out;
     // Left to himself he keeps watch while it is quiet. After fire at him he comes up early only to shoot.
     const bool leaving = out && int32_t(duckFrom - now) > 0, cover = int32_t(duckUntil - now) > 0;
     const bool useful = !threatAt || now - threatAt > quiet || (gun.target && now - usedAt < 500);
-    out = able && (view == 6 || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && (leaving || (!cover && useful))))));
+    out = able && (commanding(view) || (inSight && (hatch == Hatch::Up || (hatch == Hatch::Auto && (leaving || (!cover && useful))))));
     // From shells he shelters under the lid, where he can still look around. Rifles send him all the way down.
     const bool low = able && !out && inSight && hatch == Hatch::Auto && threatAt && now - threatAt <= quiet &&
                      (!rifleAt || now - rifleAt > quiet);
@@ -385,11 +464,12 @@ void frame() {
         toldDown = false;
     }
     speak(now);
+    if (td) traverseTurret(me, td, now, dt, view, able && grip.held && commanding(view));
     const bool aims = out && (view == 6 || gun.target);
     const int32_t slow = int32_t(.3 * degree * dt), fast = int32_t(.8 * degree * dt);
     if (td) {
         auto& turned = rings[id];
-        if (view == 6 || gun.target) turned = int32_t(mem<uint32_t>(td + kYaw) - mem<uint32_t>(me + 0x78));
+        if (commanding(view) || gun.target) turned = int32_t(mem<uint32_t>(td + kYaw) - mem<uint32_t>(me + 0x78));
         else {
             if (out) turned -= std::clamp(turned, -slow, slow); // back to the front when there is nothing left to shoot at
             mem<uint32_t>(td + kYaw) = mem<uint32_t>(me + 0x78) + uint32_t(turned);

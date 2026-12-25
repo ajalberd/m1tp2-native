@@ -19,6 +19,7 @@
 #include "../src/helicopter.h"
 #include "../src/settings.h"
 #include "../src/launcher_update.h"
+#include "../src/launcher_data.h"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -375,7 +376,7 @@ static void checkFinalBattle() {
 static void checkStrongpoints() {
     using namespace m1::strongpoint;
     assert(!barrage(0,false).missions && !barrage(2,true).missions);
-    assert(barrage(2,false).missions>barrage(1,false).missions && barrage(1,false).smoke);
+    assert(barrage(2,false).missions>barrage(1,false).missions && barrage(1,false).missions>=5 && barrage(1,false).smoke);
     assert(echelon(0)==0 && echelon(1)==3 && echelon(2)==4);
     auto open=[](float,float,float){return true;};
     auto flat=[](float,float){return 0.f;};
@@ -463,6 +464,15 @@ static void checkStrongpoints() {
         // Splinters: a gamble under a barrage, nothing beyond 75 m. He takes cover long before they reach him.
         assert(splinters(true,75)==0 && splinters(false,25)==0 && splinters(true,10)>.25f && splinters(true,10)<.27f && splinters(true,40)<.08f);
         assert(splinters(false,5)<splinters(true,5) && alarming(true)>75 && alarming(false)>25);
+        { // the commander's turret handle: up to 40 degrees a second, no overshoot, and the enemy nearest to his look
+            const auto deg=[](double d) { return int32_t(d*turn*.017453292519943295); };
+            int32_t left=deg(90); int ticks=0;
+            for (float spool=0; std::abs(left)>deg(.2) && ticks<2000; ++ticks) { spool=std::min(1.f,spool+1/33.f); left-=slew(left,spool,1); assert(left>=0); }
+            assert(ticks>225 && ticks<330 && slew(deg(-90),1,1)==-slew(deg(90),1,1) && std::abs(slew(deg(90),1,10)-deg(4))<1000);
+            assert(slew(deg(1),1,20)==deg(1) && slew(deg(90),0,1)==0);
+            assert(offLine({0,0,-1},{0,0,-500})<.01f && std::abs(offLine({0,0,-1},{-500,0,-500})-45)<.01f && offLine({0,0,-1},{0,0,9})>179);
+            assert(commanding(6) && commanding(7) && !commanding(3) && !commanding(5) && !commanding(8));
+        }
         auto about=[](uint32_t a,uint32_t b) { return std::abs(int(a-b))<1000; };
         assert(about(yaw({0,0,-100}),0) && about(pitch({0,0,-100}),0) && about(yaw({-100,0,0}),0x40000000u) && about(pitch({0,100,-100}),0x20000000u));
         auto still=lead({0,0,-600},{},{},1200), across=lead({0,0,-600},{10,0,0},{},1200), own=lead({0,0,-600},{10,0,0},{10,0,0},1200);
@@ -1193,7 +1203,7 @@ static void checkAirOperations() {
     wing.finish({}, {}, false);
     wing.finish({}, {}, false);
     assert(wing.helicopters == 6 && wing.jets == 3);
-    int medium = 0, hard = 0, jets = 0, helos = 0, turned = 0;
+    int medium = 0, hard = 0, jets = 0, helos = 0, turned = 0, holdMedium = 0, holdHard = 0, holdTired = 0;
     for (unsigned seed = 0; seed < 10000; ++seed) {
         AirSituation a{};
         a.seed = seed;
@@ -1201,6 +1211,9 @@ static void checkAirOperations() {
         auto flight = a.plan(OP_DIFF_HARD, 7);
         assert(a.plan(OP_DIFF_HARD, 7).pid == flight.pid);
         medium += a.plan(OP_DIFF_MEDIUM, 7).pid != 0;
+        assert(!a.plan(OP_DIFF_EASY, 7, true).pid);
+        holdMedium += a.plan(OP_DIFF_MEDIUM, 7, true).pid != 0;
+        holdHard += a.plan(OP_DIFF_HARD, 7, true).pid != 0;
         assert(!a.plan(OP_DIFF_HARD, 7, true, true).pid && a.plan(OP_DIFF_HARD, 7, true, false).pid == a.plan(OP_DIFF_HARD, 7, true).pid);
         hard += flight.pid != 0;
         jets += flight.jets();
@@ -1208,6 +1221,7 @@ static void checkAirOperations() {
         auto impaired = a;
         impaired.fuelShort = true;
         if (impaired.plan(OP_DIFF_HARD, 7).pid) assert(flight.pid);
+        holdTired += impaired.plan(OP_DIFF_HARD, 7, true).pid != 0;
         impaired = a;
         impaired.natoPatrols = true;
         auto patrolled = impaired.plan(OP_DIFF_HARD, 7);
@@ -1228,6 +1242,8 @@ static void checkAirOperations() {
     }
     assert(medium > 3000 && medium < 4000 && hard > 6200 && hard < 7500);
     assert(turned > 700 && helos > 3500 && jets > 2400);
+    // The enemy flies on most holds, unless raids have cut its fuel.
+    assert(holdMedium > 7900 && holdHard > 9400 && holdTired < 5500);
 
     // v2 migration must preserve timers and isolate identical theaters by commander.
     TheaterStateStore db{};
@@ -1744,7 +1760,9 @@ static void checkHoldSites(const std::filesystem::path& game) {
         const std::string world=theater==1 ? "poland" : "iraq";
         const auto to=std::filesystem::path("sweep/World")/world;
         std::filesystem::create_directories(to);
-        std::filesystem::copy_file(game/"World"/world/"terrain.dat",to/"terrain.dat");
+        for (const char* f : {"terrain.dat","height.dat"}) std::filesystem::copy_file(game/"World"/world/f,to/f);
+        const auto heights=LoadWorldHeights("sweep",world);
+        int exposed=0,crowded=0,ahead=0;
         for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
         g_parsed.world=world;
         dynamic::DynamicCampaignSlot s{};
@@ -1782,11 +1800,14 @@ static void checkHoldSites(const std::filesystem::path& game) {
             struct Red { int pid,x,z,slot; };
             std::vector<Red> reds;
             bool truck=false;
+            const double face=L.blueHdgDeg/57.29577951;
             for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
                 int pid,x,z,h,f,tx,tz,skill,slot;
                 assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&h,&f,&tx,&tz,&skill,&slot)==9);
                 truck|=pid==resupply::platoon;
                 if (!IsBluePlatoonId(pid)) reds.push_back({pid,x,z,slot});
+                else if (std::hypot(x-L.blueGridX,z-L.blueGridZ)<12) // no ally starts out in front of the line
+                    ahead+=-(x-L.blueGridX)*std::sin(face)-(z-L.blueGridZ)*std::cos(face)>1.5;
             }
             ++holds;
             goals+=L.goals.hold;
@@ -1795,6 +1816,11 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 const auto& g=L.goals.goals[1];
                 const auto& d=L.line.dug[0];
                 assert(std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
+                // No duel from the start: the platoon is out of sight, or at least past the best range of its guns.
+                exposed+=std::hypot(d.x/100-L.blueGridX,d.z/100-L.blueGridZ)<24 &&
+                         SeenFromLine(L,heights,strongpoint::cell(d.x),strongpoint::cell(d.z));
+                for (const auto& r : reds) if (r.slot<objectives::callsign && r.pid!=98)
+                    crowded+=std::hypot(r.x-g.gx,r.z-g.gz)<=objectives::radius;
                 int own=0,foot=0,bmps=0;
                 for (const auto& r : reds) {
                     if (r.slot==objectives::callsign+3) { ++bmps; assert(r.pid==45 && std::hypot(r.x-d.x/100,r.z-d.z/100)>=4.9); }
@@ -1820,6 +1846,8 @@ static void checkHoldSites(const std::filesystem::path& game) {
             }
         }
         std::printf("%s: BMPs at %d of %d\n",world.c_str(),armored,wanted);
+        std::printf("%s: %d garrisons in view within 2.4 km, %d attackers in the circle, %d allies ahead\n",world.c_str(),exposed,crowded,ahead);
+        assert(exposed*50<=goals && !crowded && !ahead);
         assert(armored*10>=wanted*9);
         std::printf("%s: %d holds, %d with a second objective, %d sites held, %d empty\n",world.c_str(),holds,goals,manned,empty);
     }
@@ -1857,6 +1885,23 @@ void checkUpdates() {
     // Never the files of another release
     assert(newest("[" + release("v2.0.4", false) + "," + release("v2.0.3") + "]").setupUrl.empty());
     assert(newest("[]").tag.empty() && newest("{\"message\": \"Not Found\"}").tag.empty());
+}
+
+void checkModFiles() {
+    const auto dir = std::filesystem::current_path() / "modfiles_test";
+    std::filesystem::create_directories(dir);
+    auto put = [&](const char* name, const char* text) { std::ofstream(dir / name, std::ios::binary) << text; };
+    auto bad = [&] { return launcher::BrokenModFile(dir.string()); };
+    std::filesystem::remove(dir / "ddraw.dll");
+    std::filesystem::remove(dir / "m1tp2_recomp.dll");
+    assert(bad() == "ddraw.dll");
+    put("ddraw.dll", "someone else's wrapper");
+    assert(bad() == "ddraw.dll");
+    put("ddraw.dll", "MZ..M1TP2_RecompInit..");
+    assert(bad() == "m1tp2_recomp.dll");
+    put("m1tp2_recomp.dll", "MZ");
+    assert(bad().empty());
+    std::filesystem::remove_all(dir);
 }
 
 void checkAirDefense() {
@@ -1908,6 +1953,7 @@ int main(int argc,char** argv) {
     checkLoadout();
     checkAirDefense();
     checkUpdates();
+    checkModFiles();
     checkHelicopters();
     fs::path game=argc>1 ? fs::absolute(argv[1]) : fs::path{};
     fs::path work=fs::absolute("director-"+std::to_string(GetCurrentProcessId()));

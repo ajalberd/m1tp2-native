@@ -753,6 +753,8 @@ void onFrame() {
             bool inside=GetEnvironmentVariableA("M1TP2_RANGE_INTERIOR",nullptr,0)!=0;
             bool sight=GetEnvironmentVariableA("M1TP2_RANGE_SIGHT",nullptr,0)!=0;
             reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(sight||!automated()?3:inside?1:8);
+            if (char station[4]{}; automated() && GetEnvironmentVariableA("M1TP2_RANGE_VIEW",station,sizeof station))
+                reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(std::clamp(std::atoi(station),0,8));
         }
         return;
     }
@@ -827,6 +829,37 @@ void onFrame() {
     if (automated() && elapsed>=20 && !hatchSet && GetEnvironmentVariableA("M1TP2_RANGE_HATCH",hatch,sizeof hatch))
         for (int i=std::atoi(hatch);i>0;--i) tc_gun::nextHatch();
     if (elapsed>=20) hatchSet=true;
+    // M1TP2_RANGE_HANDLE=degrees: at 2 s the player looks that far to the left, holds the turret handle for 4 s
+    // and lets go. M1TP2_RANGE_KEYJ: the J key at 1 s.
+    static int gripStep=0;
+    char degrees[8]{};
+    if (elapsed<20) gripStep=0;
+    if (automated() && !gripStep && elapsed>=100) {
+        gripStep=1;
+        if (GetEnvironmentVariableA("M1TP2_RANGE_KEYJ",nullptr,0)) tc_gun::nextHatch();
+    }
+    if (automated() && gripStep && gripStep<5 && GetEnvironmentVariableA("M1TP2_RANGE_HANDLE",degrees,sizeof degrees))
+        if (const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId)); me && tankData(me)) {
+            const auto report=[&](const char* what) {
+                LogPrintf("[RANGE] Handle %s: turret %.1f, look %.1f degrees from the hull, gunner's target %u\n",what,
+                          int(mem<unsigned>(me+0x78)-mem<unsigned>(me+0x4c))/11930464.7,
+                          int(mem<unsigned>(tankData(me)+0x128)-mem<unsigned>(me+0x4c))/11930464.7,mem<unsigned>(me+0x88));
+            };
+            const auto press=[](bool down) { // through the whole input path
+                SDL_Event e{};
+                e.type=down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                e.button.button=SDL_BUTTON_MIDDLE; e.button.down=down;
+                SDL_PushEvent(&e);
+            };
+            if (gripStep==1 && elapsed>=200) {
+                const auto turned=unsigned(int(std::atoi(degrees)*11930464.7));
+                mem<unsigned>(tankData(me)+0x128)+=turned;
+                mem<unsigned>(me+0x7d4)+=turned; // the loose cupola keeps its angle to the turret here
+                report("before"); gripStep=2;
+            } else if (gripStep==2 && elapsed>=210) { press(true); report("held"); gripStep=3; }
+            else if (gripStep==3 && elapsed>=600) { report("laid"); press(false); gripStep=4; }
+            else if (gripStep==4 && elapsed>=1100) { report("5 s later"); gripStep=5; }
+        }
     if (testShells && elapsed>=500) {
         testShells=false;
         uint32_t caller=0;
@@ -1089,6 +1122,7 @@ void drawLabels(int height) {
         // Stock binoculars mask the top and bottom of the world pass.
         if (mem<int>(addr::g_CurrentView)==7) {
             auto inLens = [&](float u,float v) {
+                if (BinocularsActive()) return std::hypot(u-vx-w*.5f,v-top-h*.5f)<kBinocularRadius*sy;
                 return std::hypot(std::abs(u-vx-w*.5f)-140*sy,v-top-195*sy)<143*sy;
             };
             if (!inLens(x,y) || !inLens(box.l,box.t) || !inLens(box.r,box.t)) continue;

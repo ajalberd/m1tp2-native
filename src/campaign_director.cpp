@@ -1905,10 +1905,36 @@ static bool MilitarySite(int type) {
     return type == objectives::Airfield || type == objectives::Sam || type == objectives::Depot || type == objectives::Fuel;
 }
 
-// Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings,
-// and far enough out that the battle does not open with a duel.
+// A spot beside the start of a battle, `right` and `back` grid squares from it as the player faces.
+static std::pair<int, int> BesideStart(const BattleLayoutPreview& L, float right, float back) {
+    const float h = L.blueHdgDeg / 57.29577951f, dx = -std::sin(h), dz = -std::cos(h);
+    return {L.blueGridX + int(std::lround(-dz * right - dx * back)), L.blueGridZ + int(std::lround(dx * right - dz * back))};
+}
+// Allies on a hold stand beside the player and a little to the rear, never out in front.
+static constexpr float kHoldAllies[3][2] = {{4, 2}, {-4, 2}, {0, 4}};
+
+// Whether the player or an ally at the start of a hold has a clear view of this place over the ground.
+static bool SeenFromLine(const BattleLayoutPreview& L, const std::vector<uint32_t>& heights, int x, int z) {
+    constexpr float eye = 2.5f;
+    const float x1 = x * 100.f, z1 = z * 100.f, end = HeightAt(heights, x1, z1) + eye;
+    auto seen = [&](std::pair<int, int> from) {
+        const float x0 = from.first * 100.f, z0 = from.second * 100.f, start = HeightAt(heights, x0, z0) + eye;
+        for (int i = 1; i < 60; ++i) {
+            const float t = i / 60.f;
+            if (HeightAt(heights, x0 + (x1 - x0) * t, z0 + (z1 - z0) * t) > start + (end - start) * t) return false;
+        }
+        return true;
+    };
+    if (seen({L.blueGridX, L.blueGridZ})) return true;
+    for (const auto& a : kHoldAllies) if (seen(BesideStart(L, a[0], a[1]))) return true;
+    return false;
+}
+
+// Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings. Most places
+// are only 2 km out, so it stands on the far side or behind a rise, and the battle does not open with a duel.
 static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidate& place, const WorldTerrainMap& terrain,
-                        const std::vector<TownSite>& towns, strongpoint::Dug& d, const strongpoint::Dug* other = nullptr) {
+                        const std::vector<TownSite>& towns, const std::vector<uint32_t>& heights, strongpoint::Dug& d,
+                        const strongpoint::Dug* other = nullptr) {
     float best = 1e9f;
     for (int u = -9; u <= 9; ++u) for (int v = -9; v <= 9; ++v) {
         const int x = place.gx + u, z = place.gz + v;
@@ -1920,8 +1946,11 @@ static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidat
         for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
         // A second platoon stands well apart from the first.
         const float apart = other ? std::hypot(x - other->x / 100, z - other->z / 100) : 0;
-        const float score = range + ring * 2 - std::min(apart, 12.f) * 2;
-        if (!clear || score >= best || (other && apart < 5)) continue;
+        if (!clear || (other && apart < 5)) continue;
+        // Past the reach of the guns a clear view does no harm.
+        const float score = (range < 32 && SeenFromLine(L, heights, x, z) ? 100.f : 0.f) - std::min(range, 35.f) * 2 +
+                            ring * .5f - std::min(apart, 12.f) * .5f;
+        if (score >= best) continue;
         best = score;
         d.x = x * 100.f; d.z = z * 100.f;
         d.fx = (L.blueGridX - x) / range; d.fz = (L.blueGridZ - z) / range;
@@ -1940,6 +1969,7 @@ static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, co
     const auto terrain = LoadWorldTerrain(gameRoot, world);
     const auto towns = LoadWorldTowns(gameRoot, world);
     const auto marks = LoadLandmarks(gameRoot, world);
+    const auto heights = LoadWorldHeights(gameRoot, world);
     const float dx = -std::sin(L.blueHdgDeg / 57.29577951f), dz = -std::cos(L.blueHdgDeg / 57.29577951f);
     Candidate place;
     strongpoint::Dug d;
@@ -1951,7 +1981,7 @@ static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, co
         const float score = (c.type == Airfield ? 40.f : MilitarySite(c.type) ? 30.f : 0.f) + (c.name[0] ? 18.f : 0.f) +
                             (gx * dx + gz * dz) / range * 14.f - std::abs(range - 28) * .8f;
         strongpoint::Dug spot;
-        if (score <= top || !FindOutpost(L, c, terrain, towns, spot)) continue;
+        if (score <= top || !FindOutpost(L, c, terrain, towns, heights, spot)) continue;
         top = score; place = c; d = spot;
     }
     if (top <= -1e9f) return;
@@ -2235,7 +2265,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     std::vector<std::pair<int,int>> starts;
     if (defending) for (int i = 0; i < layout.line.dugCount; ++i)
         starts.emplace_back(strongpoint::cell(layout.line.dug[i].x), strongpoint::cell(layout.line.dug[i].z));
-    auto approach = [&](int depth,int lateral,int& x,int& z) {
+    // The attack forms up outside the circle of the second objective, and next to it only when nothing else is open.
+    auto formUp = [&](int depth,int lateral,int& x,int& z,bool clear) {
         int ax=finalBlueX+int(std::lround(dirX*depth+dirZ*lateral));
         int az=finalBlueZ+int(std::lround(dirZ*depth-dirX*lateral));
         for (int r=0;r<=16;++r) for (int u=-r;u<=r;++u) for (int v=-r;v<=r;++v) {
@@ -2248,12 +2279,31 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             bool occupied=false;
             for (auto [sx,sz] : starts)
                 if ((px-sx)*(px-sx)+(pz-sz)*(pz-sz)<16) occupied=true;
+            if (clear && layout.goals.hold)
+                occupied|=std::hypot(px-layout.goals.goals[1].gx,pz-layout.goals.goals[1].gz)<=objectives::radius;
             if (occupied) continue;
             starts.emplace_back(px,pz);
             x=px; z=pz;
             return true;
         }
         return false;
+    };
+    auto approach = [&](int depth,int lateral,int& x,int& z) {
+        return formUp(depth,lateral,x,z,true) || formUp(depth,lateral,x,z,false);
+    };
+    // Open ground for an ally on a hold: its place beside the line, or the nearest further back.
+    std::vector<std::pair<int,int>> allySpots;
+    auto allySpot = [&](int n) {
+        const auto [right,back]=kHoldAllies[n];
+        auto spot=BesideStart(layout,right,back);
+        for (int k=0;k<20;++k) {
+            const auto p=BesideStart(layout,right+(k%4==3 ? -2 : k%4)*(right<0 ? -1.f : 1.f),back+k/4);
+            bool open=ClampGrid(p.first)==p.first && ClampGrid(p.second)==p.second && terrain.isOpenSite(p.first,p.second,100);
+            for (auto [ox,oz] : allySpots) open&=std::hypot(p.first-ox,p.second-oz)>=3;
+            if (open) { spot=p; break; }
+        }
+        allySpots.push_back(spot);
+        return spot;
     };
     const int attackHeading = layout.attackHdgDeg;
     const int blueHeading = layout.blueHdgDeg;
@@ -2465,7 +2515,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         // Hard: Fortified Position Defense — Clamp OPFOR breakthrough & MLRS cleanly inside map bounds
         if (!useCustomRequisition) {
             int allyPid = IsEuroOrGulfWorld(battle.world) ? (sel.useGermanCoalition ? 33 : 31) : 2;
-            addPlt(allyPid, finalBlueX + 5, finalBlueZ + 2, blueHeading, 6, finalBlueX + 5, finalBlueZ + 2, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
+            const auto [x, z] = allySpot(0);
+            addPlt(allyPid, x, z, blueHeading, 6, x, z, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         }
         int ax,az;
         if (approach(43,5,ax,az))
@@ -2678,8 +2729,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (sel.difficulty != OP_DIFF_EASY) {
             const auto towns = LoadWorldTowns(gameRoot, battle.world);
             const auto ground = LoadWorldTerrain(gameRoot, battle.world);
+            const auto heights = LoadWorldHeights(gameRoot, battle.world);
             strongpoint::Dug post;
-            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, post, &d)) {
+            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, heights, post, &d)) {
                 bx = strongpoint::cell(post.x); bz = strongpoint::cell(post.z);
             }
             if (bx) addPlt(45, bx, bz, HeadingTo(float(finalBlueX - bx), float(finalBlueZ - bz)), 6, bx, bz, skill,
@@ -2704,6 +2756,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             if (pid <= 0) continue;
             int ax = clampInMapX(finalBlueX + kFlankOff[ri][0]);
             int az = clampInMapZ(finalBlueZ + kFlankOff[ri][1]);
+            if (defending) std::tie(ax, az) = allySpot(ri);
             addPlt(pid, ax, az, blueHeading, form, ax, az, 1, allocBlueSlot(), "ORDER_MODE_WAYPT:");
         }
     }

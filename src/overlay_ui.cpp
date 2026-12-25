@@ -54,6 +54,15 @@ namespace m1 {
 namespace {
 
 bool g_open   = false;
+static bool g_bindingHandle = false; // waiting for the key or button of the turret handle
+static std::string HandleName(int code) {
+    if (code <= 0) return "None";
+    if (code == 1002) return "Middle mouse button";
+    if (code > 1000) return "Mouse button " + std::to_string(code - 1000);
+    const char* name = SDL_GetScancodeName(SDL_Scancode(code));
+    return name && *name ? name : "Key " + std::to_string(code);
+}
+
 bool g_inited = false;
 
 bool g_showSettings = true;
@@ -858,7 +867,12 @@ static void DrawSettingsWindow() {
             tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
             changed |= ImGui::SliderFloat("Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
             changed |= ImGui::Checkbox("Commander fires the .50 cal", &g_cfg.commanderGun);
-            tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
+            tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours, and J gets you down and up again. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
+            if (ImGui::Button(((g_bindingHandle ? std::string("Press a key or mouse button...") : HandleName(g_cfg.turretHandle)) + "###handle").c_str(),
+                              ImVec2(ImGui::CalcItemWidth(), 0))) g_bindingHandle = !g_bindingHandle;
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::TextUnformatted("Commander's turret handle");
+            tip("Hold it in the hatch view (F7) or at the binoculars (Z there) and the turret turns to where you look.\nLet go on an enemy and the gunner engages it. Otherwise the gun stays there until he finds a target.\nClick to choose another key or button. Delete: none.");
             changed |= ImGui::Checkbox("(Multi-monitor) Lock mouse to the game while aiming", &g_cfg.lockMouse);
             tip("Click into the gunner's sight to take the turret. The mouse then stays in the game window.\nRight-click lets go of both. So do Alt+Tab, F12, pausing and leaving the sight.\nDirect mouse is always locked while aiming.");
             bool stick = !g_cfg.disableJoystick;
@@ -1270,6 +1284,7 @@ bool OverlayIsOpen() { return g_open; }
 
 void OverlayToggle() {
     g_open = !g_open;
+    g_bindingHandle = false;
     if (g_inited) {
         // Draw ImGui's own software cursor while the overlay is open so M1TP2's Win32
         // ShowCursor(FALSE) counter can never hide the cursor in fullscreen OpenGL.
@@ -1282,6 +1297,23 @@ void OverlayToggle() {
 }
 
 bool OverlayHandleEvent(const SDL_Event& ev) {
+    if (g_bindingHandle && g_open) {
+        if (ev.type == SDL_EVENT_KEY_DOWN) {
+            const auto key = ev.key.scancode;
+            if (key == SDL_SCANCODE_DELETE || key == SDL_SCANCODE_BACKSPACE) g_cfg.turretHandle = 0;
+            else if (key != SDL_SCANCODE_ESCAPE && (key < SDL_SCANCODE_F1 || key > SDL_SCANCODE_F12)) g_cfg.turretHandle = int(key);
+            g_bindingHandle = false;
+            SaveConfig();
+            return true;
+        }
+        // Left fires the .50 cal and right is taken by the stock game.
+        if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button != SDL_BUTTON_LEFT && ev.button.button != SDL_BUTTON_RIGHT) {
+            g_cfg.turretHandle = 1000 + std::min<int>(ev.button.button, 5);
+            g_bindingHandle = false;
+            SaveConfig();
+            return true;
+        }
+    }
     if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
         // F12 is the stock multiplayer lobby chat key (0x40B260): leave it to the game while in a
         // LAN session outside the 3D sim. Insert always opens the overlay.
@@ -1435,7 +1467,7 @@ void OverlayRender(int winW, int winH) {
     float shotAlpha = 0;
     const char* shotText = g_stats.inGlide3D ? action_cam::caption(shotAlpha) : nullptr;
     bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals() && !action_cam::on();
-    bool showSight = RealisticSightActive();
+    bool showSight = RealisticSightActive() || BinocularsActive();
     bool showUpdateModal = (g_updateModalState == 1);
     bool showCoopTags = coop::hasLabels() && !action_cam::on();
     bool showCoopStrip = NetLanSessionActive() && !g_stats.inGlide3D && !showMissionModal &&
@@ -1456,6 +1488,7 @@ void OverlayRender(int winW, int winH) {
 
     if (showSight) {
         RealisticSightDrawOverlay(winW, winH);
+        BinocularsDrawOverlay(winW, winH);
     }
     if (showHitFx) {
         HitFeedbackDrawOverlay(winW, winH);

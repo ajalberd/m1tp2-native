@@ -812,6 +812,7 @@ static void SetGlideViewport(int x, int y, int w, int h) {
 static void BeginWorldJolt() {
     float jx = 0.f, jy = 0.f;
     HitFeedbackGetViewShake(jx, jy);
+    BinocularsSway(jx, jy);
     g_worldJolt = WorldJolt{};
     if (std::fabs(jx) < .05f && std::fabs(jy) < .05f) return;
     int l = std::clamp(mem<int>(addr::g_ClipLeft), 0, 639);
@@ -1147,8 +1148,52 @@ static void CompositeRealisticSight(bool lfbHasPixels) {
     glViewport(vx, vy, vw, vh);
 }
 
+// The commander's binoculars: one round field in place of the stock figure eight. Of the stock layer only the
+// messages along the top and the coloured mouse pointer stay.
+static void CompositeBinoculars(bool lfbHasPixels) {
+    int vx, vy, vw, vh, winW = 0, winH = 0;
+    if (GlideIsHorPlusView()) VideoGet43Viewport(vx, vy, vw, vh);
+    else VideoGetViewport(true, vx, vy, vw, vh);
+    VideoGetWindowSize(winW, winH);
+    if (vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 || !g_sightProg) return;
+    const float radius = kBinocularRadius * vh / 480.f;
+    const SightEye eye = RealisticSightEye();
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, winW, winH);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl::UseProgram(g_sightProg);
+    gl::Uniform2f(g_uSightCenter, vx + vw * .5f, vy + vh * .5f);
+    gl::Uniform1f(g_uSightRadius, radius);
+    gl::Uniform2f(g_uSightEye, eye.x * radius, -eye.y * radius);
+    gl::Uniform1f(g_uSightShade, eye.shade);
+    VideoDrawFullscreenQuad();
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (!lfbHasPixels) return;
+    bool any = false;
+    for (int i = 0; i < LFB_W * LFB_H; ++i) {
+        const uint16_t p = g_lfb565[i];
+        g_lfbRGBA[i] = 0;
+        if (p == g_lfbSentinel) continue;
+        const uint32_t c = Expand565(p);
+        const int r = int(c & 255), g = int((c >> 8) & 255), b = int((c >> 16) & 255);
+        const bool text = i < 32 * LFB_W && (r * 3 + g * 6 + b) / 10 > 150;
+        if (!text && std::max({r, g, b}) - std::min({r, g, b}) < 60) continue;
+        g_lfbRGBA[i] = c;
+        any = true;
+    }
+    glViewport(vx, vy, vw, vh);
+    if (any) DrawLfbTexture(LFB_W, LFB_H);
+}
+
 static void CompositeLfbOverlay() {
     RealisticSightOnFrame(g_lastPlayerShotTick);
+    if (BinocularsActive()) {
+        CompositeBinoculars(g_lfbWrittenThisFrame && CheckLfbHasPixels(false));
+        return;
+    }
     if (RealisticSightActive()) {
         CompositeRealisticSight(g_lfbWrittenThisFrame && CheckLfbHasPixels(false));
         return;
@@ -2262,6 +2307,26 @@ struct GunfireBatch {
         }
     }
 
+    // One tongue of the stock vehicle fire, a tall one with a smaller one on either side.
+    void blaze(const damage::Flame& f, int i, float alpha) {
+        static constexpr struct { float x, z, size; int start; } tongues[] = {{-.55f,.3f,.62f,5}, {.5f,-.35f,.7f,9}, {0,0,1,0}};
+        const auto& tongue = tongues[i];
+        Point p;
+        if (!project({f.x+tongue.x*f.heat,f.y-.25f,f.z+tongue.z*f.heat}, p)) return;
+        // The flame fills about 0.4 of the frame's width and 0.7 of its height.
+        const float size = (2.2f+2.8f*f.heat)*tongue.size*p.pixelsPerMetre, half = size*.5f*aspect;
+        if (p.x < -half || p.x > 640+half || p.y < 0 || p.y > 480+size) return;
+        auto r = impacts::frame(impacts::Reel::Flame, (int(f.phase*12)+tongue.start)%impacts::frames(impacts::Reel::Flame));
+        if (i == 1) std::swap(r.u0, r.u1);
+        const Vec tint = lighting3d::scene.thermal ? Vec{blackHot ? -2.f : -.5f,0,0} : Vec{1,1,1};
+        auto v = [&](float x, float y, float u, float w) -> GLVert {
+            return {x/320.f-1.f, 1.f-y/240.f, tint.x, tint.y, tint.z, alpha, u, w, p.w};
+        };
+        const auto a = v(p.x-half,p.y-size,r.u0,r.v0), b = v(p.x-half,p.y,r.u0,r.v1);
+        const auto c = v(p.x+half,p.y-size,r.u1,r.v0), e = v(p.x+half,p.y,r.u1,r.v1);
+        frames.insert(frames.end(), {a,b,c,c,b,e});
+    }
+
     void burning(const damage::Flame& f) {
         auto& scene=lighting3d::scene;
         Point p;
@@ -2280,7 +2345,16 @@ struct GunfireBatch {
             if (blackHot) grey=1.f-grey;
             puff(smoke,p,(.64f+2.f*age)*p.pixelsPerMetre,{grey,grey,grey},.55f*f.heat*(1.f-age));
         }
-        for (int i=0;i<8;i++) {
+        if (!project(base,p)) return;
+        // Up close the soft puffs read as balls, so the stock flame loop takes over from them.
+        const float close=BlastTexture() ? std::clamp((p.pixelsPerMetre-3)/4,0.f,1.f) : 0;
+        if (close>0) {
+            if (!scene.thermal && project({f.x,f.y+.5f+.6f*f.heat,f.z},p))
+                puff(smoke,p,(1.6f+1.4f*f.heat)*p.pixelsPerMetre,{1,.36f,.05f},
+                     close*f.heat*(.46f+.05f*std::sin(9.4f*t)+.03f*std::sin(23.2f*t)));
+            for (int i=0;i<3;i++) blaze(f,i,close);
+        }
+        if (close<1) for (int i=0;i<8;i++) {
             float age=std::fmod(1.9f*t+i*.38197f,1.f);
             Vec pos=base;
             pos.y+=f.heat*age*1.7f;
@@ -2288,7 +2362,7 @@ struct GunfireBatch {
             pos.z+=.46f*std::cos(4*t+i);
             if (!project(pos,p)) continue;
             float radius=(.8f-.55f*age)*(.45f+f.heat)*p.pixelsPerMetre;
-            puff(cores,p,radius,scene.thermal?hot:Vec{1,.35f-.27f*age,.015f},f.heat*(1.f-age));
+            puff(cores,p,radius,scene.thermal?hot:Vec{1,.35f-.27f*age,.015f},f.heat*(1.f-age)*(1.f-close));
         }
     }
 
@@ -2776,7 +2850,7 @@ bool GlideIsHorPlusView() {
     if (winW <= 0 || winH <= 0 || (winW * 3 <= winH * 4)) return false;
 
     int32_t view = mem<int32_t>(addr::g_CurrentView);
-    // Wide views with open 3D vistas: 6=TC Outhatch (.50 cal), 7=Chase View, 8=External/Missile
+    // Wide views with open 3D vistas: 6=TC Outhatch (.50 cal), 7=its binoculars, 8=Chase/External/Missile
     if (view == 6 || view == 7 || view == 8) return true;
     // Optional "ALL 3D HOR+" also widens 3=GPS Primary Sight & 5=TC Vision Blocks
     // Interior cockpits (0, 1), IVIS Map (2), and Circular GAS Tube (4) ALWAYS stay crisp 4:3!

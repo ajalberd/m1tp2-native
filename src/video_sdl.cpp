@@ -634,6 +634,7 @@ int __cdecl Hook_MsgPump() {
         }
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             driveCount=0;
+            tc_gun::handle(false);
             mem<unsigned>(addr::g_KeyScanCode)=0;
             mem<uint32_t>(addr::g_AppActive) = 0;
             mem<uint32_t>(addr::g_KeyModFlags) = 0;
@@ -650,10 +651,21 @@ int __cdecl Hook_MsgPump() {
             continue;
         }
 
+        // The commander's turret handle, in the hatch and at the binoculars. Elsewhere the key keeps its stock job.
+        const int control = ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP ? int(ev.key.scancode)
+                          : ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP ? 1000 + ev.button.button : 0;
+        const bool gripped = control && control == g_cfg.turretHandle;
+        if (gripped && (ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_MOUSE_BUTTON_UP)) tc_gun::handle(false);
+
         // Let the F12 Recomp Settings Overlay intercept events first
         if (OverlayHandleEvent(ev)) {
             driveCount=0;
             mem<unsigned>(addr::g_KeyModFlags)=0;
+            continue;
+        }
+        if (gripped && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && tc_gun::inCommand() &&
+            !mem<int>(addr::g_GamePaused)) {
+            tc_gun::handle(true);
             continue;
         }
 

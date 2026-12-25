@@ -78,13 +78,14 @@ struct AirSituation {
         return (x ^ (x >> 16)) % 100;
     }
 
-    // An attack on the player's line is when the enemy most wants its aircraft up.
+    // An attack on the player's line is when the enemy most wants its aircraft up. At full strength
+    // most holds on Medium and nearly all on Hard bring a flight.
     EnemyFlight plan(int difficulty, int sector, bool holding = false) const {
         if (difficulty == 0 || weather == FlightWeather::Storm) return {};
         const bool hard = difficulty == 2;
         // One flight at most. Attack helicopters operate from forward sites.
-        int rotary = (holding ? (hard ? 55 : 42) : hard ? 40 : 22) * wing.helicopters / AirWing::maxHelos;
-        int fixed = (holding ? (hard ? 35 : 25) : hard ? 32 : 15) * wing.jets / AirWing::maxJets;
+        int rotary = (holding ? (hard ? 70 : 60) : hard ? 40 : 22) * wing.helicopters / AirWing::maxHelos;
+        int fixed = (holding ? (hard ? 30 : 25) : hard ? 32 : 15) * wing.jets / AirWing::maxJets;
         if (fuelShort) { rotary /= 2; fixed /= 2; }
         if (weather == FlightWeather::Overcast) { rotary = rotary * 2 / 3; fixed = 0; }
         if (runwayShort) fixed /= 3;

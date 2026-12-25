@@ -5,6 +5,7 @@
 #include "common.h"
 #include "coop_field.h"
 #include "net_lan.h"
+#include "objectives.h"
 #include "overlay_ui.h"
 #include "proving_grounds.h"
 #include "spatial_audio.h"
@@ -50,6 +51,7 @@ std::vector<Seen> seen; // enemy vehicles at the previous look
 std::vector<uint32_t> prepList;
 std::vector<uint32_t> hitList; // platoons already shelled this round
 bool built;
+bool garrisonFires; // the garrison ahead of a hold has opened fire
 
 bool valid(uint32_t p) { return p>=0x10000 && p<0x80000000; }
 uint32_t object(uint32_t id) {
@@ -204,6 +206,42 @@ void shell(unsigned now) {
         LogPrintf("[GUNS] t=%u mission %d of %d, %d rounds at (%.0f,%.0f)\n",now,++shelled,g.missions,g.rounds,v.x,v.z);
     }
 }
+// The stock game sends an enemy flight to a point 2 km ahead of its own start. On a hold the helicopters
+// then hovered 8 km from our line all battle. Its target can still change until it takes off.
+void sendFlight() {
+    const auto& g=planned.guns;
+    if (!g.x) return; // not a hold
+    for (int i=0;i<std::min(mem<int>(addr::g_ObjectCount),512);i++) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (!valid(p)) continue;
+        const auto d=mem<uint32_t>(p+0x288);
+        if (!valid(d)) continue;
+        if (mem<int>(p+0x38)==9) {
+            // The stock crew hops 1 km at a time and often stops for good just short of a hop's end.
+            // Fly straight to the station. From there, or with a target, the crew is on its own.
+            const int unit=mem<int>(p+0x74);
+            if (unit<66 || unit>68 || (mem<uint32_t>(d+0x30)&0xc000)!=0x4000 || !mem<uint8_t>(d+0x30)) continue;
+            if (mem<int>(d+0x18)!=0 || mem<uint32_t>(p+0x88)) continue;
+            const float aside=float(mem<int>(d+0x90)-1)*150;
+            const float x=g.x+g.fx*flightStation+g.fz*aside, z=g.z+g.fz*flightStation-g.fx*aside;
+            const auto at=position(p,0);
+            if (std::hypot(at.x-x,at.z-z)<300) continue;
+            mem<int>(p+0x8c)=int(x*256);
+            mem<int>(p+0x94)=int(z*256);
+            mem<int>(d+0xd4)=0;
+            continue;
+        }
+        if (mem<int>(p+0x38)!=10 || !(mem<uint32_t>(d+0xc)&0x4000) || !mem<int>(d+0x2c)) continue; // called, not yet in the air
+        const int kind=mem<int>(d+0x28);
+        if (kind!=0 && kind!=2 && kind!=3) continue; // batteries
+        const float ahead=kind==0 ? flightStation : 0; // jets fly over the line
+        const int x=int((g.x+g.fx*ahead)*256), z=int((g.z+g.fz*ahead)*256);
+        if (mem<int>(d+0x74)==x && mem<int>(d+0x78)==z) continue;
+        LogPrintf("[STRONGPOINT] Enemy %s sent to (%d,%d), %.0f m ahead of our line\n",kind==0 ? "helicopters" : "jets",x/256,z/256,ahead);
+        mem<int>(d+0x74)=x;
+        mem<int>(d+0x78)=z;
+    }
+}
 // Our own guns. They lead a moving target by the flight time and never fire near our troops.
 void prepare(unsigned now) {
     constexpr int he=52;
@@ -270,7 +308,7 @@ void newBattle() {
     prepList.clear();
     scatter=unsigned(planned.guns.x)*31u+unsigned(planned.guns.z)*17u+SDL_GetTicks();
     hitList.clear();
-    built=false;
+    built=garrisonFires=false;
     std::fill_n(dugGroups,maxDug,0u);
     if (!CampaignIsActive()) return;
     for (int i=0;i<planned.count;i++) {
@@ -329,6 +367,50 @@ static bool blueVehicle(uint32_t p) {
     if (!valid(p) || mem<int>(p+0x38)!=1) return false;
     const auto td=mem<uint32_t>(p+0x288);
     return valid(td) && mem<uint8_t>(td+0x30) && (mem<uint32_t>(td+0x30)&0xc000)==0x8000;
+}
+// The armor of the garrison ahead of a hold. The site's own vehicles keep their stock behaviour:
+// a SAM battery must not wait for tanks.
+static bool garrison(uint32_t p) {
+    if (!valid(p) || mem<int>(p+0x38)!=1) return false;
+    const auto td=mem<uint32_t>(p+0x288);
+    const int slot=mem<int>(p+0x17c);
+    return valid(td) && mem<uint8_t>(td+0x30) && (mem<uint32_t>(td+0x30)&0xc000)==0x4000 &&
+           (slot==objectives::callsign || slot==objectives::callsign+3);
+}
+static bool quiet() { return objectives::planned.hold && !garrisonFires && CampaignIsActive() && !range::active(); }
+static void openFire(const char* why,float metres) {
+    garrisonFires=true;
+    LogPrintf("[STRONGPOINT] t=%u The garrison ahead opens fire: %s, %.0f m\n",mem<unsigned>(addr::g_GameTicks),why,metres);
+}
+template<class F> static bool anyGarrison(F test) {
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++)
+        if (const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i); garrison(p) && test(position(p,0))) return true;
+    return false;
+}
+bool holdsFire(uint32_t p) {
+    if (!quiet() || !garrison(p)) return false;
+    const auto target=object(mem<unsigned>(p+0x88));
+    return !target || mem<int>(target+0x38)==1 || mem<int>(target+0x38)==13; // aircraft are fair game
+}
+void firedOn(float x,float z) {
+    if (!quiet()) return;
+    float at=0;
+    if (anyGarrison([&](plants::Vec g) { return (at=std::hypot(g.x-x,g.z-z))<=noticeFire; })) openFire("shot at",at);
+}
+static void watchGarrison(unsigned now) {
+    static unsigned last;
+    if (now-last<50 || !quiet()) return;
+    last=now;
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;i++) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (!blueVehicle(p)) continue;
+        const auto v=position(p,0);
+        float at=0;
+        if (anyGarrison([&](plants::Vec g) { return (at=std::hypot(g.x-v.x,g.z-v.z))<=openFireRange; }))
+            return openFire("a vehicle came close",at);
+    }
 }
 // The vehicle that has turned this one's flank. Its crew must be aiming at it, or have it close by.
 static uint32_t flankThreat(uint32_t p,const Home& h) {
@@ -484,7 +566,9 @@ void frame() {
     if (!range::active() && g_stats.inGlide3D && CampaignIsActive() &&
         object(mem<unsigned>(addr::g_PlayerVehicleId))) {
         shell(mem<unsigned>(addr::g_GameTicks));
+        sendFlight();
         prepare(mem<unsigned>(addr::g_GameTicks));
+        watchGarrison(mem<unsigned>(addr::g_GameTicks));
     }
     if ((elements.empty() && !dugGroups[0] && !dugGroups[1] && !dugGroups[2]) || range::active()) return;
     if (!g_stats.inGlide3D || !CampaignIsActive()) return;
