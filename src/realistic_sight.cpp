@@ -301,25 +301,18 @@ void BinocularsDrawOverlay(int winW, int winH) {
     else VideoGetViewport(true, vx, vy, vw, vh);
     if (vw <= 0 || vh <= 0) return;
     const float s = vh / 480.f, cx = vx + vw * .5f, cy = float(winH - (vy + vh)) + vh * .5f, mil = kBinocularMil * s;
-    const float line = std::max(1.f, .8f * s);
+    const float line = std::max(1.f, .55f * s);
     const auto ink = IM_COL32(12, 14, 12, int(215 * (1 - .8f * g_sightEye.shade)));
     auto* dl = ImGui::GetBackgroundDrawList();
-    auto* font = ImGui::GetFont();
-    dl->AddLine({cx - 50 * mil, cy}, {cx + 50 * mil, cy}, ink, line);
-    dl->AddLine({cx, cy - 50 * mil}, {cx, cy + 50 * mil}, ink, line);
-    for (int m = -50; m <= 50; m += 5) {
+    // 30 mils to the sides and up, 15 down. A small mark every 5 and a large one every 10.
+    constexpr int side = 30, down = 15;
+    dl->AddLine({cx - side * mil, cy}, {cx + side * mil, cy}, ink, line);
+    dl->AddLine({cx, cy - side * mil}, {cx, cy + down * mil}, ink, line);
+    for (int m = -side; m <= side; m += 5) {
         if (!m) continue;
-        const bool large = m % 10 == 0;
-        const float tick = (large ? 2.2f : 1.1f) * mil, at = m * mil;
-        dl->AddLine({cx + at, cy - tick}, {cx + at, cy + (large ? tick : 0)}, ink, line);
-        dl->AddLine({cx - (large ? tick : 0), cy + at}, {cx + tick, cy + at}, ink, line);
-        if (!large) continue;
-        char text[8];
-        std::snprintf(text, sizeof text, "%d", std::abs(m));
-        const float size = 9.5f * s;
-        const ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0, text);
-        dl->AddText(font, size, {cx + at - box.x * .5f, cy + tick + .5f * s}, ink, text);
-        dl->AddText(font, size, {cx + tick + 2 * s, cy + at - box.y * .5f}, ink, text);
+        const float tick = (m % 10 ? .7f : 1.4f) * mil, at = m * mil;
+        dl->AddLine({cx + at, cy - tick}, {cx + at, cy + tick}, ink, line);
+        if (m <= down) dl->AddLine({cx - tick, cy + at}, {cx + tick, cy + at}, ink, line);
     }
 }
 

@@ -101,7 +101,7 @@ GLuint g_glideVao  = 0;
 GLuint g_glideVbo  = 0;
 GLuint g_lfbProg   = 0;
 GLuint g_sightProg = 0;
-GLint  g_uSightCenter = -1, g_uSightRadius = -1, g_uSightEye = -1, g_uSightShade = -1, g_uSightAspect = -1;
+GLint  g_uSightCenter = -1, g_uSightRadius = -1, g_uSightEye = -1, g_uSightShade = -1, g_uSightSoft = -1;
 GLuint g_lfbTex    = 0;
 
 // M1IP / M1A2 TIS thermal post-process resolve FBO & shader
@@ -382,21 +382,21 @@ void main() {
 static const char* kSightFS = R"GLSL(
 #version 330 core
 uniform vec2  uCenter;  // window px
-uniform float uRadius;  // window px, half the height
-uniform float uAspect;  // width to height
+uniform float uRadius;  // window px
+uniform float uSoft;    // width of a soft edge, share of the radius. 0: the sharp field stop of the gunner's sight
 uniform vec2  uEye;     // eye offset, window px (GL y up)
 uniform float uShade;   // 0..1
 out vec4 FragColor;
 void main() {
-    vec2 p = (gl_FragCoord.xy - uCenter) / vec2(uAspect, 1.0);
+    vec2 p = gl_FragCoord.xy - uCenter;
     float d = length(p) / uRadius;
-    float soft = max(2.0 / uRadius, 0.006);
+    float soft = max(max(2.0 / uRadius, 0.006), uSoft);
     float inside = 1.0 - smoothstep(1.0 - soft, 1.0, d);
-    float vig = 1.0 - 0.42 * smoothstep(0.62, 1.0, d);
+    float vig = uSoft > 0.0 ? 1.0 : 1.0 - 0.42 * smoothstep(0.62, 1.0, d);
     float pupil = length(p + uEye * 1.6) / uRadius;
     float dark = uShade * smoothstep(0.35, 1.05, pupil);
     float bright = inside * vig * (1.0 - dark);
-    float rim = (1.0 - inside) * exp(-pow((d - 1.035) / 0.022, 2.0)) * 0.07;
+    float rim = (1.0 - inside) * exp(-pow((d - 1.035) / 0.022, 2.0)) * (uSoft > 0.0 ? 0.0 : 0.07);
     FragColor = vec4(vec3(rim) * vec3(1.0, 0.95, 0.85), 1.0 - bright);
 }
 )GLSL";
@@ -559,7 +559,7 @@ static void EnsureGlideGLInit() {
     g_uSightCenter = gl::GetUniformLocation(g_sightProg, "uCenter");
     g_uSightRadius = gl::GetUniformLocation(g_sightProg, "uRadius");
     g_uSightEye    = gl::GetUniformLocation(g_sightProg, "uEye");
-    g_uSightAspect = gl::GetUniformLocation(g_sightProg, "uAspect");
+    g_uSightSoft = gl::GetUniformLocation(g_sightProg, "uSoft");
     g_uSightShade  = gl::GetUniformLocation(g_sightProg, "uShade");
 
     g_tisProg        = gl::BuildProgram(tis::kTisVS, tis::kTisFS, "ThermalTIS");
@@ -1102,7 +1102,7 @@ static void CompositeRealisticSight(bool lfbHasPixels) {
     gl::UseProgram(g_sightProg);
     gl::Uniform2f(g_uSightCenter, cx, cy);
     gl::Uniform1f(g_uSightRadius, kSightRadius * sy);
-    gl::Uniform1f(g_uSightAspect, 1.f);
+    gl::Uniform1f(g_uSightSoft, 0.f);
     gl::Uniform2f(g_uSightEye, eye.x * kSightRadius * sy, -eye.y * kSightRadius * sy);
     gl::Uniform1f(g_uSightShade, eye.shade);
     VideoDrawFullscreenQuad();
@@ -1171,7 +1171,7 @@ static void CompositeRealisticSight(bool lfbHasPixels) {
     glViewport(vx, vy, vw, vh);
 }
 
-// The commander's binoculars: one oval field in place of the stock figure eight. Of the stock layer only the
+// The commander's binoculars: one round field in place of the stock figure eight. Of the stock layer only the
 // messages along the top and the coloured mouse pointer stay.
 static void CompositeBinoculars(bool lfbHasPixels) {
     int vx, vy, vw, vh, winW = 0, winH = 0;
@@ -1179,7 +1179,7 @@ static void CompositeBinoculars(bool lfbHasPixels) {
     else VideoGetViewport(true, vx, vy, vw, vh);
     VideoGetWindowSize(winW, winH);
     if (vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 || !g_sightProg) return;
-    const float radius = kBinocularHigh * vh / 480.f;
+    const float radius = BinocularRadius(winW * 240.f / vh) * vh / 480.f;
     const SightEye eye = RealisticSightEye();
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -1189,7 +1189,7 @@ static void CompositeBinoculars(bool lfbHasPixels) {
     gl::UseProgram(g_sightProg);
     gl::Uniform2f(g_uSightCenter, vx + vw * .5f, vy + vh * .5f);
     gl::Uniform1f(g_uSightRadius, radius);
-    gl::Uniform1f(g_uSightAspect, kBinocularWide / kBinocularHigh);
+    gl::Uniform1f(g_uSightSoft, kBinocularSoft);
     gl::Uniform2f(g_uSightEye, eye.x * radius, -eye.y * radius);
     gl::Uniform1f(g_uSightShade, eye.shade);
     VideoDrawFullscreenQuad();

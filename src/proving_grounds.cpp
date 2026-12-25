@@ -1218,7 +1218,7 @@ void drawLabels(int height) {
         // Stock binoculars mask the top and bottom of the world pass.
         if (mem<int>(addr::g_CurrentView)==7) {
             auto inLens = [&](float u,float v) {
-                if (BinocularsActive()) return InBinoculars((u-vx-w*.5f)/sy,(v-top-h*.5f)/sy);
+                if (BinocularsActive()) return InBinoculars((u-vx-w*.5f)/sy,(v-top-h*.5f)/sy,w*.5f/sy);
                 return std::hypot(std::abs(u-vx-w*.5f)-140*sy,v-top-195*sy)<143*sy;
             };
             if (!inLens(x,y) || !inLens(box.l,box.t) || !inLens(box.r,box.t)) continue;

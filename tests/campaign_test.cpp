@@ -1990,7 +1990,8 @@ void checkSmoothSteps() {
         px=x; py=y;
     }
     assert(still>.2f && still<.6f && fast>still && fast<2.2f && rate<8);
-    assert(m1::InBinoculars(0,0) && m1::InBinoculars(270,0) && !m1::InBinoculars(0,210) && !m1::InBinoculars(230,150));
+    assert(m1::BinocularRadius(427)==400 && m1::BinocularRadius(573)==400 && m1::BinocularRadius(320)<320);
+    assert(m1::InBinoculars(0,0,427) && m1::InBinoculars(300,180,427) && !m1::InBinoculars(390,0,427) && !m1::InBinoculars(300,0,320));
 }
 void checkRanging() {
     using namespace m1::combat_ai;

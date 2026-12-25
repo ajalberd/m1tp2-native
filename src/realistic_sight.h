@@ -16,13 +16,16 @@ namespace m1 {
 constexpr float kSightStockRadius = 212.f; // stock eyepiece opening, 640x480 units (centre 320,240)
 constexpr float kSightRadius      = 262.f; // realistic eyepiece radius, 640x480 units
 
-// The commander's M22 7x50 binoculars, Z in the hatch view. The game already magnifies 7 times there. The real field
-// of 7.1 degrees at that power is a circle of 222. Both eyes together see it a little wider than high, as one oval.
+// The commander's M22 7x50 binoculars, Z in the hatch view. The game already magnifies 7 times there. One large
+// circle fills the screen and runs off its top and bottom, as with the eyes close to the eyepieces. Its soft edge
+// is a sixth of the radius. The field is about 12 degrees wide, the real glasses have 7.1.
 constexpr float kBinocularZoom   = 7.f;
-constexpr float kBinocularHigh   = 200.f; // half the height and half the width of the oval, 640x480 units
-constexpr float kBinocularWide   = 280.f;
-inline bool InBinoculars(float x, float y) { // from the centre, in the same units
-    return x * x / (kBinocularWide * kBinocularWide) + y * y / (kBinocularHigh * kBinocularHigh) < 1;
+constexpr float kBinocularSoft   = .16f;
+// Radius for a screen this wide from its centre, 640x480 units. Narrow screens still show the sides of the circle.
+inline float BinocularRadius(float halfWidth) { return std::fmax(200.f, std::fmin(400.f, halfWidth * .95f)); }
+inline bool InBinoculars(float x, float y, float halfWidth) { // the clear part. From the centre, in the same units
+    const float r = BinocularRadius(halfWidth) * (1 - kBinocularSoft * .6f);
+    return x * x + y * y < r * r;
 }
 constexpr float kBinocularMil    = 512.f * kBinocularZoom * 6.2831853f / 6400.f; // one mil in the same units
 bool BinocularsActive();                             // same option, view 7
