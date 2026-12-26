@@ -1006,7 +1006,7 @@ static void DrawQuickKeysWindow(int winW, int winH) {
         ImGui::Text("VIEWS:   F1=TC Pit | F2=Gnr Pit | F3=IVIS Map | F4=GPS Sight | F5=Aux | F6=VisBlk | F7=TC Hatch | F8=Chase");
         ImGui::Text("TANKS:   Shift+F1..F4 = Jump to Tank #1..#4 | F9/F10 = Prev/Next Vehicle (Shift = Platoon) | U=Action Camera");
         ImGui::Text("GUNNERY: 1=Sabot 2=HEAT 3=MPAT 4=STAFF 5=Coax | Space=Lase | Enter/LMB=Fire | T=Thermal | Z=10x X=3x");
-        ImGui::Text("DRIVE:   Arrows=Drive | A=AutoDrive | S=Stop | C/V/B=Speed | G=Gun->Hull | Shift+G=Hull->Gun");
+        ImGui::Text("DRIVE:   Arrows=Drive | A=AutoDrive, evades | S=Stop | C/V/B=Speed | G=Gun->Hull | Shift+G=Hull->Gun");
         ImGui::Text("PLATOON: F=Fire at Will | H=Hold Fire | Shift+W/L/C/V=Wedge/Line/Col/Vee | Bksp=Smoke Gren | /=Smoke Gen");
     }
 

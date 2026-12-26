@@ -1,22 +1,28 @@
 #include "evasion.h"
 #include "combat_ai.h"
 #include "common.h"
+#include "overlay_ui.h"
 #include "proving_grounds.h"
 #include "strongpoint.h"
 #include "threat.h"
 #include <unordered_map>
+#include <vector>
 
 namespace m1::evasion {
 namespace {
 struct Crew {
     Act act = Act::None;
     Point spot, post;        // where it goes, and where it stood
+    Point from, foe;         // the player's driver: where this leg began, and the middle of those who fire
+    bool back = false;       // the player's driver: reversing
     bool hasSpot = false, hasPost = false, answers = false, there = false;
-    int looks = 0, think = 0, flip = 0, seenShot = 0, rest = 0, restAfter = 0, smokeAfter = 0;
+    int looks = 0, think = 0, arrived = 0, flip = 0, seenShot = 0, rest = 0, restAfter = 0, smokeAfter = 0;
     float side = 1, angle = 30;
 };
 std::unordered_map<uint32_t, Crew> crews;
-struct Orders { int x, z, mode; uint32_t facing; } orders;
+struct Orders { int x, z, mode, pause; uint32_t facing; } orders;
+uint32_t autoId = 0; // the player's tank while its driver has it
+struct Threat { Point at; float height; };
 int lastTick = 0;
 uint32_t dice = 0x2545F491u;
 
@@ -49,7 +55,8 @@ bool taken(uint32_t p, Point to) {
     return false;
 }
 // The nearest place the shooter cannot see. On an attack only what lies ahead counts.
-bool cover(uint32_t p, Point me, Point threat, float threatHeight, const Point* ahead, Point& out) {
+bool cover(uint32_t p, Point me, const std::vector<Threat>& threats, const Point* ahead, Point& out) {
+    const Point threat = threats[0].at;
     float best = 1e9f;
     const float start = float(roll(360)) * .0174532925f;
     for (float radius : {35.f, 65.f, 100.f, kReach}) {
@@ -62,7 +69,9 @@ bool cover(uint32_t p, Point me, Point threat, float threatHeight, const Point* 
             }
             // Turning away shows the side for longer than a few metres more in reverse.
             const float cost = radius + 25 * std::abs(std::sin(std::atan2(to.x - me.x, to.z - me.z) - std::atan2(threat.x - me.x, threat.z - me.z)));
-            if (cost >= best || !open(me, to) || taken(p, to) || threat::clear({threat.x, threat.z}, threatHeight, {to.x, to.z}, threat::ground({to.x, to.z}) + 2.2f)) continue;
+            if (cost >= best || !open(me, to) || taken(p, to) ||
+                std::any_of(threats.begin(), threats.end(), [&](const Threat& e) {
+                    return threat::clear({e.at.x, e.at.z}, e.height, {to.x, to.z}, threat::ground({to.x, to.z}) + 2.2f); })) continue;
             best = cost;
             out = to;
         }
@@ -70,6 +79,27 @@ bool cover(uint32_t p, Point me, Point threat, float threatHeight, const Point* 
     }
     return false;
 }
+// Whoever fired at the player lately. The first one is the latest.
+std::vector<Threat> shooters(uint32_t p, uint32_t latest) {
+    const auto place = [](uint32_t o) { return Threat{at(o), mem<int>(o + 0x44) / 256.f + 2.5f}; };
+    std::vector<Threat> all{place(latest)};
+    if (mem<uint32_t>(p) != autoId) return all;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n && all.size() < 6; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || o == latest || mem<int>(o + 0x38) != 1 || mem<uint32_t>(o + 0x88) != autoId) continue;
+        const auto td = data(o);
+        const int* fired = threat::fired(mem<uint32_t>(o));
+        if (td && mem<uint8_t>(td + 0x30) && fired && now() - *fired < 3000) all.push_back(place(o));
+    }
+    return all;
+}
+// The place in the orders the tank follows now, and whether there is any way left to go.
+// Without waypoints the game leaves a tank under manual control (0x22), with an order of its own.
+bool manual(uint32_t p) { return mem<int>(p + 0x294) == 0x22; }
+uint32_t orderOf(uint32_t p) { return manual(p) ? p + 0x3a8 : p + 0x2a0 + 0x2c * uint32_t(std::clamp(mem<int>(p + 0x290), 0, 5)); }
+Point ordered(uint32_t p) { const auto o = orderOf(p); return {mem<int>(o) / 256.f, mem<int>(o + 4) / 256.f}; }
+bool routed(uint32_t p) { return mem<int>(p + 0x28c) > 0 && !manual(p) && apart(at(p), ordered(p)) > 60; }
 void go(uint32_t p, uint32_t td, Point to, int gear) {
     mem<int>(p + 0x8c) = int(to.x * 256);
     mem<int>(p + 0x94) = int(to.z * 256);
@@ -79,21 +109,49 @@ void go(uint32_t p, uint32_t td, Point to, int gear) {
 } // namespace
 
 bool active() { return g_cfg.realisticCombatAI && !(range::active() && range::protectsTargets()); }
-void reset() { crews.clear(); }
+void reset() { crews.clear(); autoId = 0; }
+
+void autoDrive(uint32_t p) {
+    const auto td = valid(p) ? data(p) : 0;
+    if (!td || !g_cfg.realisticCombatAI) return;
+    autoId = mem<uint32_t>(p);
+    crews.erase(autoId);
+    // A tank that was halted keeps Stop (3) in its order and would sit there with a waypoint ahead of it.
+    if (auto& speed = mem<int>(orderOf(p) + 0x28); routed(p) && speed <= 3) speed = 5;
+    const auto* alarm = threat::of(autoId);
+    const bool fire = alarm && now() - alarm->last < kQuiet, route = routed(p);
+    if (mem<int>(td + 0x24) == -1) OverlayShowToast("Your driver is out of action.", 2500);
+    else if (mem<uint32_t>(td + 0xb4) & 3) OverlayShowToast("Driver: we can't move.", 2500);
+    else OverlayShowToast(route ? fire ? "Driver: moving out, weaving!" : "Driver: moving out." :
+                          fire ? "Driver: getting us out of here!" : "Driver: no waypoints. Holding here until we take fire.", 3000);
+    if (route) strongpoint::moveOut(autoId);
+    LogPrintf("[EVADE] t=%d Auto Drive: %s, %s\n", now(), route ? "has a route" : "no route", fire ? "under fire" : "quiet");
+}
+
+void playerDrives() {
+    if (!autoId) return;
+    LogPrintf("[EVADE] t=%d The player drives himself\n", now());
+    crews.erase(autoId);
+    autoId = 0;
+}
 
 bool begin(uint32_t p) {
     const int t = now();
     if (t < lastTick) reset(); // a new battle
     lastTick = t;
-    if (!active() || !valid(p) || mem<int>(p + 0x38) != 1) return false;
+    if (!valid(p) || mem<int>(p + 0x38) != 1) return false;
     const auto id = mem<uint32_t>(p);
+    if (id == autoId && id != mem<uint32_t>(addr::g_PlayerVehicleId)) playerDrives(); // he has another tank now
+    const bool mine = id == autoId && id && g_cfg.realisticCombatAI; // the player's tank, and he pressed A
+    if (!mine && !active()) return false;
     const auto* alarm = threat::of(id);
     auto it = crews.find(id);
     if (!alarm && it == crews.end()) return false;
+    if (mine && alarm && t - alarm->last < kQuiet) strongpoint::moveOut(id);
     const auto td = data(p);
     const int unit = mem<int>(p + 0x74);
     const bool armor = (unit >= 27 && unit <= 35) || (unit >= 80 && unit <= 87) || unit == 41;
-    if (!td || !armor || !mem<uint8_t>(td + 0x30) || (mem<uint32_t>(td + 0x30) & 0xc000) != 0x4000 || id == mem<uint32_t>(addr::g_PlayerVehicleId) ||
+    if (!td || !mem<uint8_t>(td + 0x30) || (!mine && (!armor || (mem<uint32_t>(td + 0x30) & 0xc000) != 0x4000 || id == mem<uint32_t>(addr::g_PlayerVehicleId))) ||
         id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff) || mem<int>(td + 0x18) == 5 || mem<int>(td + 0x24) == -1 ||
         (mem<uint32_t>(td + 0xb4) & 3) || strongpoint::held(id)) {
         if (it != crews.end()) crews.erase(it);
@@ -124,15 +182,17 @@ bool begin(uint32_t p) {
         // A glimpse is not a fight: it has to see the shooter for three looks before it settles down to answer.
         c.looks = valid(shooter) && CombatAICanAnswer(p, shooter) ? c.looks + 1 : 0;
         s.answers = c.answers = c.looks >= (c.act == Act::None ? 1 : 3) || (c.answers && c.looks > 0);
-        const bool keeps = c.act == Act::Cover && c.hasSpot && since < kQuiet && (!c.answers || !c.there);
+        // His own driver leaves good cover only when a round finds them there.
+        const bool keeps = c.act == Act::Cover && c.hasSpot && since < kQuiet &&
+                           (mine ? !c.there || alarm->last < c.arrived + 100 : !c.answers || !c.there);
         Act next = keeps ? Act::Cover : Act::None;
-        if (!keeps && s.shots && since <= kNerve) {
+        if (!keeps && s.shots && since <= (mine ? kQuiet : kNerve)) {
             s.cover = false;
-            if (!s.answers && (!advancing || s.shots > 1) && t >= c.restAfter && valid(shooter)) {
-                s.cover = cover(p, me, threat, mem<int>(shooter + 0x44) / 256.f + 2.5f, advancing ? &goal : nullptr, c.spot);
+            if ((!s.answers || (mine && !advancing)) && (mine || !advancing || s.shots > 1) && t >= c.restAfter && valid(shooter)) {
+                s.cover = cover(p, me, shooters(p, shooter), advancing ? &goal : nullptr, c.spot);
                 if (!s.cover) c.restAfter = t + 800; // no use looking every second
             }
-            next = decide(s);
+            next = mine ? decideAuto(s) : decide(s);
             if (next == Act::Cover) { c.hasSpot = true; c.there = false; c.rest = 0; }
         }
         if (next == Act::Shift && c.act != Act::Shift) c.hasSpot = false;
@@ -141,20 +201,32 @@ bool begin(uint32_t p) {
             LogPrintf("[EVADE] t=%d %08X unit=%d %s: %d rounds, last %.1f s ago from %.0f m, %s, %s\n", t, id, unit, name(next), s.shots,
                       std::min(since, 99999) / 100., apart(me, threat), s.answers ? "can answer" : "cannot answer", advancing ? "advancing" : "halted");
         c.act = next;
-        if (!s.answers && next != Act::None && since < 200 && t >= c.smokeAfter) {
+        // The player fires his own smoke.
+        if (!mine && !s.answers && next != Act::None && since < 200 && t >= c.smokeAfter) {
             c.smokeAfter = t + 3000;
             if (roll(100) < (s.hit ? 70 : 45)) CombatAISmoke(p);
         }
     }
 
-    orders = {mem<int>(p + 0x8c), mem<int>(p + 0x94), mem<int>(td + 0x14), mem<uint32_t>(p + 0x98)};
+    const auto shooter = [&] { return alarm ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(alarm->shooter) : 0u; };
+    orders = {mem<int>(p + 0x8c), mem<int>(p + 0x94), mem<int>(td + 0x14), mem<int>(td + 0xe4), mem<uint32_t>(p + 0x98)};
     const auto face = [&](Point to) {
         mem<uint32_t>(p + 0x98) = uint32_t(int64_t(std::atan2(double(me.x - to.x), double(me.z - to.z)) * (4294967296. / 6.283185307179586)));
     };
     // A crew that can answer keeps its halts to fire.
-    const bool firing = (mem<int>(td + 0x14) & 0x80) || mem<int>(td + 0xe4) > t;
+    const bool firing = !mine && (mem<int>(td + 0x14) & 0x80) || mem<int>(td + 0xe4) > t;
+    if (mine && c.act != Act::None) mem<int>(td + 0xe4) = std::min(orders.pause, t); // no stop at a waypoint now
     switch (c.act) {
     case Act::None:
+        if (mine && c.hasPost && !advancing) { // quiet again: this is where he stands now, not where they had the range
+            if (apart(ordered(p), c.post) < 60) {
+                const auto o = orderOf(p);
+                mem<int>(o) = mem<int>(p + 0x8c) = mem<int>(p + 0x40);
+                mem<int>(o + 4) = mem<int>(p + 0x94) = mem<int>(p + 0x48);
+            }
+            c.hasPost = false;
+            return false;
+        }
         if (c.hasPost && !advancing) { // back to where it was told to stand
             if (apart(me, c.post) < 12) c.hasPost = false;
             else if (!firing) { go(p, td, c.post, 2); return true; }
@@ -180,6 +252,7 @@ bool begin(uint32_t p) {
     case Act::Cover:
         if (!c.there && apart(me, c.spot) < 10) {
             c.there = true;
+            c.arrived = t;
             c.rest = t + 500 + roll(500);
         }
         if (c.there && advancing && t > c.rest) { // on an attack it only takes breath there
@@ -189,9 +262,41 @@ bool begin(uint32_t p) {
             return false;
         }
         if (c.there) { go(p, td, me, 0); face(threat); }
+        else if (mine && ((c.spot.x - me.x) * (threat.x - me.x) + (c.spot.z - me.z) * (threat.z - me.z)) < -.17f * apart(me, c.spot) * apart(me, threat))
+            go(p, td, backTo(me, c.spot), 3); // behind him: in reverse, the front stays to them
         else go(p, td, c.spot, 3);
         return true;
     case Act::Shift:
+        if (mine) {
+            if (!c.hasSpot || apart(me, c.from) > kDash - 6 || t >= c.flip) {
+                c.hasSpot = false;
+                // The front goes to the middle of all who fire at them.
+                c.foe = threat;
+                if (const auto from = valid(shooter()) ? shooters(p, shooter()) : std::vector<Threat>{}; !from.empty()) {
+                    c.foe = {};
+                    for (const auto& e : from) { c.foe.x += e.at.x / float(from.size()); c.foe.z += e.at.z / float(from.size()); }
+                }
+                for (int i = 0; i < 4 && !c.hasSpot; ++i) {
+                    if (i < 2) c.side = -c.side;
+                    else { c.back = !c.back; c.side = i == 3 ? -c.side : c.side; }
+                    bool back = c.back;
+                    const Point to = dodge(me, c.post, c.foe, c.side, back);
+                    if (i < 2) c.back = back;
+                    if (open(me, to) && !taken(p, to)) { c.spot = to; c.from = me; c.hasSpot = true; }
+                }
+                c.flip = t + 1200; // stuck behind something
+                if (!c.hasSpot) return false;
+            }
+            // Each leg is a direction, not a place: at speed he would swing wide around a point beside him.
+            const float d = std::max(apart(c.from, c.spot), 1.f), dx = (c.spot.x - c.from.x) / d, dz = (c.spot.z - c.from.z) / d;
+            if (c.back && mem<int>(p + 0x70) > 0) { // it begins once he backs up
+                c.from = me;
+                c.spot = {me.x + dx * d, me.z + dz * d};
+            }
+            const float lead = c.back ? kBackStep : open(me, {me.x + dx * 90, me.z + dz * 90}) ? 90.f : std::max(kDash - apart(me, c.from), 12.f);
+            go(p, td, {me.x + dx * lead, me.z + dz * lead}, 3);
+            return true;
+        }
         if (firing && c.answers) return false;
         if (!c.hasSpot || apart(me, c.spot) < 10) {
             if (c.hasSpot && c.answers) { c.act = Act::None; c.hasSpot = false; c.hasPost = false; return false; } // shoots from here
@@ -218,6 +323,7 @@ void end(uint32_t p) {
     mem<int>(p + 0x8c) = orders.x;
     mem<int>(p + 0x94) = orders.z;
     mem<int>(td + 0x14) = orders.mode;
+    mem<int>(td + 0xe4) = std::max(orders.pause, mem<int>(td + 0xe4));
     mem<uint32_t>(p + 0x98) = orders.facing;
 }
 } // namespace m1::evasion

@@ -43,6 +43,7 @@ What each part of the mod does and which game code it touches. The addresses are
 - **Tanks under fire** (`src/evasion.cpp`, `src/threat.cpp`): a round that missed by a metre changed nothing, and a hit only fired the smoke grenades. Enemy armor now notices main gun rounds and autocannon fire that passes within 14 m, a missile launched at it, and hits on a neighbor.
   - A crew that sees the shooter and can reach it fights as before. Halted, it changes position when you have its range.
   - A crew that cannot answer, at night or at long range, does not sit still. On an attack it weaves toward its objective and uses cover on the way. Halted, it moves out of your sight and comes back when it is quiet. It may also fire smoke.
+  - **Your own driver after Auto Drive (`A`)** does the same for you, and sets off at once. With waypoints he weaves toward the next one under fire. Without any he backs into cover within 150 m that hides you from everyone who fired at you, or keeps moving around the spot with the front armor to them. Quiet for 25 seconds, he stops where he is. He only does this after you press `A`. `W`, `S`, `N` or the arrows give you the controls back. Your smoke stays yours.
   - Dug-in tanks stay in their positions. On the range, clear **Invincible targets** to see this.
 - **Your platoon at the start**: the game worked out the first heading for halted tanks half a circle wrong, so they turned their rear to the enemy in the first seconds of a battle. Both sides keep their front to it now.
 - **MPAT airburst**: load MPAT with **3**, set the fuze with **8**. In Air mode the round bursts when it passes an aircraft within 16 m. Within 5 m that counts as a hit, and the chance falls to none at 15 m. The gunner's sight (F4) shows **MPAT-A** instead of MPAT while the fuze is on Air. The burst never worked before.
@@ -151,7 +152,7 @@ What each part of the mod does and which game code it touches. The addresses are
 
 **W** and **S** step the throttle one notch per press through reverse, stop, 1/3, 2/3 and full, like the up and down arrows. **N** stops the tank and **Y** switches thermal between white-hot and black-hot, which used to be on S and W. **Shift+S** still stops the platoon and **Shift+W** still forms a wedge. The map view keeps the original keys.
 
-In single player, direct speed keys and vehicle stop take manual control like the arrow keys. Select Auto Drive to resume the original route. A stopped tank still takes time to brake. The input queue keeps a second key in the same frame from overwriting a movement command.
+In single player, direct speed keys and vehicle stop take manual control like the arrow keys. Select Auto Drive to resume the original route. Before, a tank that had been halted ignored it. A stopped tank still takes time to brake. The input queue keeps a second key in the same frame from overwriting a movement command.
 
 ## Source files
 

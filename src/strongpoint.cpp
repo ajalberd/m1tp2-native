@@ -504,6 +504,10 @@ void ordered(uint32_t vehicle,unsigned order) {
         release();
 }
 
+void moveOut(uint32_t id) {
+    if (std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.own && h.id==id; })) release();
+}
+
 bool held(uint32_t id) {
     return std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.id==id; });
 }

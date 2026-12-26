@@ -251,6 +251,7 @@ bool holdsFire(uint32_t unit);
 void firedOn(float x,float z);
 // True for a unit in prepared cover, which stays where it is.
 bool hold(uint32_t unit);
+void moveOut(uint32_t id); // the player told his driver to go: his platoon is no longer tied to its positions
 bool held(uint32_t id); // the same question without the move
 void bunkerStruck(uint32_t shelter,bool light=false);
 // Enemy posts whose bunkers were all destroyed in the battle that just ended.

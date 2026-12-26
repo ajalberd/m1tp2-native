@@ -2198,6 +2198,30 @@ static void checkUnderFire() {
     s.answers=true; s.sinceShot=700; assert(decide(s)==Act::None);
     s.answers=false; s.sinceShot=kNerve+1; assert(decide(s)==Act::None);
     s.sinceShot=10; s.dugIn=true; assert(decide(s)==Act::None);
+    // The player's driver after Auto Drive: gone at the first round, whatever the gunner can do.
+    s={}; assert(decideAuto(s)==Act::None);
+    s.sinceShot=10; s.shots=1; s.answers=true; assert(decideAuto(s)==Act::Shift);
+    s.cover=true; assert(decideAuto(s)==Act::Cover);
+    s.advancing=true; assert(decideAuto(s)==Act::Weave);
+    s.answers=false; assert(decideAuto(s)==Act::Cover);
+    s.sinceShot=kQuiet+1; assert(decideAuto(s)==Act::None);
+    { // In the open he stays around his post, never drives at them for long and never far to a side.
+        const evasion::Point post{0,0}, foe{0,-800};
+        evasion::Point me=post;
+        bool back=false; float side=1, closest=1e9f, widest=0;
+        for (int i=0;i<60;++i) {
+            side=-side;
+            const bool was=back;
+            const auto to=dodge(me,post,foe,side,back);
+            assert(evasion::apart(me,to)<45.7f && (to.z>me.z)==back && (i==0 || was!=back || std::abs(to.z)<120));
+            me=to; closest=std::min(closest,evasion::apart(me,foe)); widest=std::max(widest,evasion::apart(me,post));
+        }
+        assert(closest>680 && widest<120);
+        bool reverse=false;
+        dodge({0,-660},{0,-660},foe,1,reverse); assert(reverse); // too close already
+        const auto step=backTo({0,0},{0,100});
+        assert(std::abs(step.z-kBackStep)<.01f && backTo({0,0},{0,20}).z==20);
+    }
     // A weave always closes in on the objective.
     evasion::Point at{0,0};
     const evasion::Point goal{800,-1500};

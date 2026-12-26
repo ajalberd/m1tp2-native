@@ -891,7 +891,7 @@ void onFrame() {
         }
     // M1TP2_RANGE_PRESS=T,WheelUp,Look30: one a second from 2 s, keys and the wheel through the whole input path.
     static unsigned pressed=0;
-    char presses[64]{};
+    char presses[256]{};
     if (elapsed<20) pressed=0;
     if (automated() && elapsed>=200+100*pressed && GetEnvironmentVariableA("M1TP2_RANGE_PRESS",presses,sizeof presses)) {
         const char* name=std::strtok(presses,",");
@@ -904,6 +904,10 @@ void onFrame() {
         if (name && !std::strncmp(name,"Wheel",5)) {
             SDL_Event e{}; e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.y=name[5]=='U'?1.f:-1.f;
             SDL_PushEvent(&e);
+        } else if (name && !std::strncmp(name,"Route",5) && me) { // a waypoint 900 m ahead
+            const auto post=reinterpret_cast<void(__cdecl*)(uint32_t,int,int,int)>(0x4195A0);
+            post(mem<uint32_t>(me),0x23,0,0);
+            post(mem<uint32_t>(me),0x36,mem<int>(me+0x40),mem<int>(me+0x48)-900*256);
         } else if (name && !std::strncmp(name,"Look",4) && me && tankData(me)) {
             const auto by=unsigned(int(std::atoi(name+4)*11930464.7));
             mem<unsigned>(tankData(me)+0x128)+=by;

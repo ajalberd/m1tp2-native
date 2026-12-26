@@ -41,8 +41,37 @@ inline Point leg(Point at, Point goal, float degrees, float metres) {
     const float c = std::cos(a), s = std::sin(a);
     return {at.x + (dx * c - dz * s) * metres, at.z + (dx * s + dz * c) * metres};
 }
+// The player's own tank after Auto Drive (A). He told the driver to get them out of there, so the driver does not wait
+// for the gunner to settle it, and with nowhere to hide he keeps moving.
+inline Act decideAuto(const Situation& s) {
+    if (s.shots <= 0 || s.sinceShot > kQuiet) return Act::None;
+    if (s.advancing) return s.cover && !s.answers ? Act::Cover : Act::Weave;
+    return s.cover ? Act::Cover : Act::Shift;
+}
+// The next move of a tank that has to stay around `post` in the open. Two or three slanted dashes ahead, then slanted
+// back in reverse, which the stock driver does by himself for a goal close behind. The front stays to the threat.
+constexpr float kDash = 42, kRoom = 45; // metres. He turns round for a goal more than 45.7 m behind
+inline Point dodge(Point at, Point post, Point threat, float side, bool& back) {
+    const float d = apart(at, threat);
+    if (d < 1) return at;
+    const float dx = (threat.x - at.x) / d, dz = (threat.z - at.z) / d;
+    const float ahead = (at.x - post.x) * dx + (at.z - post.z) * dz;
+    if (ahead > kRoom || d < 150) back = true;
+    else if (ahead < 5) back = false;
+    const float a = side * (back ? 160.f : 36.f) * .0174532925f, c = std::cos(a), s = std::sin(a);
+    return {at.x + (dx * c - dz * s) * kDash, at.z + (dx * s + dz * c) * kDash};
+}
+// Where to steer for a place behind him, so that he backs up to it: the stock driver turns round for anything farther.
+constexpr float kBackStep = 38;
+inline Point backTo(Point at, Point to) {
+    const float d = apart(at, to);
+    return d <= kBackStep ? to : Point{at.x + (to.x - at.x) / d * kBackStep, at.z + (to.z - at.z) / d * kBackStep};
+}
 constexpr float kReach = 150; // how far it goes for cover
 
+// The player pressed A. Holds until he drives himself, changes tank or a new battle begins.
+void autoDrive(uint32_t p);
+void playerDrives(); // he took the controls
 bool active();
 // Around the stock movement of one vehicle. begin() changes its goal for this frame, end() puts the orders back.
 bool begin(uint32_t p);
