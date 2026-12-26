@@ -1114,14 +1114,15 @@ static bool HasWeaponReach(const uint8_t* td, uint32_t dmg, const uint8_t* shoot
     return false;
 }
 
-// Chance per look that an enemy crew sees a ground vehicle at this distance in the present light.
 bool CombatAIDark() { return CombatAIActive() && CurrentOpforLowVis() > .5f; }
-static float NightSight(double metres, bool moves, bool fired) {
+// Chance per look that this crew sees a ground vehicle at this distance in the present light.
+static float NightSight(const uint8_t* observer, double metres) { // a tank that has just fired
+    const uint8_t* own = *reinterpret_cast<const uint8_t* const*>(observer + 0x288);
     combat_ai::NightSpotContext ctx{};
     ctx.lowVisFactor = CombatAIActive() ? CurrentOpforLowVis() : 0.f;
-    ctx.observerIsOpfor = true;
-    ctx.targetMoving = moves;
-    ctx.targetJustFired = fired;
+    ctx.observerIsOpfor = ValidPtr(own) && (*reinterpret_cast<const uint32_t*>(own + 0x30) & 0xc000u) == 0x4000u; // ours have thermal sights
+    ctx.targetJustFired = true;
+    ctx.thermalM = combat_ai::ThermalReachM(*reinterpret_cast<const int32_t*>(observer + 0x74));
     ctx.distM = float(metres);
     return combat_ai::OpforNightSpotChance(ctx);
 }
@@ -1212,7 +1213,7 @@ extern "C" void __cdecl ApplyHitSmokeEntry(void* veh, int32_t mode, uint32_t pro
         c.cantSeeShooter = !losClear && !recentlySpotted && (targetId != shooterId);
         // At night a clear line of sight is not enough: the crew has no idea what hit it.
         if (side == 0x4000u && targetId != shooterId &&
-            NightSight(std::hypot(double(sx - vx), double(sz - vz)) / 256., false, true) <= 0.f) {
+            NightSight(v, std::hypot(double(sx - vx), double(sz - vz)) / 256.) <= 0.f) {
             c.cantSeeShooter = true;
             c.knowsShooter = false;
         }
@@ -1274,7 +1275,7 @@ bool CombatAICanAnswer(uint32_t p, uint32_t shooter) {
     const double d = std::hypot(dx, dz);
     if (!HasWeaponReach(td, mem<uint32_t>(uint32_t(reinterpret_cast<uintptr_t>(td)) + 0xb4), sTd, int32_t(d))) return false;
     if (mem<uint32_t>(p + 0x88) == mem<uint32_t>(shooter)) return true;
-    return CoverHasLineOfSight(v, s, mem<int32_t>(shooter), mem<int32_t>(shooter + 0x38)) && NightSight(d / 256., false, true) > .12f;
+    return CoverHasLineOfSight(v, s, mem<int32_t>(shooter), mem<int32_t>(shooter + 0x38)) && NightSight(v, d / 256.) > .12f;
 }
 void CombatAISmoke(uint32_t p) {
     const auto td = mem<uint32_t>(p + 0x288);

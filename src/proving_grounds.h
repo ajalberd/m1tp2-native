@@ -140,8 +140,9 @@ struct Setup : Group {
     bool valid() const {
         return Group::valid() && !isFriendly(enemy) && groups.size() <= maxGroups &&
                std::all_of(groups.begin(),groups.end(),[](const Group& g){ return g.valid(); }) &&
-               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u) && encode().size() <= maxText;
+               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u) && fits();
     }
+    bool fits() const { return encode().size() <= maxText; }
     std::string encode() const {
         char buf[128];
         std::snprintf(buf, sizeof buf, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",

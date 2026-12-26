@@ -109,6 +109,7 @@ struct Lock {
         return foe && now >= nextShot && now - since >= hold;
     }
 };
+void reset(); // a new battle
 // The crew has noticed this aircraft. Always true for observers that another PC flies.
 bool noticed(uint32_t observer, uint32_t target);
 // Where to look for a contact from: closer each time, from a new side, but not on top of it.

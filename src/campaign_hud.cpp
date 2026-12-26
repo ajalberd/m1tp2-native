@@ -411,7 +411,7 @@ int __cdecl Hook_CampaignMainLoop(void* camp) {
     int res = reinterpret_cast<CampMainLoopFn>(addr::CampaignMainLoop)(camp);
     if (campaign_worker::active()) LogPrintf("[AUTOPILOT] Campaign loop returned %d\n", res);
     crew::reset();
-    deploy::reset();
+    deploy::leave();
     dynamic::onCampaignLeave();
     g_activeCampaign = nullptr;
     g_flankEvent = {};
@@ -444,7 +444,7 @@ void CampaignEndLanHost() {
     g_activeCampaign = nullptr;
     g_flankEvent = {};
     crew::reset();
-    deploy::reset();
+    deploy::leave();
     dynamic::onCampaignLeave();
     CampaignDirectorReset();
 }

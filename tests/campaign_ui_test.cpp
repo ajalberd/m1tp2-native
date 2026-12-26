@@ -400,6 +400,15 @@ int main(int argc, char** argv) {
         assert(s.ways[0].x == 9 && s.ways[0].z == 2 && s.distance == 12);
         click(9,2,1);
         assert(s.ways.size() == 1 && s.ways[0].x == -7);
+        move(-7,-4); // taken away while it is being dragged
+        io.AddMouseButtonEvent(0,true); step();
+        move(-6,-4);
+        io.AddMouseButtonEvent(1,true); step();
+        assert(s.ways.empty());
+        io.AddMouseButtonEvent(1,false); step();
+        move(-3,-4);
+        io.AddMouseButtonEvent(0,false); step();
+        assert(s.ways.empty() && s.distance == 12);
         s.enemy = 14; s.count = 1; s.move = range::Hold; s.ways.clear(); // a bunker stays
         click(6,5,1);
         assert(s.ways.empty() && s.move == range::Hold);

@@ -22,6 +22,8 @@ constexpr float kLow = 7, kHighest = 75; // above the ground
 constexpr float kNever = 1000;          // never closer than this to a target that can shoot back
 constexpr float kGun = 1700, kRocket = 2700, kPassEnds = 1200;
 constexpr float kFlash = 4200;          // metres at which a muzzle flash shows at night
+constexpr float kFlashNear = 60;       // metres a target may move and still be hit by fire at its flash
+constexpr float kDarkSight = 1300;     // metres at which a Mi-24 sees a tank in the dark
 constexpr int kFlashLasts = 900;        // ticks the crew remembers the place
 constexpr int kGrace = 4500; // ticks from finding an attacking player to the first shot
 constexpr int kAttackLimit = 1100, kRunLimit = 5500, kMoveLimit = 8000, kGuideLimit = 3200;

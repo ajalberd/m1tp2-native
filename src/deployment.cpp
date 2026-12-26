@@ -218,9 +218,12 @@ int slotOf(int index) {
 }
 void reset() {
     active=15;
-    want=initial; // the crews of a battle that never came don't carry over to another campaign
     spawned=kept=false;
     for (int s=0;s<4;s++) spawnSlot[s]=hulls[s]=s;
+}
+void leave() {
+    reset();
+    want=initial; // the crews of a battle that never came don't carry over to another campaign
 }
 void beforePostBattle(uint8_t* campaign) {
     kept=false;

@@ -122,7 +122,8 @@ unsigned deployed();
 void hullsAssigned(const int hull[4]);
 // Real slot (0..3) of the vehicle at spawn position `index`, or -1.
 int slotOf(int index);
-void reset();
+void reset(); // a new battle, what was asked for it stays
+void leave(); // the campaign is over, and so is what was asked for the next battle
 void beforePostBattle(uint8_t* campaign);
 void afterPostBattle(uint8_t* campaign);
 // Automated range fixture: checks the debrief table and the native

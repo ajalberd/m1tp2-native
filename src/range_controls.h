@@ -56,10 +56,12 @@ inline void map(Setup& s,int& selected,float size) {
             if (std::hypot(p.x-mouse.x,p.y-mouse.y)<em*.7f) hit = i;
         }
         const Group before = g;
+        dragging = point = -1; // the numbers of the waypoints change
         if (hit>=0) g.ways.erase(g.ways.begin()+hit);
         else if (g.ways.size()<maxWays && std::hypot(to.x,to.z)<=reach) { g.ways.push_back(to); g.move = Route; g.cover = 0; }
         if (!s.valid()) g = before; // no room left in the setup
     }
+    if (dragging>=0 && point>=int(s.force(dragging).ways.size())) dragging = point = -1;
     if (dragging>=0 && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left,2)) {
         auto& g = s.force(dragging);
         float dx = mouse.x-mid.x,dy = mid.y-mouse.y;
@@ -167,8 +169,7 @@ inline int add(Setup& s,Group g) {
 }
 } // namespace ui
 
-inline void controls(Setup& s) {
-    static int selected = 0;
+inline void edit(Setup& s,int& selected) {
     const float em = ImGui::GetFontSize(), gap = ImGui::GetStyle().ItemSpacing.x;
     const float left = ImGui::GetCursorPosX(), width = ImGui::GetContentRegionAvail().x;
     const float half = (width-gap*2)*.5f, label = em*5.4f;
@@ -328,5 +329,19 @@ inline void controls(Setup& s) {
     ImGui::Checkbox("Unlimited player ammo",&s.unlimited);
     ImGui::SameLine(column);
     ImGui::Checkbox("Enemy fire",&s.returnFire);
+}
+// A setup that no longer fits the saved line and the co-op message could not start. The last edit is taken back.
+inline void controls(Setup& s) {
+    static int selected = 0;
+    static double full = -10;
+    const Setup before = s;
+    edit(s,selected);
+    if (!s.fits() && before.fits()) {
+        s = before;
+        selected = std::clamp(selected,0,s.forces()-1);
+        full = ImGui::GetTime();
+    }
+    if (ImGui::GetTime()-full<5)
+        ImGui::TextColored({1,.76f,.53f,1},"No room for that. Remove a force or some waypoints first.");
 }
 } // namespace m1::range

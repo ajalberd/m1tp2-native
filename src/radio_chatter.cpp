@@ -12,6 +12,7 @@
 #include "tc_gun.h"
 #include "threat.h"
 #include "gunship.h"
+#include "helicopter.h"
 #include "evasion.h"
 #include "action_cam.h"
 #include "bailout.h"
@@ -1434,6 +1435,7 @@ void RadioOnMissionStart() {
     tactics::start();
     threat::reset();
     gunship::reset();
+    helicopter::reset();
     evasion::reset();
     crew::start();
     tc_gun::reset();

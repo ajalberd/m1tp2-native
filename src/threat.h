@@ -64,6 +64,8 @@ bool building(Point a, float ha, Point b, float hb); // a building or an oil tan
 // A round has left the barrel. It counts when it arrives.
 void shot(uint32_t shooterObject, int weapon, uint32_t yaw);
 void struck(uint32_t victimObject, uint32_t shooterId, int weapon);
+void flash(uint32_t shooterId); // fired on another PC
+void hear(uint32_t victimId, uint32_t shooterId, int delay, float x, float z, bool hit); // worked out on another PC
 const Alarm* of(uint32_t id);
 const int* fired(uint32_t id); // tick of its latest main gun round or missile
 void frame();

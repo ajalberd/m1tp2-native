@@ -2742,6 +2742,18 @@ int main(int argc,char** argv) {
         open.seats[3].occupied=netproto::OCC_GUEST;
         open.seats[1].status=open.seats[2].status=netproto::SEAT_DOWN;
         assert(!netproto::CanJoinBattle(open)); // the host's own tank does not count
+        coop::Near nearMiss{coop::Note::Near,0x02000001,0x01000002,150,1000,2000,0};
+        assert(nearMiss.valid());
+        nearMiss.delay=-1; assert(!nearMiss.valid()); nearMiss.delay=150;
+        nearMiss.x=NAN; assert(!nearMiss.valid()); nearMiss.x=1000;
+        nearMiss.shooter=nearMiss.victim; assert(!nearMiss.valid());
+        range::Setup wide; // seven forces with routes do not fit one message
+        wide.distance=50; wide.bearing=100; wide.enemy=4; wide.count=2; wide.move=range::Route;
+        wide.ways={{-30,-20},{-15,-40},{-40,-15},{-15,-15}};
+        for (int i=0;i<4;++i) wide.groups.push_back(static_cast<range::Group&>(wide));
+        assert(wide.fits() && wide.valid());
+        for (int i=0;i<2;++i) wide.groups.push_back({4,2,50,100,range::Attack});
+        assert(!wide.fits() && !wide.valid());
         coop::Burst b;
         b.weapon=52; b.x=b.z=1000*256; b.y=60*256;
         assert(b.valid());

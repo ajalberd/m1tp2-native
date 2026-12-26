@@ -27,6 +27,7 @@ struct Crew {
     bool reported = false;    // someone called the landing in
     int landed = 0, tries = 0, dodges = 0, looks = 0;
     int alarms = 0, side = 1, missileAt = 0, freeAt = 0, flash = -100000;
+    Point mark; // where the target was at the flash
     bool told = false;
 };
 std::unordered_map<uint32_t, Crew> crews;
@@ -406,7 +407,8 @@ bool blind(uint32_t p) { return CombatAIDark() && mem<uint32_t>(p + 0x74) == 66;
 bool marked(uint32_t p, uint32_t target) {
     if (!controls(p) || !blind(p)) return false;
     const auto& c = crews[mem<uint32_t>(p)];
-    return c.prey == target && now() - c.flash < kFlashLasts;
+    const auto o = find(target); // whoever moves off after the shot is not there any more
+    return c.prey == target && now() - c.flash < kFlashLasts && valid(o) && apart(at(o), c.mark) < kFlashNear;
 }
 
 void beam(int x, int y, int z, int* yaw, int* pitch) {
@@ -442,6 +444,7 @@ int weapon(uint32_t p, int chosen) {
     if (!ground) return chosen;
     if (blocked(p)) return -1;
     if (c.phase == Phase::Run) {
+        if (blind(p) && d > kDarkSight && !marked(p, c.prey)) return -1;
         if (r.gun && d < std::min(kGun, CombatAIWeaponReach(r.cannon) * 1.2f) && d > 50) return r.cannon;
         return r.rockets && d < kRocket && d > 300 ? kRockets : -1;
     }
@@ -484,7 +487,8 @@ void fly(uint32_t p) {
     auto& c = crews[id];
     const float dt = c.tick ? std::clamp(t - c.tick, 0, 20) / 100.f : 0;
     c.tick = t;
-    if (!r.missiles && !r.rockets && !r.gun) {
+    // In the dark a crew without a thermal sight cannot guide the missiles it has left.
+    if (!r.rockets && !r.gun && (!r.missiles || (blind(p) && !guiding(p)))) {
         LogPrintf("[GUNSHIP] t=%d %08X out of ammunition, leaves\n", t, id);
         mem<int>(p + 0x8c) = mem<int>(p + 0x9c);
         mem<int>(p + 0x94) = mem<int>(p + 0xa0);
@@ -511,7 +515,7 @@ void fly(uint32_t p) {
         const int type = mem<int>(prey + 0x38);
         if (type == 14) mem<uint32_t>(p + 0x88) = mem<uint32_t>(td + 0x68) = 0; // no use chasing a jet with the gun. duel() has the missiles
         if (type != 1 && type != 13) return;
-        c = {.missileAt = c.missileAt, .freeAt = c.freeAt, .flash = c.flash};
+        c = {.missileAt = c.missileAt, .freeAt = c.freeAt, .flash = c.flash, .mark = c.mark};
         c.prey = target;
         c.tick = c.seen = t;
         c.side = roll(2) ? 1 : -1;
@@ -535,8 +539,9 @@ void fly(uint32_t p) {
     const Point me = at(p), him = at(prey);
     const float range = apart(me, him);
     const bool dark = blind(p);
-    if (dark && t % 25 < 2 && flashed(p, prey)) c.flash = t;
-    const bool guess = dark && range > 1300; // it knows the place, not the target
+    if (dark && t % 25 < 2 && flashed(p, prey)) { c.flash = t; c.mark = him; }
+    const bool guess = dark && range > kDarkSight; // it knows the place, not the target
+    const Point aim = guess && c.flash > 0 ? c.mark : him;
     // Rounds that came close since the last look. Its own part of the fight decides what it does about them.
     const bool shotAt = alarm && alarm->within(30, t) && alarm->last > c.fired;
     if (shotAt) {
@@ -687,7 +692,8 @@ void fly(uint32_t p) {
             if (t - c.since < 1500) break;
             if (++c.looks < 2) { breakOff(false); break; } // tries from another side
             c.looks = 0;
-            c.flash = t; // nobody gives himself away, so rockets into the area it is
+            c.flash = t;
+            c.mark = him; // nobody gives himself away, so rockets into the area it is
         }
         const bool guns = r.rockets || r.gun, ready = r.missiles && !guess && c.missileAt <= t + 200 && (!guns || mem<int>(prey + 0x38) == 1);
         if (runsIn(ready, guns, armored, mateGuides, roll(100))) enter(id, c, Phase::Run);
@@ -736,12 +742,12 @@ void fly(uint32_t p) {
         state = Attacking;
         target = c.prey;
         if (!c.begun) { c.begun = true; c.ammo = r.total; }
-        const float aim = range > kRocket ? weave(t, id, 300.f) : 0; // steady once it can fire
-        push(p, me, him, 48, dt);
-        steer(p, td, hurry(me, {him.x + left.x * aim, him.z + left.z * aim}, 900), std::clamp(range * .016f, 18.f, 45.f));
+        const float off = range > kRocket ? weave(t, id, 300.f) : 0; // steady once it can fire
+        push(p, me, aim, 48, dt);
+        steer(p, td, hurry(me, {aim.x + left.x * off, aim.z + left.z * off}, 900), std::clamp(range * .016f, 18.f, 45.f));
         if (range < kRocket && nextShot > t + 15) nextShot = t + 15;
         const bool drawsFire = shotAt && range < 2300;
-        if (range < kPassEnds || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);
+        if (range < kPassEnds || apart(me, aim) < kPassEnds * .8f || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);
         break;
     }
     }

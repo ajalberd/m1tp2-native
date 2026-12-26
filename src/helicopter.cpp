@@ -330,6 +330,7 @@ __attribute__((naked)) void actionText() {
 }
 } // namespace
 
+void reset() { pilots.clear(); locks.clear(); lastTick = 0; }
 bool noticed(uint32_t observer, uint32_t target) {
     const auto id = mem<uint32_t>(observer);
     if (id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return true;

@@ -9,6 +9,7 @@
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "strongpoint.h"
+#include "threat.h"
 #include "world_dynamic.h"
 #include <algorithm>
 #include <map>
@@ -69,6 +70,8 @@ bool haveSupply = false;
 
 // A wingman speaks only for the vehicles its own PC runs.
 bool theirs(uint32_t id, uint32_t from) { return playerTank(from) >= 2 && int(id >> 24) == playerTank(from); }
+bool local(uint32_t id) { return id >> 24 == (mem<uint32_t>(addr::g_LocalMachineId) & 0xff); }
+int nears = 0;
 bool inBattle() {
     return g_stats.inGlide3D && mem<int32_t>(0x4891D0) != 0 && mem<int32_t>(0x4810C0) != 0 &&
            fieldworks::loads != loadsAtStart;
@@ -361,7 +364,7 @@ void fieldReset() {
     motion = {};
     glides.clear();
     haveSent = haveField = dirty = warned = sentCrews = haveCrews = false;
-    asked = bursts = 0;
+    asked = bursts = nears = 0;
     batteries.clear();
     truck = {};
     haveSupply = haveOrder = haveTargets = false;
@@ -402,8 +405,17 @@ void fieldNote(uint32_t from, const void* data, uint32_t len) {
         std::memcpy(&flash, data, sizeof flash);
         const auto p = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(flash.id);
         // The gun's reload clock is not part of the stock update. Night spotting reads the flash from it.
-        if (theirs(flash.id, from) && p >= 0x10000 && p < 0x80000000 && mem<uint32_t>(p) == flash.id && mem<int32_t>(p + 0x38) == 1)
+        if (theirs(flash.id, from) && p >= 0x10000 && p < 0x80000000 && mem<uint32_t>(p) == flash.id && mem<int32_t>(p + 0x38) == 1) {
             mem<uint32_t>(p + 0x144) = mem<uint32_t>(addr::g_GameTicks) + 700;
+            threat::flash(flash.id);
+        }
+    } else if (note == Note::Near && inBattle()) {
+        Near in;
+        if (!take(in, data, len) || !in.valid()) return;
+        if (local(in.victim)) {
+            threat::hear(in.victim, in.shooter, in.delay, in.x, in.z, in.hit != 0);
+            if (!nears++) LogPrintf("[FIELD] First near miss from another PC, %08X at %08X\n", in.shooter, in.victim);
+        } else if (hosting()) NetLanSendBattle(&in, sizeof in, from);
     } else if (note == Note::HeavyGun && len == sizeof(HeavyGun) && inBattle()) {
         HeavyGun in;
         std::memcpy(&in, data, sizeof in);
@@ -537,6 +549,12 @@ void shareFlash(uint32_t shooter) {
     if (!NetLanSessionActive() || NetLanIsHost()) return;
     const Flash flash{Note::Flash, shooter};
     NetLanSendBattle(&flash, sizeof flash);
+}
+bool shareNear(uint32_t victim, uint32_t shooter, int delay, float x, float z, bool hit) {
+    if (!NetLanSessionActive() || local(victim)) return false;
+    const Near out{Note::Near, victim, shooter, std::clamp(delay, 0, 3000), x, z, hit};
+    if (out.valid()) NetLanSendBattle(&out, sizeof out);
+    return true;
 }
 void shareHeavyGun(uint32_t shooter) {
     if (!NetLanSessionActive()) return;

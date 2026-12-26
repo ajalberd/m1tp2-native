@@ -345,13 +345,12 @@ void LookDialDraw(int winW, int winH) {
         for (const auto& p : points) dl->PathLineTo(spot(turned, p.y, p.x));
         dl->PathStroke(colour, closed ? ImDrawFlags_Closed : 0, thin);
     };
-    dl->AddCircleFilled(at, 45 * s, IM_COL32(8, 8, 4, 175), 64);
+    dl->AddCircleFilled(at, 45 * s, IM_COL32(8, 8, 4, 195), 64);
     dl->PathLineTo(at);
     for (int i = 0; i <= 12; ++i) dl->PathLineTo(spot(look + half * (i / 6.f - 1), 43, 0));
     dl->PathFillConvex(IM_COL32(240, 232, 200, 60));
     dl->AddLine(spot(look - half, 5, 0), spot(look - half, 43, 0), IM_COL32(240, 232, 200, 120), thin);
     dl->AddLine(spot(look + half, 5, 0), spot(look + half, 43, 0), IM_COL32(240, 232, 200, 120), thin);
-    for (int i = 0; i < 4; ++i) dl->AddLine(spot(i * 1.5707963f, 37, 0), spot(i * 1.5707963f, 42, 0), gold, thin);
     shape(hull, {{11, -20}, {11, 21}, {7, 21}, {7, 19}, {-7, 19}, {-7, 21}, {-11, 21}, {-11, -20}}, dim, true);
     shape(hull, {{7, 19}, {7, 12}}, dim, false);
     shape(hull, {{-7, 19}, {-7, 12}}, dim, false);
@@ -359,6 +358,7 @@ void LookDialDraw(int winW, int winH) {
     shape(turret, {{-3, 12}, {-3, 7}, {3, 7}, {3, 12}}, gold, false);
     dl->AddLine(spot(turret, 12, 0), spot(turret, 36, 0), gold, 2.4f * s);
     dl->AddTriangleFilled(spot(look, 45, 0), spot(look + .075f, 36, 0), spot(look - .075f, 36, 0), seen);
+    for (int i = 0; i < 4; ++i) dl->AddLine(spot(i * 1.5707963f, 37, 0), spot(i * 1.5707963f, 42, 0), gold, thin);
 }
 
 void RealisticSightDrawOverlay(int winW, int winH) {

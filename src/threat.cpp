@@ -1,5 +1,6 @@
 #include "threat.h"
 #include "common.h"
+#include "coop_field.h"
 #include "forest_cover.h"
 #include <unordered_map>
 #include <vector>
@@ -19,6 +20,7 @@ int now() { return mem<int>(addr::g_GameTicks); }
 uint32_t data(uint32_t p) { const auto td = mem<uint32_t>(p + 0x288); return valid(td) ? td : 0; }
 float at(uint32_t p, int axis) { return mem<int>(p + 0x40 + 4 * axis) / 256.f; }
 uint32_t row(int weapon) { return 0x46AE38u + uint32_t(weapon) * 112u; }
+bool local(uint32_t id) { return id >> 24 == (mem<uint32_t>(addr::g_LocalMachineId) & 0xff); }
 bool coax(int weapon) { return weapon == 49 || weapon == 65; }
 bool matters(int weapon) { return weapon >= 0 && weapon < 62 && weapon != 49; } // no coax or rifles
 // Heavy machine guns hose the air around a target. Only their hits count.
@@ -37,9 +39,10 @@ template <class F> void crews(uint32_t shooter, F visit) {
     }
 }
 void later(uint32_t victim, uint32_t shooter, float distance, float speed, bool hit) {
+    const int delay = int(distance / std::max(speed, 100.f) * 100);
+    if (coop::shareNear(mem<uint32_t>(victim), mem<uint32_t>(shooter), delay, at(shooter, 0), at(shooter, 2), hit)) return;
     if (pending.size() > 256) return;
-    pending.push_back({mem<uint32_t>(victim), mem<uint32_t>(shooter),
-                       now() + int(distance / std::max(speed, 100.f) * 100), at(shooter, 0), at(shooter, 2), hit});
+    pending.push_back({mem<uint32_t>(victim), mem<uint32_t>(shooter), now() + delay, at(shooter, 0), at(shooter, 2), hit});
 }
 } // namespace
 
@@ -64,6 +67,7 @@ bool clear(Point a, float ha, Point b, float hb) {
 void shot(uint32_t shooter, int weapon, uint32_t yaw) {
     if (!valid(shooter) || !matters(weapon) || hose(weapon)) return;
     muzzles[mem<uint32_t>(shooter)] = now();
+    if (!local(mem<uint32_t>(shooter))) return; // the PC that runs it tells the others
     const float reach = mem<int>(row(weapon) + 8) / 256.f * 1.6f, speed = mem<int>(row(weapon) + 36) / 256.f;
     crews(shooter, [&](uint32_t o) {
         const float dx = at(o, 0) - at(shooter, 0), dz = at(o, 2) - at(shooter, 2);
@@ -89,6 +93,12 @@ void struck(uint32_t victim, uint32_t shooterId, int weapon) {
         else if (mem<int>(o + 0x38) == mem<int>(victim + 0x38) &&
                  std::hypot(at(o, 0) - at(victim, 0), at(o, 2) - at(victim, 2)) < kNearMates) later(o, shooter, 60, 100, false);
     });
+}
+void flash(uint32_t id) { muzzles[id] = now(); }
+void hear(uint32_t victim, uint32_t shooter, int delay, float x, float z, bool hit) {
+    if (pending.size() > 256) return;
+    flash(shooter);
+    pending.push_back({victim, shooter, now() + delay, x, z, hit});
 }
 const int* fired(uint32_t id) {
     const auto it = muzzles.find(id);
@@ -117,7 +127,7 @@ void frame() {
         const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
         if (!valid(o) || mem<int>(o + 0x38) != 6 || !mem<uint32_t>(o + 0x88)) continue;
         if (!flights.emplace(mem<uint32_t>(o), t).second) continue;
-        if (!mem<uint32_t>(o + 0x158)) continue;
+        if (!mem<uint32_t>(o + 0x158) || !local(mem<uint32_t>(o + 0x158))) continue;
         const auto shooter = find(mem<uint32_t>(o + 0x158)), target = find(mem<uint32_t>(o + 0x88));
         if (valid(shooter) && data(shooter) && valid(target) && (mem<int>(target + 0x38) == 1 || mem<int>(target + 0x38) == 9))
             later(target, shooter, 100, 100, false);
