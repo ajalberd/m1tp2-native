@@ -1161,6 +1161,7 @@ static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLa
         // NATO engineers only had time for real works on ground it owns. A contested sector gets a hasty trench.
         int level = !dynM ? 2 : dynM->owner != uint8_t(dynamic::SectorOwner::Blue) ? 1 : dynM->control >= 75 ? 3 : 2;
         if (dynM && dynM->damage >= 50) level = std::max(1, level - 1);
+        if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_DUG", nullptr, 0)) level = 2; // the test runs want revetments
         out = strongpoint::planLine(L.blueGridX, L.blueGridZ, dx, dz, level, seed, open, height);
         PlanMapTrenches(pb, L, difficulty, gameRoot, out);
         return out;
@@ -2022,7 +2023,8 @@ static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidat
         const int edges = SeenFromLine(L, ground, x - 1, z) + SeenFromLine(L, ground, x + 1, z) +
                           SeenFromLine(L, ground, x, z - 1) + SeenFromLine(L, ground, x, z + 1);
         const float score = (seen ? 200.f : SeenFromLine(L, ground, x, z, 7) ? 30.f : 0.f) + edges * 25.f - std::min(range, seen ? 60.f : 35.f) * 2 +
-                            ring * .5f - std::min(apart, 12.f) * .5f + (other && apart < 5 ? 20.f : 0.f);
+                            ring * .5f - std::min(apart, 12.f) * .5f + (other && apart < 5 ? 20.f : 0.f) +
+                            (range < 24 ? 60.f : 0.f); // or our own line would wake it at once, openFireRange
         if (score >= best) continue;
         best = score;
         if (inView) *inView = seen;

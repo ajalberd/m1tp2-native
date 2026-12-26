@@ -1,4 +1,5 @@
 #include "strongpoint.h"
+#include "evasion.h"
 #include "bunker.h"
 #include "fieldworks.h"
 #include "campaign_hud.h"
@@ -31,7 +32,7 @@ struct Home {
     uint32_t threat = 0;
     unsigned since = 0;       // when the flank was turned, then when it started to back out
 };
-constexpr unsigned flankTicks=400, backingTicks=3500;
+constexpr unsigned flankTicks=400, ownFlankTicks=800, backingTicks=3500; // our gunners first get a chance to end it
 constexpr float bayLength=16, fallBack=90;      // metres in reverse: straight out, then in all
 constexpr float closeRange=400;                 // metres at which the crew notices anyone
 constexpr int backingSpeed=1100;                // 4.3 m/s
@@ -51,6 +52,7 @@ std::vector<Seen> seen; // enemy vehicles at the previous look
 std::vector<uint32_t> prepList;
 std::vector<uint32_t> hitList; // platoons already shelled this round
 bool built;
+bool flankTold; // the player knows that his own bay is turned
 bool garrisonFires; // the garrison ahead of a hold has opened fire
 
 bool valid(uint32_t p) { return p>=0x10000 && p<0x80000000; }
@@ -308,7 +310,7 @@ void newBattle() {
     prepList.clear();
     scatter=unsigned(planned.guns.x)*31u+unsigned(planned.guns.z)*17u+SDL_GetTicks();
     hitList.clear();
-    built=garrisonFires=false;
+    built=garrisonFires=flankTold=false;
     std::fill_n(dugGroups,maxDug,0u);
     if (!CampaignIsActive()) return;
     for (int i=0;i<planned.count;i++) {
@@ -363,10 +365,17 @@ void spawned(int x,int z,uint32_t group) {
     }
 }
 
-static bool blueVehicle(uint32_t p) {
+static bool vehicleOf(uint32_t p,uint32_t side) {
     if (!valid(p) || mem<int>(p+0x38)!=1) return false;
     const auto td=mem<uint32_t>(p+0x288);
-    return valid(td) && mem<uint8_t>(td+0x30) && (mem<uint32_t>(td+0x30)&0xc000)==0x8000;
+    return valid(td) && mem<uint8_t>(td+0x30) && (mem<uint32_t>(td+0x30)&0xc000)==side;
+}
+static bool blueVehicle(uint32_t p) { return vehicleOf(p,0x8000); }
+static bool foe(const Home& h,uint32_t p) { return vehicleOf(p,h.own ? 0x4000 : 0x8000); }
+// Which way the open end of the bay does not point.
+static bool pastFlank(const Home& h,float dx,float dz) {
+    const float a=h.facing*float(6.28318530718/4294967296.);
+    return flanked(-std::sin(a),-std::cos(a),dx,dz);
 }
 // The armor of the garrison ahead of a hold. The site's own vehicles keep their stock behaviour:
 // a SAM battery must not wait for tanks.
@@ -415,13 +424,12 @@ static void watchGarrison(unsigned now) {
 // The vehicle that has turned this one's flank. Its crew must be aiming at it, or have it close by.
 static uint32_t flankThreat(uint32_t p,const Home& h) {
     const auto at=position(p,0);
-    const auto& d=planned.dug[h.group];
-    auto turned=[&](uint32_t t) { const auto v=position(t,0); return flanked(d.fx,d.fz,v.x-at.x,v.z-at.z); };
-    if (auto t=object(mem<unsigned>(p+0x88)); blueVehicle(t) && turned(t)) return mem<unsigned>(t);
+    auto turned=[&](uint32_t t) { const auto v=position(t,0); return pastFlank(h,v.x-at.x,v.z-at.z); };
+    if (auto t=object(mem<unsigned>(p+0x88)); foe(h,t) && turned(t)) return mem<unsigned>(t);
     const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
     for (int i=0;i<n;i++) {
         const auto t=mem<uint32_t>(addr::g_ObjectSlots+4*i);
-        if (!blueVehicle(t)) continue;
+        if (!foe(h,t)) continue;
         const auto v=position(t,0);
         if (std::hypot(v.x-at.x,v.z-at.z)<closeRange && turned(t)) return mem<unsigned>(t);
     }
@@ -432,14 +440,31 @@ static void watchFlanks(unsigned now) {
     if (now-last<25) return;
     last=now;
     for (auto& h:homes) {
-        if (h.group<0 || h.stand!=Stand::Dug) continue;
+        if ((h.group<0 && !h.own) || h.stand!=Stand::Dug) continue;
         const auto p=object(h.id);
         const auto td=p ? mem<uint32_t>(p+0x288) : 0;
         if (!valid(td) || !mem<uint8_t>(td+0x30)) continue;
+        // Not without a driver or tracks, and never another player's tank.
+        if (h.own && (mem<int>(td+0x24)==-1 || (mem<uint32_t>(td+0xb4)&3) || h.id>>24!=(mem<uint32_t>(addr::g_LocalMachineId)&0xff))) continue;
         const auto threat=flankThreat(p,h);
         if (!threat) { h.since=0; continue; }
         if (!h.since) h.since=now;
-        if (now-h.since<flankTicks) continue;
+        if (now-h.since<(h.own ? ownFlankTicks : flankTicks)) continue;
+        if (h.own) {
+            if (h.id==mem<unsigned>(addr::g_PlayerVehicleId)) { // he decides for himself
+                if (!flankTold) OverlayShowToast("They're on our flank! The revetment doesn't cover us there.",4000);
+                flankTold=true;
+                continue;
+            }
+            h.stand=Stand::Backing;
+            h.threat=threat;
+            h.since=now;
+            LogPrintf("[STRONGPOINT] t=%u Our tank %d is flanked and backs out\n",now,mem<int>(td+0xe8));
+            char text[64];
+            std::snprintf(text,sizeof text,"Tank %d: flanked, backing out!",mem<int>(td+0xe8));
+            OverlayShowToast(text);
+            continue;
+        }
         int n=0;
         const int group=h.group;
         for (auto& m:homes) if (m.group==group && m.stand==Stand::Dug) {
@@ -464,9 +489,9 @@ static void turnHull(uint32_t p,unsigned want,int dt) {
     hull+=std::clamp(int(want-hull),-most,most);
     mem<unsigned>(p+0x98)=hull;
 }
-static unsigned toward(uint32_t p,uint32_t target,unsigned otherwise) {
+static unsigned toward(const Home& h,uint32_t p,uint32_t target,unsigned otherwise) {
     const auto t=object(target);
-    return blueVehicle(t) ? heading(double(mem<int>(t+0x40))-mem<int>(p+0x40),double(mem<int>(t+0x48))-mem<int>(p+0x48)) : otherwise;
+    return foe(h,t) ? heading(double(mem<int>(t+0x40))-mem<int>(p+0x40),double(mem<int>(t+0x48))-mem<int>(p+0x48)) : otherwise;
 }
 static bool blockedBehind(uint32_t p) {
     const float a=mem<unsigned>(p+0x4c)*float(6.28318530718/4294967296.);
@@ -477,10 +502,12 @@ static bool blockedBehind(uint32_t p) {
 static void fallBackStep(uint32_t p,Home& h) {
     const int dt=std::clamp(mem<int>(0x4810cc),1,20);
     const float gone=std::hypot(float(mem<int>(p+0x40)-h.x),float(mem<int>(p+0x48)-h.z))/256;
-    if (gone>bayLength) turnHull(p,toward(p,h.threat,mem<unsigned>(p+0x4c)),dt);
+    if (gone>bayLength) turnHull(p,toward(h,p,h.threat,mem<unsigned>(p+0x4c)),dt);
     else mem<unsigned>(p+0x98)=mem<unsigned>(p+0x4c);
-    mem<int>(p+0x8c)=mem<int>(p+0x40);
-    mem<int>(p+0x94)=mem<int>(p+0x48);
+    if (!h.own) { // ours keep the goal of their orders
+        mem<int>(p+0x8c)=mem<int>(p+0x40);
+        mem<int>(p+0x94)=mem<int>(p+0x48);
+    }
     mem<int>(p+0x70)=-backingSpeed;
     if (gone<fallBack && mem<unsigned>(addr::g_GameTicks)-h.since<backingTicks && (gone<bayLength || !blockedBehind(p))) return;
     mem<int>(p+0x70)=0;
@@ -499,13 +526,41 @@ static void release() {
     LogPrintf("[STRONGPOINT] t=%u The player's platoon leaves its positions\n",mem<unsigned>(addr::g_GameTicks));
 }
 
+bool ownControls;
 void ordered(uint32_t vehicle,unsigned order) {
-    if (movesOut(order) && std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.own && h.id==vehicle; }))
-        release();
+    if (!movesOut(order) || ownControls) return;
+    // He may have driven off alone before he calls the others.
+    if (vehicle==leader || vehicle==mem<unsigned>(addr::g_PlayerVehicleId) ||
+        std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.own && h.id==vehicle; })) release();
 }
 
-void moveOut(uint32_t id) {
-    if (std::any_of(homes.begin(),homes.end(),[&](const Home& h) { return h.own && h.id==id; })) release();
+static const Home* ownHome(uint32_t id) {
+    for (const auto& h:homes) if (h.own && h.id==id) return &h;
+    return nullptr;
+}
+void leave(uint32_t id) {
+    if (!leader || !ownHome(id)) return;
+    homes.erase(std::remove_if(homes.begin(),homes.end(),[&](const Home& h) { return h.own && h.id==id; }),homes.end());
+    const auto stay=std::count_if(homes.begin(),homes.end(),[](const Home& h) {
+        const auto p=h.own ? object(h.id) : 0;
+        return p && vehicleOf(p,0x8000);
+    });
+    LogPrintf("[STRONGPOINT] t=%u %08X leaves its revetment, %d stay\n",mem<unsigned>(addr::g_GameTicks),id,int(stay));
+    if (stay && id==mem<unsigned>(addr::g_PlayerVehicleId))
+        OverlayShowToast("The others stay dug in. Give the platoon an order to bring them along.",4500);
+}
+void sentTo(uint32_t id) {
+    if (!leader || mem<unsigned>(addr::g_GameTicks)<200) return; // the game settles its formation first
+    if (id==leader) release();
+    else leave(id);
+}
+bool dugIn(uint32_t id) {
+    const auto* h=ownHome(id);
+    return h && h->stand==Stand::Dug;
+}
+bool flankedFrom(uint32_t id,float x,float z) {
+    const auto* h=ownHome(id);
+    return h && h->stand==Stand::Dug && pastFlank(*h,x-h->x/256.f,z-h->z/256.f);
 }
 
 bool held(uint32_t id) {
@@ -521,11 +576,11 @@ bool hold(uint32_t p) {
         const auto td=mem<uint32_t>(p+0x288);
         if (!valid(td) || !mem<uint8_t>(td+0x30)) return false;
         if (h.own) {
-            // Our tanks wait only until the player drives, gives an order or sets a waypoint.
+            // Our tanks wait until the player gives an order or sets a waypoint. If he drives off, he goes alone.
             // The formation logic settles its own first goal in the opening moments.
             const int gx=mem<int>(p+0x8c),gz=mem<int>(p+0x94);
-            if (id==mem<unsigned>(addr::g_PlayerVehicleId) && mem<int>(p+0x294)==0x22) release();
-            else if (id==leader && mem<unsigned>(addr::g_GameTicks)>=200) {
+            if (id==mem<unsigned>(addr::g_PlayerVehicleId) && mem<int>(p+0x294)==0x22 && !evasion::autoDriving(id)) { leave(id); return false; }
+            if (id==leader && mem<unsigned>(addr::g_GameTicks)>=200) {
                 const int route=mem<int>(p+0x28c);
                 if (leaderRoute<0) { leaderRoute=route; leaderGoal[0]=gx; leaderGoal[1]=gz; }
                 if (route>leaderRoute || std::hypot((gx-leaderGoal[0])/256.f,(gz-leaderGoal[1])/256.f)>leaderShuffle) release();
@@ -533,8 +588,14 @@ bool hold(uint32_t p) {
             if (!leader) return false;
             // The stock pause timer leaves the goal alone, so a new order is never lost.
             mem<unsigned>(td+0xe4)=mem<unsigned>(addr::g_GameTicks)+20;
+            if (h.stand==Stand::Backing) {
+                for (auto& live:homes) if (live.id==id) fallBackStep(p,live);
+                return true;
+            }
             mem<int>(p+0x70)=0;
-            mem<unsigned>(p+0x98)=h.facing;
+            if (h.stand==Stand::Open)
+                turnHull(p,toward(h,p,mem<unsigned>(p+0x88),mem<unsigned>(p+0x4c)),std::clamp(mem<int>(0x4810cc),1,20));
+            else mem<unsigned>(p+0x98)=h.facing;
             return true;
         }
         if (h.stand==Stand::Backing) {
@@ -547,7 +608,7 @@ bool hold(uint32_t p) {
         // Riflemen turn to fire. A hull keeps its front to the berm and uses the turret.
         // In the open it turns its front armor to the target.
         if (h.stand==Stand::Open)
-            turnHull(p,toward(p,mem<unsigned>(p+0x88),mem<unsigned>(p+0x4c)),std::clamp(mem<int>(0x4810cc),1,20));
+            turnHull(p,toward(h,p,mem<unsigned>(p+0x88),mem<unsigned>(p+0x4c)),std::clamp(mem<int>(0x4810cc),1,20));
         else if (mem<int>(p+0x38)==1) mem<unsigned>(p+0x98)=h.facing;
         else if (!object(mem<unsigned>(p+0x88))) mem<unsigned>(p+0x4c)=mem<unsigned>(p+0x98)=h.facing;
         return true;

@@ -235,7 +235,7 @@ void spawned(int x,int z,uint32_t group);
 void newBattle();
 void frame();
 // The player gave a platoon order. Anything but fire, hold fire and halt
-// takes the dug-in platoon out of its revetments for good.
+// takes the dug-in platoon out of its revetments for good. Driving off takes out his own tank only.
 constexpr bool movesOut(unsigned order) { return order<1 || order>3; }
 void ordered(unsigned vehicle,unsigned order);
 // An opponent at (dx,dz) metres from a dug-in hull facing (fx,fz) is past its flank: the
@@ -251,8 +251,12 @@ bool holdsFire(uint32_t unit);
 void firedOn(float x,float z);
 // True for a unit in prepared cover, which stays where it is.
 bool hold(uint32_t unit);
-void moveOut(uint32_t id); // the player told his driver to go: his platoon is no longer tied to its positions
 bool held(uint32_t id); // the same question without the move
+void leave(uint32_t id); // one tank of the player's platoon goes, the others stay
+void sentTo(uint32_t id); // a waypoint or a battle drill for one vehicle. The leader takes the platoon along
+bool dugIn(uint32_t id); // a tank of the player's platoon, in its revetment
+bool flankedFrom(uint32_t id,float x,float z); // the same, and that place is past its flank
+extern bool ownControls; // the player's hands are on his own tank, so a speed order is not for the platoon
 void bunkerStruck(uint32_t shelter,bool light=false);
 // Enemy posts whose bunkers were all destroyed in the battle that just ended.
 int broken();

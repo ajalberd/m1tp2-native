@@ -1,3 +1,4 @@
+#include "threat.h"
 #include "campaign_worker.h"
 #include "campaign_coop.h"
 #include "coop_field.h"
@@ -53,6 +54,7 @@ int leaveAfter; // seconds until this wingman leaves, once it has come back
 int battle, seconds=20;
 std::vector<std::string> deploys, casualties, wear, losses, rests, killRed, pickFront;
 bool drillRun; // order halted wingmen to move
+int dugRun; // the player's platoon in revetments. 1: he drives off, then calls the others. 2: a tank on their flank. 3: Auto Drive
 int holdRun; // 1: only shoot up the garrison ahead of a hold, 2: win and take it
 int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
 bool started, ending;
@@ -655,6 +657,72 @@ void checkHold(unsigned ticks) {
     ++step;
 }
 
+void checkDug(unsigned ticks) {
+    static unsigned next;
+    static int step, x[4], z[4];
+    static uint32_t raider;
+    if (ticks<300) { step=0; next=300; raider=0; return; }
+    const auto me=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(addr::g_PlayerVehicleId));
+    if (!me) return;
+    const auto press=[&](SDL_Scancode code,SDL_Keycode sym,SDL_Keymod mod=SDL_KMOD_NONE) {
+        SDL_Event key{};
+        key.type=SDL_EVENT_KEY_DOWN; key.key.scancode=code; key.key.key=sym; key.key.mod=mod; key.key.down=true;
+        SDL_PushEvent(&key);
+        key.type=SDL_EVENT_KEY_UP; key.key.down=false;
+        SDL_PushEvent(&key);
+    };
+    if (ticks>=next) {
+        blueSlots([&](uint32_t p,uint32_t,int slot) {
+            if (slot<0 || slot>3) return;
+            if (next==300) { x[slot]=mem<int>(p+0x40); z[slot]=mem<int>(p+0x48); }
+            LogPrintf("[DUG] %u s tank %d moved %.0f m heading %.0f %s\n",ticks/100,slot+1,
+                      std::hypot(double(mem<int>(p+0x40)-x[slot]),double(mem<int>(p+0x48)-z[slot]))/256,
+                      mem<uint32_t>(p+0x4c)*360./4294967296.,strongpoint::dugIn(mem<uint32_t>(p)) ? "dug in" : strongpoint::held(mem<uint32_t>(p)) ? "backed out" : "free");
+        });
+        next+=400;
+    }
+    if (step==0) { reinterpret_cast<void(__cdecl*)(int)>(0x437f30)(0); ++step; } // from the map to the tank
+    if (step==1 && ticks>=500) {
+        if (dugRun==1) press(SDL_SCANCODE_W,SDLK_W);
+        if (dugRun>=3) press(SDL_SCANCODE_A,SDLK_A);
+        ++step;
+    }
+    if (step==2 && ticks>=2500) {
+        if (dugRun==1) reinterpret_cast<void(__cdecl*)(uint32_t,int,int,int)>(0x4195a0)(mem<uint32_t>(me),0x36,mem<int>(me+0x40),mem<int>(me+0x48)+500*256);
+        ++step;
+    }
+    // Rounds at the player from 1500 m: mode 3 a miss from the front, then a hit. Mode 4 a miss from the side.
+    static unsigned round;
+    if (ticks<1200) round=0;
+    if ((dugRun==3 && round<2 && ticks>=1200+1300*round) || (dugRun==4 && !round && ticks>=1200)) {
+        const double a=mem<uint32_t>(me+0x4c)*6.28318530718/4294967296.;
+        const float fx=float(-std::sin(a)),fz=float(-std::cos(a)),x0=mem<int>(me+0x40)/256.f,z0=mem<int>(me+0x48)/256.f;
+        const bool side=dugRun==4;
+        threat::hear(mem<uint32_t>(me),0,0,x0+1500*(side ? -fz : fx),z0+1500*(side ? fx : fz),round==1);
+        LogPrintf("[DUG] %u s %s\n",ticks/100,side ? "a miss from the side" : round ? "a hit from the front" : "a miss from the front");
+        ++round;
+    }
+    // Keeps an enemy tank 300 m to the side of the platoon.
+    if (dugRun==2 && ticks>=1200) {
+        if (!raider) {
+            const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+            for (int i=0;i<n && !raider;i++) {
+                const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+                if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1 || mem<int>(p+0x74)<27 || mem<int>(p+0x74)>35) continue;
+                const auto td=mem<uint32_t>(p+0x288);
+                if ((mem<uint32_t>(td+0x30)&0xc000)==0x4000 && mem<uint8_t>(td+0x30)) raider=mem<uint32_t>(p);
+            }
+            LogPrintf("[DUG] raider %08X\n",raider);
+        }
+        if (const auto p=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(raider); p && ticks<4500) {
+            const double a=mem<uint32_t>(me+0x4c)*6.28318530718/4294967296.;
+            static int rx,rz;
+            if (ticks<1220 || !rx) { rx=mem<int>(me+0x40)+int(std::cos(a)*300*256); rz=mem<int>(me+0x48)-int(std::sin(a)*300*256); }
+            mem<int>(p+0x40)=rx; mem<int>(p+0x48)=rz;
+        }
+    }
+}
+
 // Halt the wingmen as a player does, then give each a battle drill 300 m away.
 void checkDrill(unsigned ticks) {
     static int step;
@@ -753,6 +821,7 @@ void install() {
     }
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
     drillRun=GetEnvironmentVariableA("M1TP2_CAMPAIGN_DRILL",text,sizeof text)!=0;
+    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_DUG",text,sizeof text)) dugRun=std::atoi(text);
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLD",text,sizeof text)) holdRun=std::atoi(text);
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_BAIL",text,sizeof text)) {
         bailAt=std::max(1,std::atoi(text));
@@ -844,6 +913,7 @@ void frame() {
     if (supports) checkSupport(now-startTick);
     if (hurts) checkDamage(now-startTick);
     if (drives) checkDrive(now-startTick);
+    if (dugRun) checkDug(now-startTick);
     if (now-startTick<unsigned(seconds)*100) return;
     if (range::lan() && seconds>=20) {
         if (!host) return; // the host ends it for everyone

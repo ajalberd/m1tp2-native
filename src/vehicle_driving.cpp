@@ -824,6 +824,7 @@ using Message = void(__cdecl*)(uint32_t, int, int, int, int, int, int, int);
 constexpr uint32_t kVehicleMessage = 0x42B880, kVehicleMessageSet = 0x42E605;
 void __cdecl vehicleMessage(uint32_t self, int message, int kind, int slot, int a, int b, int c, int d) {
     reinterpret_cast<Message>(kVehicleMessage)(self, message, kind, slot, a, b, c, d);
+    if (message == 0x36 && mem<int>(self + 0x38) == 1) strongpoint::sentTo(mem<uint32_t>(self));
     if (message != 0x36 || slot != 6 || mem<int>(self + 0x38) != 1 || mem<int>(self + 0x3d0) != 3) return;
     const auto td = mem<uint32_t>(self + 0x288);
     if (!td || (mem<uint32_t>(td + 0x30) & 0xc000) != (mem<uint32_t>(0x486E50) & 0xc000)) return;

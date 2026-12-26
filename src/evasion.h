@@ -93,6 +93,7 @@ constexpr float kReach = 150; // how far it goes for cover
 // Pressed again while the driver holds for a distant enemy, it means: go anyway.
 void autoDrive(uint32_t p);
 void playerDrives(); // he took the controls
+bool autoDriving(uint32_t id);
 bool active();
 // Around the stock movement of one vehicle. begin() changes its goal for this frame, end() puts the orders back.
 bool begin(uint32_t p);

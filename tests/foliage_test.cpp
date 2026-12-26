@@ -16,7 +16,7 @@
 #include <cstdio>
 #include "../src/tc_gun.h"
 namespace m1::tc_gun { const std::vector<Body>& bodies() { static const std::vector<Body> none; return none; } }
-namespace m1::strongpoint { bool hold(uint32_t) { return false; } }
+namespace m1::strongpoint { bool hold(uint32_t) { return false; } void sentTo(uint32_t) {} }
 namespace m1 {
 alignas(16) unsigned char fixture[0x800000];
 template <class T> T& testMem(uint32_t address) {

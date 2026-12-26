@@ -15,6 +15,7 @@
 #include "spatial_audio.h"
 #include "vehicle_damage.h"
 #include "resupply.h"
+#include "strongpoint.h"
 #include "tc_gun.h"
 #include "evasion.h"
 #include "ricochet_sfx.h"
@@ -563,7 +564,9 @@ void __cdecl driveCommand(unsigned p,unsigned control) {
     if (!p || !control || !driveMode() || mem<unsigned>(p)!=mem<unsigned>(addr::g_PlayerVehicleId) ||
         mem<int>(p+0x38)!=1 || !mem<unsigned>(p+0x288)) return original(p,control);
     int command=mem<int>(control);
+    struct Hands { Hands() { strongpoint::ownControls=true; } ~Hands() { strongpoint::ownControls=false; } };
     if (command==17 || command==18) { // Auto Drive
+        Hands on;
         original(p,control);
         // 0x41c9c6 normally waits up to one second after a player order.
         mem<unsigned>(mem<unsigned>(p+0x288)+0x10)=mem<unsigned>(addr::g_GameTicks)-1;
@@ -572,6 +575,7 @@ void __cdecl driveCommand(unsigned p,unsigned control) {
     bool speed=command==19 || (command>=26 && command<=28);
     bool arrow=command>=41 && command<=44;
     if (!speed && !arrow) return original(p,control);
+    Hands on;
     evasion::playerDrives();
     takeControls(p);
     // Stock arrows send MANUAL (0x4b) before the speed order. Direct

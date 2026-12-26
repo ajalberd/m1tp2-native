@@ -139,7 +139,7 @@ void lookFar(uint32_t p, uint32_t td) {
     for (const auto& f : foes) nearest = std::min(nearest, apart(at(p), f));
     LogPrintf("[EVADE] t=%d The driver %s: %d enemies, nearest %.0f m\n", t, farOff.holds ? "holds, front to them" : "no longer holds",
               int(foes.size()), nearest);
-    if (!farOff.holds || t < farOff.told || mem<int>(td + 0x24) == -1) return;
+    if (!farOff.holds || t < farOff.told || mem<int>(td + 0x24) == -1 || strongpoint::dugIn(autoId)) return;
     farOff.told = t + 3000;
     OverlayShowToast(routed(p) ? "Driver: they're far off. Halting, front to them. Press A again to go on."
                                : "Driver: they're far off. Holding, front to them.", 4000);
@@ -172,14 +172,17 @@ void autoDrive(uint32_t p) {
     const bool fire = alarm && now() - alarm->last < kQuiet, route = routed(p);
     if (mem<int>(td + 0x24) == -1) OverlayShowToast("Your driver is out of action.", 2500);
     else if (mem<uint32_t>(td + 0xb4) & 3) OverlayShowToast("Driver: we can't move.", 2500);
+    else if (strongpoint::dugIn(autoId) && !(route && !holds)) OverlayShowToast("Driver: we're dug in. Staying unless they flank us or hit us.", 4000);
     else if (holds) OverlayShowToast(route ? "Driver: they're far off. Halting, front to them. Press A again to go on."
                                            : "Driver: they're far off. Holding, front to them.", 4000);
     else OverlayShowToast(route ? fire ? "Driver: moving out, weaving!" : "Driver: moving out." :
                           fire ? "Driver: getting us out of here!" : "Driver: no waypoints. Holding here until we take fire.", 3000);
-    if (route && !holds) strongpoint::moveOut(autoId);
+    if (route && !holds) strongpoint::leave(autoId);
     LogPrintf("[EVADE] t=%d Auto Drive: %s, %s%s\n", now(), route ? "has a route" : "no route", fire ? "under fire" : "quiet",
               holds ? ", holds for a distant enemy" : anyway ? ", goes anyway" : "");
 }
+
+bool autoDriving(uint32_t id) { return id && id == autoId; }
 
 void playerDrives() {
     if (!autoId) return;
@@ -205,7 +208,14 @@ bool begin(uint32_t p) {
     if (mine && td) lookFar(p, td);
     const bool holds = mine && farOff.holds;
     if (!alarm && !holds && it == crews.end()) return false;
-    if (mine && !holds && ((alarm && t - alarm->last < kQuiet) || routed(p))) strongpoint::moveOut(id);
+    if (mine && strongpoint::held(id)) { // the revetment is the best place until it no longer covers him
+        const bool fire = alarm && t - alarm->last < kQuiet;
+        if ((routed(p) && !holds) || (fire && ((alarm->hit && !holds) || !strongpoint::dugIn(id) || strongpoint::flankedFrom(id, alarm->x, alarm->z))) ||
+            (holds && strongpoint::flankedFrom(id, farOff.to.x, farOff.to.z))) {
+            LogPrintf("[EVADE] t=%d The driver leaves the revetment: %s\n", t, routed(p) && !holds ? "has a route" : fire && alarm->hit ? "hit" : "flanked");
+            strongpoint::leave(id);
+        }
+    }
     const int unit = mem<int>(p + 0x74);
     const bool armor = armored(unit);
     if (!td || !mem<uint8_t>(td + 0x30) || (!mine && (!armor || (mem<uint32_t>(td + 0x30) & 0xc000) != 0x4000 || id == mem<uint32_t>(addr::g_PlayerVehicleId))) ||
