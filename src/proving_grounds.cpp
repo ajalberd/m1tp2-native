@@ -31,7 +31,7 @@ static void resolveThunk();
 namespace {
 constexpr uint8_t expected[] = {0x8b,0x44,0x24,0x1c,0x83,0xf8,0x50,0x0f,0x8e,0x08,0x03,0,0};
 bool compatible() { return std::memcmp(reinterpret_cast<const void*>(0x4092dc),expected,sizeof expected) == 0; }
-Setup setup = []{ Setup s; s.maneuver = true; return s; }(), running;
+Setup setup = []{ Setup s; s.move = Attack; return s; }(), running;
 bool available, armed, inTraining, panel, restart, feed = true;
 std::string missionPath;
 Hit* current;
@@ -380,7 +380,7 @@ void __cdecl train(int index) {
         if (!testBattle) LogPrintf("[RANGE] Starting %s, %d x %s, %dm at %03d, %s\n", sites[running.site].name,
                   running.count, enemy.name, running.distance*100, running.bearing, skies[running.sky].name);
         if (!testBattle) for (auto& g : running.groups)
-            LogPrintf("[RANGE] With %d x %s, %dm at %03d%s\n",g.count,enemies[g.enemy].name,g.distance*100,g.bearing,g.move?", moving":"");
+            LogPrintf("[RANGE] With %d x %s, %dm at %03d%s\n",g.count,enemies[g.enemy].name,g.distance*100,g.bearing,g.move && g.move!=Defend?", moving":"");
         bool missiles = RadioRangeMissileHook(true);
         if (!missiles) LogPrintf("[RANGE] Missile launches unavailable in telemetry\n");
         startLog();
@@ -1069,6 +1069,17 @@ void onFrame() {
 
 Hit* currentHit() { return current; }
 bool protectsTargets() { return active() && setup.targets; }
+bool tactics() {
+    if (testCampaign || testBattle) return testCampaign;
+    for (int i=0;i<running.forces();++i) if (running.force(i).tactical()) return true;
+    return false;
+}
+static int ordersOf(uint32_t p) {
+    const int f = forceOf(p);
+    return f>=0 && f<running.forces() && running.force(f).tactical() ? running.force(f).move : int(Hold);
+}
+bool tactical(uint32_t p) { return !active() || testCampaign || testBattle || ordersOf(p)!=Hold; }
+bool attacks(uint32_t p) { return active() && ordersOf(p)==Attack; }
 bool protectedVehicle(uint32_t id) {
     const bool player = id==mem<unsigned>(addr::g_PlayerVehicleId) || (lanOn && crewTank(object(id)));
     return active() && (player ? setup.protect : setup.targets);

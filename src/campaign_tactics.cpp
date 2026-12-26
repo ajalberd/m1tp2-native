@@ -4,6 +4,7 @@
 #include "evasion.h"
 #include "net_lan.h"
 #include "patch.h"
+#include "proving_grounds.h"
 #include "resupply.h"
 #include "strongpoint.h"
 #include <algorithm>
@@ -59,7 +60,7 @@ bool open(int ax,int az,int bx,int bz) {
 // tank stops to shoot while its neighbour drives, then they swap. Close in they press on.
 bool bounding(unsigned p,int now) {
     constexpr int bound=1500; // ticks, a tank needs a few seconds to stop and lay the gun
-    if (!strongpoint::planned.assault || !tank(mem<int>(p+0x74))) return false;
+    if (!(strongpoint::planned.assault || range::attacks(p)) || !tank(mem<int>(p+0x74))) return false;
     if (((now/bound+int(mem<unsigned>(p)&0xffff))&1)==0) return false;
     const auto target=find(mem<unsigned>(p+0x88));
     if (!liveVehicle(target,0x8000)) return false;
@@ -93,7 +94,7 @@ void __cdecl move(unsigned p) {
         stock(p);
         return evasion::end(p);
     }
-    if (!active || !liveVehicle(p,0x4000)) return stock(p);
+    if (!active || !liveVehicle(p,0x4000) || !range::tactical(p)) return stock(p);
     int now=mem<int>(addr::g_GameTicks);
     auto td=data(p);
     if (mem<int>(td+0x18)==5 || mem<int>(td+0x24)<0 || (mem<unsigned>(td+0xb4)&3)) return stock(p);
@@ -136,7 +137,7 @@ void scanGroup(unsigned group,int now) {
     int n=0, tanks=0;
     for (int i=0;i<12;++i) {
         auto p=find(mem<unsigned>(data(group)+0x7c+4*i));
-        if (!liveVehicle(p,0x4000)) continue;
+        if (!liveVehicle(p,0x4000) || !range::tactical(p)) continue;
         int model=mem<int>(p+0x74);
         if (!tank(model) && model!=34 && model!=41) continue;
         members[n++]=p;
@@ -248,7 +249,8 @@ void start() {
     count=nextScan=0;
     // One PC gives the platoon orders. In co-op that is the host, which owns every AI vehicle.
     active=installed && (!NetLanSessionActive() || NetLanIsHost()) &&
-           (worker || (g_cfg.realisticCombatAI && g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive()));
+           (worker || (g_cfg.realisticCombatAI && (range::active() ? range::tactics() :
+                         g_cfg.campaignMode == CAMPAIGN_DYNAMIC && CampaignIsActive())));
     if (active) LogPrintf("[TACTICS] Local platoon maneuvers enabled\n");
 }
 void end() { active=false; }

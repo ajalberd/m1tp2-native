@@ -5,6 +5,7 @@
 #include "campaign_map.h"
 #include "campaign_resolution.h"
 #include "campaign_spending_test.h"
+#include "range_controls.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <imgui.h>
@@ -364,6 +365,46 @@ int main(int argc, char** argv) {
     zoom = 100;
     style = campaign_ui::Classic1998;
     io.DisplaySize = {1280.f, 720.f};
+    { // the map of the practice range: set, drag and remove waypoints with the mouse
+        range::Setup s;
+        s.enemy = 4; s.count = 2; s.distance = 12; s.bearing = 0;
+        int selected = 0;
+        ImVec2 mid; float cell = 0;
+        auto step = [&] {
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({400,400});
+            ImGui::Begin("Range map",nullptr,ImGuiWindowFlags_NoSavedSettings);
+            const auto at = ImGui::GetCursorScreenPos();
+            mid = {at.x+120,at.y+120};
+            cell = (120-ImGui::GetFontSize()*.75f)/15; // 1.5 km across
+            range::ui::map(s,selected,240);
+            ImGui::End();
+            ImGui::Render();
+        };
+        auto move = [&](float x,float z) { io.AddMousePosEvent(mid.x+x*cell,mid.y-z*cell); step(); step(); };
+        auto click = [&](float x,float z,int button) {
+            move(x,z);
+            io.AddMouseButtonEvent(button,true); step();
+            io.AddMouseButtonEvent(button,false); step();
+        };
+        step(); step();
+        click(6,5,1);
+        assert(s.move == range::Route && s.ways.size() == 1 && s.ways[0].x == 6 && s.ways[0].z == 5);
+        click(-7,-4,1);
+        assert(s.ways.size() == 2 && s.ways[1].x == -7 && s.ways[1].z == -4 && s.valid());
+        move(6,5);
+        io.AddMouseButtonEvent(0,true); step();
+        move(9,2);
+        io.AddMouseButtonEvent(0,false); step();
+        assert(s.ways[0].x == 9 && s.ways[0].z == 2 && s.distance == 12);
+        click(9,2,1);
+        assert(s.ways.size() == 1 && s.ways[0].x == -7);
+        s.enemy = 14; s.count = 1; s.move = range::Hold; s.ways.clear(); // a bunker stays
+        click(6,5,1);
+        assert(s.ways.empty() && s.move == range::Hold);
+        io.AddMousePosEvent(-100, -100); step();
+    }
     for (int f = 0; f < 3; ++f) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui::NewFrame();

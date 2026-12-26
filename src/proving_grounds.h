@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace m1::range {
@@ -44,6 +45,10 @@ inline constexpr bool isFriendly(int enemy) { return enemy >= firstFriendly; }
 // Tank groups split into support and moving elements, BTR-90s unload and pull back.
 inline constexpr bool isTank(int enemy) { return (enemy >= 4 && enemy <= 6) || enemy == 22; }
 inline constexpr bool hasDrill(int enemy) { return enemy == 0 || isTank(enemy); }
+// Types the campaign sends into an attack: tanks, carriers and scouts.
+inline constexpr bool canFight(int enemy) {
+    return hasDrill(enemy) || enemy == 2 || enemy == 3 || enemy == 8 || enemy == 9 || enemy == 11 || enemy == 12 || enemy == 23;
+}
 // A stock SA-3 battery has five launchers. Other groups stay at platoon size.
 inline constexpr int maxCount(int enemy) { return isInfantry(enemy) ? 1 : enemy == 17 ? 5 : 4; }
 // Selection list order. Every type appears once.
@@ -69,16 +74,28 @@ inline constexpr Sky skies[] = {
     {"Midday",12,0}, {"Overcast",12,4}, {"Dawn",6,6}, {"Dusk",18,7},
     {"Twilight",20,8}, {"Night",23,10}, {"Sandstorm",12,11}
 };
+inline constexpr bool canRoute(int enemy) { return !isStatic(enemy) && !isFlying(enemy) && enemy != 1; }
+// What a force does. Attack and Defend are the orders of a campaign platoon, Route follows waypoints.
+// In all three the campaign tactics are on. The numbers are saved.
+enum Movement { Hold, Patrol, Drill, Attack, Defend, Route };
+// 100 m cells from the player's start, to the right and ahead.
+struct Way { int x = 0, z = 0; };
+inline constexpr int maxWays = 4, maxText = 250; // the setup has to fit the co-op message
 // One force of a single type. Aircraft can fly for either side. Distance is in 100 m cells.
 struct Group {
     int enemy = 2, count = 2, distance = 12, bearing = 20;
-    bool move = false; // patrol back and forth
+    int move = Hold;
     int cover = 0;
-    bool maneuver = false; // for types with a drill
+    std::vector<Way> ways{};
+    bool tactical() const { return move >= Attack && (move != Route || !ways.empty()); }
     bool valid() const {
         return unsigned(enemy) < sizeof(enemies)/sizeof(*enemies) &&
                count >= 1 && count <= maxCount(enemy) && distance >= 1 && distance <= 60 &&
-               bearing >= 0 && bearing < 360 && !(move && (isStatic(enemy) || isFlying(enemy) || cover)) &&
+               bearing >= 0 && bearing < 360 && move >= Hold && move <= Route &&
+               !(move && move != Drill && (isStatic(enemy) || isFlying(enemy) || cover)) &&
+               ((move != Attack && move != Defend) || canFight(enemy)) &&
+               ways.size() <= maxWays && (ways.empty() || move == Route) &&
+               std::all_of(ways.begin(),ways.end(),[](Way w){ return std::abs(w.x)<=60 && std::abs(w.z)<=60; }) &&
                cover >= 0 && cover < coverCount(enemy);
     }
 };
@@ -95,7 +112,7 @@ struct Setup : Group {
     int forces() const { return 1+int(groups.size()); }
     Group& force(int i) { return i ? groups[i-1] : *this; }
     const Group& force(int i) const { return i ? groups[i-1] : *this; }
-    bool ordered(int i) const { auto& f=force(i); return f.maneuver && !f.move && hasDrill(f.enemy); }
+    bool ordered(int i) const { auto& f=force(i); return f.move == Drill && hasDrill(f.enemy); }
     // A single tank moves only when another one covers it. Of several singles the first covers.
     bool covering(int i) const {
         if (!isTank(force(i).enemy) || force(i).count>1) return false;
@@ -123,41 +140,48 @@ struct Setup : Group {
     bool valid() const {
         return Group::valid() && !isFriendly(enemy) && groups.size() <= maxGroups &&
                std::all_of(groups.begin(),groups.end(),[](const Group& g){ return g.valid(); }) &&
-               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u);
+               unsigned(site) < sizeof(sites)/sizeof(*sites) && unsigned(sky) < (site == 0 ? 7u : 6u) && encode().size() <= maxText;
     }
     std::string encode() const {
         char buf[128];
         std::snprintf(buf, sizeof buf, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
                       enemy,count,site,sky,distance,bearing,protect,targets,unlimited,returnFire);
         std::string text = buf;
-        const int drive = move ? 2 : maneuver;
+        auto way = [&](const Group& g) { for (auto w : g.ways) text += "@"+std::to_string(w.x)+","+std::to_string(w.z); };
+        const int drive = move == Patrol ? 2 : move == Drill ? 1 : move; // the first two are swapped in old setups
         if (cover || drive) text += ","+std::to_string(drive);
         if (cover) text += ","+std::to_string(cover);
+        way(*this);
         for (auto& g : groups) {
-            std::snprintf(buf, sizeof buf, ";%d,%d,%d,%d,%d",g.enemy,g.count,g.distance,g.bearing,g.move ? 1 : g.maneuver ? 2 : 0);
+            std::snprintf(buf, sizeof buf, ";%d,%d,%d,%d,%d",g.enemy,g.count,g.distance,g.bearing,g.move);
             text += buf;
             if (g.cover) text += ","+std::to_string(g.cover);
+            way(g);
         }
         return text;
     }
     bool decode(const char* text) {
         Setup s;
         int a,b,c,d,m=0;
+        auto way = [](const char* p,Group& g) {
+            for (const char* end = p+std::strcspn(p,";"); (p = std::strchr(p,'@')) && p<end; ++p) {
+                Way w;
+                if (g.ways.size() == maxWays || std::sscanf(p,"@%d,%d",&w.x,&w.z) != 2) return false;
+                g.ways.push_back(w);
+            }
+            return true;
+        };
         if (std::sscanf(text, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &s.enemy,&s.count,&s.site,&s.sky,
-                        &s.distance,&s.bearing,&a,&b,&c,&d,&m,&s.cover) < 10) return false;
+                        &s.distance,&s.bearing,&a,&b,&c,&d,&m,&s.cover) < 10 || !way(text,s)) return false;
         for (auto p = std::strchr(text,';'); p; p = std::strchr(p+1,';')) {
             Group g;
-            int move=0;
             if (s.groups.size() == maxGroups ||
-                std::sscanf(p, ";%d,%d,%d,%d,%d,%d",&g.enemy,&g.count,&g.distance,&g.bearing,&move,&g.cover) < 5) return false;
-            g.move = move == 1;
-            g.maneuver = move == 2;
+                std::sscanf(p, ";%d,%d,%d,%d,%d,%d",&g.enemy,&g.count,&g.distance,&g.bearing,&g.move,&g.cover) < 5 || !way(p+1,g)) return false;
             s.groups.push_back(g);
         }
-        s.move = m == 2;
+        s.move = m == 2 ? Patrol : m == 1 ? Drill : m;
         if (!s.valid()) return false;
         s.protect = a; s.targets = b; s.unlimited = c; s.returnFire = d;
-        s.maneuver = m == 1;
         if (s.encode() != text) return false;
         *this = s;
         return true;
@@ -222,7 +246,7 @@ struct Setup : Group {
                 text+=buf;
                 return;
             }
-            const bool patrol=g.move || g.enemy==1;
+            const bool patrol=g.move==Patrol || g.enemy==1;
             int span=std::clamp(g.distance/2,2,6);
             int dx=patrol?cell(span*gc):0,dz=patrol?cell(span*gs):0;
             for (int i=0;i<(isBunker(g.enemy)?g.count:1);i++) {
@@ -239,6 +263,30 @@ struct Setup : Group {
                     text+=buf;
                 } else text+="ORDER_HALT:\r\n";
                 text+="ORDER_FIRE:\r\n";
+            }
+        };
+        // The orders a campaign battle gives. The stock planner (LOGIC, 0x40FAC0) runs once at the start. A defender
+        // takes the best ground within 500 m. An attack goes in stages: 3 km out in column, 2 km, in wedge to 500 m, then
+        // fast to 1 km past the objective. Closer in the first stage would lie behind it, so the rest is written out here.
+        auto campaign=[&](const Group& g,int slot) {
+            const double turn=g.bearing*.017453292519943295,gc=std::cos(turn),gs=std::sin(turn);
+            const int px=map.x+cell(g.distance*gs),pz=map.z-cell(g.distance*gc);
+            std::vector<Way> to=g.ways;
+            const bool staged=g.move==Attack && g.distance<=30;
+            if (staged) for (int d:{20,5,-10}) if (d<g.distance) to.push_back({cell(d*gs),cell(d*gc)});
+            const Way first=g.move==Defend ? Way{px-map.x,map.z-pz} : to.empty() ? Way{} : to[0];
+            std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 %d\r\n",enemies[g.enemy].platoon,px,pz,
+                          (540-g.bearing)%360,map.x+first.x,map.z-first.z,slot);
+            text+=buf;
+            if (to.empty()) {
+                text+=g.move==Defend ? "LOGIC: LOGIC_MAIN_DEFENSE\r\n" : isTank(g.enemy) ? "LOGIC: LOGIC_TANK_ASSAULT\r\n" : "LOGIC: LOGIC_MECH_ASSAULT\r\n";
+                return;
+            }
+            text+="ORDER_FIRE:\r\nORDER_MODE_WAYPT:\r\nORDER_ADV_MED:\r\nORDER_TRVL_ENGAGE:\r\nORDER_FORM_WEDGE:\r\n";
+            for (size_t i=1;i<to.size();++i) {
+                if (staged && i+1==to.size()) text+="ORDER_ADV_FAST:\r\nORDER_TRVL_ASSAULT:\r\n";
+                std::snprintf(buf,sizeof buf,"ADDWAYPT: %d %d\r\n",map.x+to[i].x,map.z-to[i].z);
+                text+=buf;
             }
         };
         auto maneuvers=[&](int f,int slot) {
@@ -266,7 +314,7 @@ struct Setup : Group {
         int slot=0,friendly=2; // the player's platoon is friendly slot 2
         for (int i=0;i<forces();++i) {
             const int at=isFriendly(force(i).enemy)?++friendly:++slot;
-            if (drill(i)) maneuvers(i,at); else post(force(i),at);
+            if (drill(i)) maneuvers(i,at); else if (force(i).tactical()) campaign(force(i),at); else post(force(i),at);
         }
         std::snprintf(buf,sizeof buf,
             "BRIEFING:\r\nProving Grounds - %s\r\n%d x %s at about %d m, bearing %03d degrees.\r\n"
@@ -274,7 +322,7 @@ struct Setup : Group {
         text+=buf;
         for (auto& g : groups) {
             std::snprintf(buf,sizeof buf,"%d x %s%s at about %d m, bearing %03d degrees%s%s.\r\n",
-                          g.count,isFriendly(g.enemy)?"friendly ":"",enemies[g.enemy].name,g.distance*100,g.bearing,g.move?", moving":"",g.cover?", under cover":"");
+                          g.count,isFriendly(g.enemy)?"friendly ":"",enemies[g.enemy].name,g.distance*100,g.bearing,g.move && g.move!=Defend?", moving":"",g.cover?", under cover":"");
             text+=buf;
         }
         return text;
@@ -298,8 +346,11 @@ inline const Preset presets[] = {
 };
 inline void apply(const Preset& p,Setup& s) {
     s.enemy=p.enemy; s.count=p.count; s.distance=p.distance; s.bearing=p.bearing;
-    s.groups=p.groups; s.cover=0; s.move=false;
-    for (int i=0;i<s.forces();++i) s.force(i).maneuver=!s.force(i).move && !s.force(i).cover;
+    s.groups=p.groups; s.cover=0; s.move=Hold; s.ways.clear();
+    // Where something is emplaced the rest defends it.
+    const bool site=s.any([](int e){ return isStatic(e) || (e>=24 && e<=28); });
+    for (int i=0;i<s.forces();++i)
+        if (auto& g=s.force(i); !g.move && !g.cover && canFight(g.enemy)) g.move=site ? Defend : Attack;
 }
 
 // ApplyHit computes a dimensionless armor score before it changes the vehicle.
@@ -389,6 +440,10 @@ struct Hit {
 Hit* currentHit();
 bool protectedVehicle(uint32_t id);
 bool protectsTargets();
+// On the range the campaign tactics are only for the forces with campaign orders. True for every unit in a battle.
+bool tactics();                   // some force has them
+bool tactical(uint32_t vehicle);
+bool attacks(uint32_t vehicle);   // on the range, and told to attack
 void damageEvent(uint32_t p,const char* event,uint32_t projectile);
 void beginHit(Hit& event);
 bool endHit(Hit& event, bool dead, uint32_t newBits);

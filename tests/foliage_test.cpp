@@ -880,6 +880,35 @@ static void checkBunker() {
     assert(s.destroyed());
 }
 
+static void checkOrders() {
+    namespace pg = m1::range;
+    pg::Setup s, copy;
+    auto has=[&](const char* what) { return s.battle().find(what)!=std::string::npos; };
+    // Far out the stock planner makes the attack, closer in the stages that are left are written out.
+    s.enemy=4; s.count=4; s.distance=40; s.move=pg::Attack;
+    assert(s.tactical() && has("LOGIC: LOGIC_TANK_ASSAULT") && !has("ADDWAYPT:"));
+    s.enemy=2;
+    assert(has("LOGIC: LOGIC_MECH_ASSAULT"));
+    s.distance=25;
+    assert(has("1485 1") && has("1140 1460 180 6 1140 1465 1 1") && has("ADDWAYPT: 1140 1480") && has("ORDER_TRVL_ASSAULT:\r\nADDWAYPT: 1140 1495"));
+    s.distance=8;
+    assert(has("1140 1477 180 6 1140 1480 1 1") && !has("ADDWAYPT: 1140 1480"));
+    s.move=pg::Defend;
+    assert(has("LOGIC: LOGIC_MAIN_DEFENSE") && s.rosters().size()==1);
+    assert(copy.decode(s.encode().c_str()) && copy.move==pg::Defend);
+    s.cover=1; assert(!s.valid()); s.cover=0;
+    // Waypoints are cells right of and ahead of the player, for any force.
+    s.move=pg::Route;
+    assert(!s.tactical() && has("ORDER_HALT:"));
+    s.ways={{3,12},{-4,6}};
+    s.groups={{29,2,15,40,pg::Route,0,{{0,-5}}},{5,1,12,20,pg::Attack}};
+    assert(has(" 1143 1473 1 1") && has("ADDWAYPT: 1136 1479") && has(" 1140 1490 1 2"));
+    assert(copy.decode(s.encode().c_str()) && copy.battle()==s.battle() && copy.ways.size()==2 && copy.groups[0].ways[0].z==-5);
+    s.groups[0].ways.assign(5,{1,1}); assert(!s.valid());
+    s.groups[0].ways.clear(); s.groups[0].move=pg::Attack; assert(!s.valid()); // trucks do not attack
+    s.groups.assign(7,{4,4,15,120,pg::Route,0,{{-10,-10},{-10,-10},{-10,-10},{-10,-10}}}); assert(!s.valid()); // too long for co-op
+}
+
 static void checkForces() {
     namespace pg = m1::range;
     pg::Setup s;
@@ -890,7 +919,7 @@ static void checkForces() {
     assert(!s.decode("4,1,0,0,9,0,0,0,1,1;4,1,9,20,1,1") && !s.decode("4,1,0,0,9,0,0,0,1,1;4,1,9,20,0,0")); // moving, not canonical
     assert(!s.decode("4,1,0,0,9,0,0,0,1,1;16,1,9,20,0,3") && !s.decode("4,1,0,0,9,0,0,0,1,1;35,1,9,20,0,1"));
     // The main target can patrol, and removing it promotes the next enemy.
-    assert(s.decode("29,2,0,0,9,0,0,0,1,1,2;38,2,20,180,0;2,3,12,20,0,1") && s.move && !s.drill());
+    assert(s.decode("29,2,0,0,9,0,0,0,1,1,2;38,2,20,180,0;2,3,12,20,0,1") && s.move==pg::Patrol && !s.drill());
     assert(s.battle().find("ADDWAYPT:")!=std::string::npos);
     s.remove(0);
     assert(s.enemy==2 && s.count==3 && s.cover==1 && !s.move && s.groups.size()==1 && s.valid());
@@ -930,9 +959,9 @@ static void checkRange() {
             assert(text.find("PLATOON: " + std::to_string(pg::enemies[i].platoon) + " ") != std::string::npos);
         }
     }
-    s.maneuver=true;
+    s.move=pg::Drill;
     s.enemy=4; s.count=4;
-    assert(copy.decode(s.encode().c_str()) && copy.maneuver && copy.drill());
+    assert(copy.decode(s.encode().c_str()) && copy.move==pg::Drill && copy.drill());
     auto drill=s.battle();
     auto occurrences=[&](const std::string& needle) {
         int count=0;
@@ -947,20 +976,20 @@ static void checkRange() {
     assert(s.battle().find("ORDER_TRVL_BYPASS:")==std::string::npos);
     assert(!s.drill());
     // Single tanks of different forces work together, one covers and the others move.
-    s.groups={{5,1,14,65,false,0,true},{6,1,14,20,false,0,true}};
+    s.groups={{5,1,14,65,pg::Drill},{6,1,14,20,pg::Drill}};
     assert(s.drill(0) && s.drill(2) && s.covering(0) && !s.covering(1) && !s.covering(2));
     drill=s.battle();
     assert(occurrences("ORDER_TRVL_BYPASS:")==2 && copy.decode(s.encode().c_str()) && copy.battle()==drill);
-    s.groups[0].maneuver=false; // one that holds covers for the rest
+    s.groups[0].move=pg::Hold; // one that holds covers for the rest
     drill=s.battle();
     assert(!s.covering(0) && !s.drill(1) && occurrences("ORDER_TRVL_BYPASS:")==2);
-    s.groups={{4,4,14,65,false,0,true}};
+    s.groups={{4,4,14,65,pg::Drill}};
     drill=s.battle();
     assert(s.rosters().size()==5 && occurrences("ORDER_TRVL_BYPASS:")==3);
     s.groups.clear();
     s.enemy=0;
     assert(s.battle().find("ORDER_TRVL_BYPASS:")!=std::string::npos);
-    s.maneuver=false;
+    s.move=pg::Hold;
     s.site = 1;
     assert(s.battle().empty()); // no sandstorm sky on Poland
     s.sky = 5;
@@ -982,9 +1011,9 @@ static void checkRange() {
             pg::Setup bs{};
             bs.enemy = b;
             bs.count = 1;
-            bs.maneuver = m;
+            bs.move = m ? pg::Drill : pg::Hold;
             assert(bs.valid() && !bs.drill());
-            assert(copy.decode(bs.encode().c_str()) && copy.enemy == b && copy.count == 1 && copy.maneuver == m);
+            assert(copy.decode(bs.encode().c_str()) && copy.enemy == b && copy.count == 1 && copy.move == bs.move);
             auto btext = bs.battle();
             auto countOccurrences = [&](const std::string& needle) {
                 int c = 0;
@@ -1006,13 +1035,14 @@ static void checkRange() {
     }
     for (int enemy:{4,14,16}) for (int c=0;c<5;c++) for (bool m:{false,true}) {
         pg::Setup covered{};
-        covered.enemy=enemy; covered.cover=c; covered.maneuver=m;
+        covered.enemy=enemy; covered.cover=c; covered.move=m ? pg::Drill : pg::Hold;
         assert(copy.decode(covered.encode().c_str())==covered.valid());
         assert(covered.valid()==(c<3 || enemy==4));
-        if (covered.valid()) assert(copy.cover==c && copy.maneuver==m);
+        if (covered.valid()) assert(copy.cover==c && copy.move==covered.move);
     }
     assert(!copy.decode("4,1,0,1,30,1,1,0,1,1,0") && !copy.decode("4,1,0,1,30,1,1,0,1,1,0,5"));
     checkForces();
+    checkOrders();
     // Mixed forces: one PLATOON line per roster, in the same order.
     for (auto& preset : pg::presets) {
         pg::Setup mixed{};

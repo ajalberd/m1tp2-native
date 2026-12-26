@@ -143,7 +143,8 @@ bool begin(uint32_t p) {
     const auto id = mem<uint32_t>(p);
     if (id == autoId && id != mem<uint32_t>(addr::g_PlayerVehicleId)) playerDrives(); // he has another tank now
     const bool mine = id == autoId && id && g_cfg.realisticCombatAI; // the player's tank, and he pressed A
-    if (!mine && !active()) return false;
+    // Protected targets stand still for practice, unless they fight as in a campaign.
+    if (!mine && !active() && !(g_cfg.realisticCombatAI && range::tactical(p))) return false;
     const auto* alarm = threat::of(id);
     auto it = crews.find(id);
     if (!alarm && it == crews.end()) return false;

@@ -733,7 +733,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     bool  showKeysModal = false;
     float keysZoom      = 0.0f; // 0.0 = Fit to Window, >0 = manual scale factor (1.0 = native 1920x1080)
     m1::range::Setup rangeSetup;
-    rangeSetup.maneuver = true;
+    rangeSetup.move = m1::range::Attack;
     m1::range::load(rangeSetup, dir + "\\");
     bool rangeModal = false;
     int   launchChoice  = -1; // -1=none, 0=M1TP2, 1=WarCollege, 2=Quit, 3=Range, 4=LanHost, 5=LanJoin, 6=LanRange

@@ -248,7 +248,7 @@ def main():
     parser.add_argument("--distance", type=int, default=1200, help="100 to 6000 metres in 100 m increments")
     parser.add_argument("--bearing", type=int, default=0)
     parser.add_argument("--count", type=int, choices=range(1,6), default=1, help="up to 4 including bunkers, or 5 SA-3 launchers")
-    parser.add_argument("--group", action="append", default=[], metavar="ENEMY:COUNT:METRES:BEARING[:move|:drill|:COVER]", help="add another enemy group or a friendly flight (%s), up to seven times" % ", ".join(FRIENDLY))
+    parser.add_argument("--group", action="append", default=[], metavar="ENEMY:COUNT:METRES:BEARING[:move|:drill|:attack|:defend|:COVER|@RIGHT,AHEAD...]", help="add another enemy group or a friendly flight (%s), up to seven times" % ", ".join(FRIENDLY))
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--seed", type=int, help="initial game RNG state at planner start, incremented per repeat")
     parser.add_argument("--repeat", type=int, default=1)
@@ -269,6 +269,8 @@ def main():
     parser.add_argument("--snapshot", type=int, nargs="?", const=3, metavar="SECONDS", help="save a BMP, at three seconds by default")
     parser.add_argument("--drive-test", action="store_true", help="send speed, stop, reverse and stop with overlapping ammo keys")
     parser.add_argument("--hold-blue", action="store_true", help="keep the Abrams AI gunner on hold fire")
+    parser.add_argument("--attack", action="store_true", help="the main target attacks with campaign orders and tactics")
+    parser.add_argument("--defend", action="store_true", help="the main target defends with campaign orders and tactics")
     parser.add_argument("--maneuver", action="store_true", help="independent support and moving tanks or relocating BTR-90s")
     parser.add_argument("--hold-red", action="store_true")
     args = parser.parse_args()
@@ -309,15 +311,16 @@ def main():
         parser.error(f"--count is limited to {limit(args.enemy)} for {args.enemy}")
     groups = ""
     for text in args.group:
-        match = re.fullmatch(r"([\w-]+):(\d):(\d+):(\d+)(?::(move|drill|" + "|".join(COVERS[1:]) + "))?", text)
+        match = re.fullmatch(r"([\w-]+):(\d):(\d+):(\d+)(?::(move|drill|attack|defend|" + "|".join(COVERS[1:]) + "))?((?:@-?\d+,-?\d+){0,4})", text)
         enemy, count, metres, bearing = (match[1], *map(int, match.group(2, 3, 4))) if match else ("", 0, 0, 0)
         if (enemy not in UNITS or not 1 <= count <= limit(enemy) or metres not in range(100,6001,100)
                 or bearing not in range(360) or (match[5] == "move" and enemy in STATIC + BUNKERS + AIRCRAFT)
                 or match[5] in COVERS and not can_cover(enemy, match[5])):
             parser.error(f"Invalid --group {text}")
-        groups += f";{UNITS.index(enemy)},{count},{metres//100},{bearing},{ {'move': 1, 'drill': 2}.get(match[5], 0)}"
+        groups += f";{UNITS.index(enemy)},{count},{metres//100},{bearing},{5 if match[6] else {'move': 1, 'drill': 2, 'attack': 3, 'defend': 4}.get(match[5], 0)}"
         if match[5] in COVERS:
             groups += f",{COVERS.index(match[5])}"
+        groups += match[6]
     if len(args.group) > 7 or groups and (args.fire_test or args.battle or args.drive_test):
         parser.error("Use at most seven --group options, without scripted tests or --battle")
     protected = int(not args.live)
@@ -328,11 +331,11 @@ def main():
         fields = setup.split(",")
         fields[6:10] = "1", "0", "1", "1"
         setup = ",".join(fields)
-    maneuver = int(args.maneuver and not args.fire_test)
+    maneuver = 3 if args.attack else 4 if args.defend else int(args.maneuver and not args.fire_test)
     if args.cover != "none":
         setup += f",{maneuver},{COVERS.index(args.cover)}"
     elif maneuver:
-        setup += ",1"
+        setup += f",{maneuver}"
     setup += groups
     if args.seed is not None and not 0 <= args.seed <= 0xffffffff:
         parser.error("Seed must be a 32-bit unsigned integer")

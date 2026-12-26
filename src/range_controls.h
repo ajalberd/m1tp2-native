@@ -8,12 +8,15 @@ inline ImVec4 tint(int enemy) { return isFriendly(enemy) ? ImVec4(.56f,.84f,1,1)
 
 // Overhead placement map, straight ahead at the top. Numbers match the force list.
 inline void map(Setup& s,int& selected,float size) {
-    static int dragging = -1;
+    static int dragging = -1, point = -1; // point: a waypoint of the force, or its own marker
     static float reach = 20;
     if (dragging >= s.forces()) dragging = -1;
     if (dragging < 0) {
         int furthest = 1;
-        for (int i=0;i<s.forces();++i) furthest = std::max(furthest,s.force(i).distance);
+        for (int i=0;i<s.forces();++i) {
+            furthest = std::max(furthest,s.force(i).distance);
+            for (auto w : s.force(i).ways) furthest = std::max(furthest,int(std::hypot(w.x,w.z)+.5));
+        }
         reach = furthest<=14 ? 15.f : furthest<=28 ? 30.f : 60.f;
     }
     const auto at = ImGui::GetCursorScreenPos();
@@ -22,6 +25,10 @@ inline void map(Setup& s,int& selected,float size) {
     auto spot = [&](const Group& g) {
         float a = g.bearing*.01745329252f, r = radius*std::min(1.f,g.distance/reach);
         return ImVec2(mid.x+std::sin(a)*r,mid.y-std::cos(a)*r);
+    };
+    auto wayAt = [&](Way w) {
+        const float d = std::max(1.f,std::hypot(float(w.x),float(w.z))/reach);
+        return ImVec2(mid.x+w.x/reach/d*radius,mid.y-w.z/reach/d*radius);
     };
     ImGui::InvisibleButton("##map",{size,size});
     const auto mouse = ImGui::GetIO().MousePos;
@@ -32,17 +39,42 @@ inline void map(Setup& s,int& selected,float size) {
             float d = std::hypot(p.x-mouse.x,p.y-mouse.y)-(i==selected ? em*.3f : 0);
             if (d<best) { best = d; dragging = i; }
         }
+        point = -1;
+        auto& ways = s.force(selected).ways;
+        for (int i=0;i<int(ways.size());++i) {
+            auto p = wayAt(ways[i]);
+            if (float d = std::hypot(p.x-mouse.x,p.y-mouse.y); d<std::min(best,em*.8f)) { best = d; dragging = selected; point = i; }
+        }
         if (dragging>=0) selected = dragging;
+    }
+    // The right button sets waypoints for the selected force, or takes one away.
+    if (auto& g = s.force(selected); ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && canRoute(g.enemy)) {
+        const Way to{int(std::lround((mouse.x-mid.x)/radius*reach)),int(std::lround((mid.y-mouse.y)/radius*reach))};
+        int hit = -1;
+        for (int i=0;i<int(g.ways.size());++i) {
+            auto p = wayAt(g.ways[i]);
+            if (std::hypot(p.x-mouse.x,p.y-mouse.y)<em*.7f) hit = i;
+        }
+        const Group before = g;
+        if (hit>=0) g.ways.erase(g.ways.begin()+hit);
+        else if (g.ways.size()<maxWays && std::hypot(to.x,to.z)<=reach) { g.ways.push_back(to); g.move = Route; g.cover = 0; }
+        if (!s.valid()) g = before; // no room left in the setup
     }
     if (dragging>=0 && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left,2)) {
         auto& g = s.force(dragging);
         float dx = mouse.x-mid.x,dy = mid.y-mouse.y;
+        if (point>=0) {
+            const float shrink = std::max(1.f,std::hypot(dx,dy)/radius);
+            const Way before = std::exchange(g.ways[point],Way{int(std::lround(dx/shrink/radius*reach)),int(std::lround(dy/shrink/radius*reach))});
+            if (!s.valid()) g.ways[point] = before;
+        } else {
         g.distance = std::clamp(int(std::lround(std::hypot(dx,dy)/radius*reach)),1,int(reach));
         g.bearing = (int(std::lround(std::atan2(dx,dy)*57.2957795f/5))*5+360)%360;
+        }
     }
     if (!ImGui::IsItemActive()) dragging = -1;
     if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
-        ImGui::SetTooltip("Drag a marker to move that force. Straight ahead is up.");
+        ImGui::SetTooltip("Drag a marker to move that force. Straight ahead is up.\nRight-click to add a waypoint for the selected force, or on a waypoint to remove it.");
 
     auto* draw = ImGui::GetWindowDrawList();
     const auto line = ImGui::GetColorU32(ImGuiCol_TextDisabled,.35f);
@@ -57,6 +89,19 @@ inline void map(Setup& s,int& selected,float size) {
     draw->AddLine({mid.x-radius,mid.y},{mid.x+radius,mid.y},line);
     const float u = em*.42f;
     draw->AddTriangleFilled({mid.x,mid.y-u*1.2f},{mid.x+u*.8f,mid.y+u},{mid.x-u*.8f,mid.y+u},ImGui::GetColorU32(tint(firstFriendly)));
+    for (int i=0;i<s.forces();++i) {
+        auto& g = s.force(i);
+        auto shade = tint(g.enemy);
+        shade.w = i==selected ? .9f : .4f;
+        const auto color = ImGui::GetColorU32(shade);
+        ImVec2 last = spot(g);
+        for (auto w : g.ways) {
+            auto p = wayAt(w);
+            draw->AddLine(last,p,color,1.5f);
+            draw->AddCircleFilled(p,em*(i==selected ? .28f : .2f),color);
+            last = p;
+        }
+    }
     for (int pass=0;pass<2;++pass) for (int i=0;i<s.forces();++i) {
         if ((i==selected) != (pass==1)) continue;
         auto& g = s.force(i);
@@ -82,7 +127,8 @@ inline void map(Setup& s,int& selected,float size) {
 
 inline const char* movement(const Setup& s,int i) {
     auto& g = s.force(i);
-    return isFlying(g.enemy) ? "In flight" : isStatic(g.enemy) ? "Emplaced" : g.move || g.enemy==1 ? "Patrol" :
+    return isFlying(g.enemy) ? "In flight" : isStatic(g.enemy) ? "Emplaced" : g.enemy==1 || g.move==Patrol ? "Patrol" :
+           g.move==Attack ? "Attack" : g.move==Defend ? "Defend" : g.move==Route ? "Waypoints" :
            s.drill(i) ? "Maneuver drill" : "Hold position";
 }
 
@@ -192,7 +238,7 @@ inline void controls(Setup& s) {
     }
     ImGui::BeginDisabled(s.groups.size()>=maxGroups);
     const float each = (ImGui::GetContentRegionAvail().x-gap)*.5f;
-    if (ImGui::Button("+ Vehicles",{each,0})) selected = ui::add(s,{4,2,s.distance,s.bearing,false,0,true});
+    if (ImGui::Button("+ Vehicles",{each,0})) selected = ui::add(s,{4,2,s.distance,s.bearing,Attack});
     ImGui::SameLine();
     if (ImGui::Button("+ Bunker",{each,0})) selected = ui::add(s,{14,1,std::min(s.distance,bunkerReach(14)),s.bearing});
     if (ImGui::Button("+ Enemy air",{each,0})) selected = ui::add(s,{firstAircraft,2,std::min(60,s.distance+15),s.bearing});
@@ -209,10 +255,11 @@ inline void controls(Setup& s) {
     ImGui::SeparatorText(title);
     ImGui::PushID("edit");
     field("Type",0);
-    if (ui::typeCombo(g.enemy,selected != 0)) {
+    if (const bool fought = canFight(g.enemy); ui::typeCombo(g.enemy,selected != 0)) {
         g.count = std::min(g.count,maxCount(g.enemy));
         if (g.cover >= coverCount(g.enemy)) g.cover = 0;
-        if (isStatic(g.enemy) || isFlying(g.enemy)) g.move = false;
+        if (!canRoute(g.enemy) || (!canFight(g.enemy) && (g.move==Attack || g.move==Defend))) { g.move = Hold; g.ways.clear(); }
+        else if (!fought && !g.move && !g.cover && canFight(g.enemy)) g.move = Attack;
         if (isBunker(g.enemy)) g.distance = std::min(g.distance,bunkerReach(g.enemy));
     }
     field("Count",1);
@@ -227,16 +274,25 @@ inline void controls(Setup& s) {
     ImGui::BeginDisabled(coverCount(g.enemy)==1);
     if (choice("##cover",g.cover,covers,coverCount(g.enemy)) && g.cover) {
         // Units ordered to move would drive straight out of it.
-        g.move = g.maneuver = false;
+        g.move = Hold;
+        g.ways.clear();
     }
     ImGui::EndDisabled();
     field("Movement",1);
-    ImGui::BeginDisabled(isFlying(g.enemy) || isStatic(g.enemy) || g.enemy==1);
+    ImGui::BeginDisabled(!canRoute(g.enemy));
     if (ImGui::BeginCombo("##move",ui::movement(s,selected))) {
-        const bool drill = s.drill(selected);
-        if (ImGui::Selectable("Hold position",!g.move && !drill)) g.move = g.maneuver = false;
-        if (ImGui::Selectable("Patrol",g.move)) { g.move = true; g.maneuver = false; g.cover = 0; }
-        if (s.drillable(selected) && ImGui::Selectable("Maneuver drill",drill)) { g.move = false; g.cover = 0; g.maneuver = true; }
+        auto pick = [&](const char* name,int move) {
+            if (!ImGui::Selectable(name,!std::strcmp(name,ui::movement(s,selected)))) return;
+            g.move = move;
+            if (move != Hold) g.cover = 0;
+            if (move != Route) g.ways.clear();
+        };
+        if (canFight(g.enemy)) { pick("Attack",Attack); pick("Defend",Defend); }
+        pick("Waypoints",Route);
+        ImGui::Separator();
+        if (s.drillable(selected)) pick("Maneuver drill",Drill);
+        pick("Patrol",Patrol);
+        pick("Hold position",Hold);
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
@@ -247,6 +303,10 @@ inline void controls(Setup& s) {
     else if (g.enemy==15) ImGui::TextDisabled("AT4 team in concrete. Two HEAT/MPAT hits destroy it.");
     else if (g.enemy==17) ImGui::TextDisabled("SA-3 launchers only engage aircraft.");
     else if (isFlying(g.enemy)) ImGui::TextDisabled("Starts in flight and picks its own targets.");
+    else if (g.move==Attack) ImGui::TextDisabled("As in a campaign: comes at you in stages, flanks, takes turns to stop and fire.");
+    else if (g.move==Defend) ImGui::TextDisabled("As in a campaign: digs in on the best ground within 500 m, wings spread out.");
+    else if (g.move==Route) ImGui::TextDisabled(g.ways.empty() ? "Right-click the map to set up to four waypoints." :
+                                                "Follows its waypoints with campaign tactics. Right-click one to remove it.");
     else if (s.drill(selected)) ImGui::TextDisabled(g.enemy==0 ? "Carriers unload infantry and pull back to the sides." :
                                                                     s.covering(selected) ? "This tank holds and covers while the others move." :
                                                g.count==1 ? "Moves while another tank covers." : "Splits into support and moving tanks.");
