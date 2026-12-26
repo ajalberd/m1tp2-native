@@ -39,8 +39,8 @@ inline void BinocularWander(float t, float speed, float& x, float& y) {
     y = .22f * (std::sin(t * 1.1f + 2) + .5f * std::sin(t * 1.9f)) + ride * (std::sin(t * 3.7f + 1) + .4f * std::sin(t * 6.1f));
 }
 
-// Seen from above with the player's line of sight up: the hull, the turret with its gun and what he sees. In the hatch,
-// at the binoculars and at the vision blocks, where nothing else shows how he is turned.
+// The dial of the gunner's sights with north up: the hull, the turret with its gun, and also what the player sees. In the
+// hatch, at the binoculars and at the vision blocks, where the game draws none.
 bool LookDialActive();
 void LookDialDraw(int winW, int winH);
 // Where a point `ahead` and `right` of the middle goes on the dial (y down) when it is turned `left` radians.

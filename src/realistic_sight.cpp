@@ -12,6 +12,7 @@
 #include "radio_chatter.h"
 #include "vehicle_damage.h"
 #include "video_sdl.h"
+#include <initializer_list>
 #include <imgui.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -325,28 +326,39 @@ void LookDialDraw(int winW, int winH) {
     const uint8_t* player = PlayerObject();
     const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
     if (!ValidPtr(td)) return;
+    // The stock dial of the gunner's sights (0x435CB0) in its own shape and colours: north up, the hull, the turret with
+    // its gun and four ticks. What the commander sees is added.
     const float s = winH / 480.f;
-    const ImVec2 at{std::max(46 * s, winW * .035f), winH - 50 * s};
-    const uint32_t look = *reinterpret_cast<const uint32_t*>(td + 0x128);
-    const auto left = [&](int field) { return int32_t(*reinterpret_cast<const uint32_t*>(player + field) - look) * float(6.283185307 / 4294967296.); };
-    const float hull = left(0x4C), turret = left(0x78);
+    const ImVec2 at{std::max(50 * s, winW * .035f), winH - 52 * s};
+    const auto angle = [](uint32_t bam) { return int32_t(bam) * float(6.283185307 / 4294967296.); };
+    const float hull = angle(*reinterpret_cast<const uint32_t*>(player + 0x4C)), turret = angle(*reinterpret_cast<const uint32_t*>(player + 0x78));
+    const float look = angle(*reinterpret_cast<const uint32_t*>(td + 0x128)), half = BinocularsActive() ? .1f : .5f;
     const auto spot = [&](float turned, float ahead, float right) {
         float x = 0, y = 0;
         LookDialPoint(turned, ahead * s, right * s, x, y);
         return ImVec2{at.x + x, at.y + y};
     };
     auto* dl = ImGui::GetBackgroundDrawList();
-    const auto line = IM_COL32(150, 200, 150, 200), dim = IM_COL32(150, 200, 150, 110), gun = IM_COL32(235, 190, 90, 235);
-    dl->AddCircleFilled(at, 36 * s, IM_COL32(8, 14, 10, 130), 48);
-    dl->PathLineTo(at); // what he sees
-    dl->PathArcTo(at, 35 * s, -1.5708f - .5f, -1.5708f + .5f, 16);
-    dl->PathFillConvex(IM_COL32(150, 200, 150, 60));
-    dl->AddCircle(at, 36 * s, dim, 48, std::max(1.f, .7f * s));
-    const ImVec2 body[] = {spot(hull, 13, -9), spot(hull, 17, -6), spot(hull, 17, 6), spot(hull, 13, 9), spot(hull, -17, 9), spot(hull, -17, -9)};
-    dl->AddPolyline(body, 6, line, ImDrawFlags_Closed, std::max(1.f, 1.1f * s));
-    dl->AddTriangleFilled(spot(hull, 15, 0), spot(hull, 10, -4), spot(hull, 10, 4), line); // the front
-    dl->AddLine(spot(turret, 0, 0), spot(turret, 28, 0), gun, std::max(1.5f, 1.8f * s));
-    dl->AddCircleFilled(at, 5.5f * s, gun, 24);
+    const auto dim = IM_COL32(150, 116, 10, 255), gold = IM_COL32(222, 192, 20, 255), seen = IM_COL32(240, 232, 200, 255);
+    const float thin = std::max(1.f, .9f * s);
+    const auto shape = [&](float turned, std::initializer_list<ImVec2> points, ImU32 colour, bool closed) { // x right, y ahead
+        for (const auto& p : points) dl->PathLineTo(spot(turned, p.y, p.x));
+        dl->PathStroke(colour, closed ? ImDrawFlags_Closed : 0, thin);
+    };
+    dl->AddCircleFilled(at, 45 * s, IM_COL32(8, 8, 4, 175), 64);
+    dl->PathLineTo(at);
+    for (int i = 0; i <= 12; ++i) dl->PathLineTo(spot(look + half * (i / 6.f - 1), 43, 0));
+    dl->PathFillConvex(IM_COL32(240, 232, 200, 60));
+    dl->AddLine(spot(look - half, 5, 0), spot(look - half, 43, 0), IM_COL32(240, 232, 200, 120), thin);
+    dl->AddLine(spot(look + half, 5, 0), spot(look + half, 43, 0), IM_COL32(240, 232, 200, 120), thin);
+    for (int i = 0; i < 4; ++i) dl->AddLine(spot(i * 1.5707963f, 37, 0), spot(i * 1.5707963f, 42, 0), gold, thin);
+    shape(hull, {{11, -20}, {11, 21}, {7, 21}, {7, 19}, {-7, 19}, {-7, 21}, {-11, 21}, {-11, -20}}, dim, true);
+    shape(hull, {{7, 19}, {7, 12}}, dim, false);
+    shape(hull, {{-7, 19}, {-7, 12}}, dim, false);
+    shape(turret, {{1, 13}, {9, 10}, {9, -11}, {-9, -11}, {-9, 10}, {-1, 13}}, gold, false);
+    shape(turret, {{-3, 12}, {-3, 7}, {3, 7}, {3, 12}}, gold, false);
+    dl->AddLine(spot(turret, 12, 0), spot(turret, 36, 0), gold, 2.4f * s);
+    dl->AddTriangleFilled(spot(look, 45, 0), spot(look + .075f, 36, 0), spot(look - .075f, 36, 0), seen);
 }
 
 void RealisticSightDrawOverlay(int winW, int winH) {
