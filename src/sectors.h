@@ -290,6 +290,11 @@ inline int corridorNodeFromPct(int pct, int maxNodes) {
     return ((maxNodes - 1) * (100 - clamped) + 50) / 100;
 }
 
+// The stock game ends the campaign when a battle is won at the first node or lost at the last.
+inline int nodeInPlay(int node, int maxNodes) {
+    return maxNodes < 3 ? node : std::clamp(node, 1, maxNodes - 2);
+}
+
 enum class TheaterOutcome : uint8_t {
     Ongoing      = 0,
     NatoVictory  = 1,

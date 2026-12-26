@@ -442,17 +442,27 @@ CampaignSnapshot before;
 bool linked, havePrior;
 unsigned known; // co-op: tanks whose earlier wear has arrived
 Repairs prior;
-bool load(Repairs& r) {
-    auto f=std::fopen(gameFile("m1tp2_repairs.bin").c_str(),"rb");
-    if (!f) return false;
-    r={};
-    size_t got=std::fread(&r,1,sizeof r,f);
-    bool end=std::fgetc(f)==EOF;
-    std::fclose(f);
-    if (got==Repairs::legacySize()) std::memset(r.rest,0,sizeof r.rest);
-    return end && (got==sizeof r || got==Repairs::olderSize() || got==Repairs::legacySize());
-}
 const std::string save=gameFile("m1tp2_repairs.bin"), temp=gameFile("m1tp2_repairs.tmp");
+bool load(Repairs& r,uint32_t campaign) {
+    r={};
+    RepairStore all;
+    all.read(save.c_str());
+    const auto* own=all.find(campaign);
+    if (own) r=*own;
+    return own;
+}
+// The records of other campaigns stay in the file.
+bool store(const Repairs& r) {
+    RepairStore all;
+    all.read(save.c_str());
+    all.put(r);
+    auto f=std::fopen(temp.c_str(),"wb");
+    bool ok=f && all.write(f);
+    if (f && std::fclose(f)) ok=false;
+    if (ok && MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileA(temp.c_str());
+    return false;
+}
 void linkPlatoon() {
     unsigned self=mem<unsigned>(addr::g_PlayerVehicleId);
     if (!self || !before.valid) return;
@@ -473,7 +483,7 @@ void linkPlatoon() {
         }
         linked=true;
         Repairs r;
-        if (!load(r) || !r.matches(before.repairKey,before.wins,before.losses,before.elapsedHours)) {
+        if (!load(r,before.repairKey) || !r.matches(before.repairKey,before.wins,before.losses,before.elapsedHours)) {
             char cwd[MAX_PATH]{};
             GetCurrentDirectoryA(MAX_PATH,cwd);
             LogPrintf("[DAMAGE] No repair record for this battle (file %d/%d/%dh, campaign %d/%d/%dh, key %s, cwd %s)\n",
@@ -1000,10 +1010,7 @@ void finish(bool won,bool kia) {
         if (platoon[s] && debrief[s].status==3 && !(back&(1u<<s))) r.wait[s]=Repairs::replacement;
     r.keepOne();
     if (const unsigned missing=missingTanks(r)) ordered=deploy::count(missing);
-    auto f=std::fopen(temp.c_str(),"wb");
-    bool ok=f && std::fwrite(&r,sizeof r,1,f)==1;
-    if (f && std::fclose(f)) ok=false;
-    if (!ok || !MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+    if (!store(r)) {
         LogPrintf("[DAMAGE] Cannot save repair record\n");
         return;
     }
@@ -1136,7 +1143,7 @@ void draw() {
 bool campaignRepairs(Repairs& r) {
     CampaignSnapshot now;
     CampaignGetSnapshot(now);
-    return now.valid && load(r) && r.matches(now.repairKey,now.wins,now.losses,now.elapsedHours);
+    return now.valid && load(r,now.repairKey) && r.matches(now.repairKey,now.wins,now.losses,now.elapsedHours);
 }
 bool advanceRepairs(int hours) {
     if (hours<=0) return false;
@@ -1150,13 +1157,7 @@ bool advanceRepairs(int hours) {
         r.wait[s]=uint8_t(std::max(0,int(r.wait[s])-hours));
         if (r.tank[s].pending()) ++pending;
     }
-    auto f=std::fopen(temp.c_str(),"wb");
-    bool ok=f && std::fwrite(&r,sizeof r,1,f)==1;
-    if (f && std::fclose(f)) ok=false;
-    if (!ok || !MoveFileExA(temp.c_str(),save.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileA(temp.c_str());
-        return false;
-    }
+    if (!store(r)) return false;
     LogPrintf("[DAMAGE] Rested +%dh (%d tank(s) still awaiting repairs)\n",hours,pending);
     return true;
 }

@@ -573,10 +573,11 @@ Purchase buyResupply() {
     return result;
 }
 
-static void changeWar(const char* what, void (*change)(DynamicCampaignSlot&, const CampaignSnapshot&)) {
+static bool changeWar(const char* what, void (*change)(DynamicCampaignSlot&, const CampaignSnapshot&)) {
     CampaignSnapshot snap{};
     CampaignGetSnapshot(snap);
-    if (blockedByLan() || !snap.valid || !snap.repairKey) return;
+    if (blockedByLan() || !snap.valid || !snap.repairKey) return false;
+    bool changed = false;
     ensureLock();
     EnterCriticalSection(&g_lock);
     ensureLoadedLocked();
@@ -588,8 +589,10 @@ static void changeWar(const char* what, void (*change)(DynamicCampaignSlot&, con
         g_reportUnshown = false;
         const bool saved = g_store.save(storePath().c_str());
         LogPrintf("[DYNAMIC] %s, saved=%d\n", what, saved ? 1 : 0);
+        changed = true;
     }
     LeaveCriticalSection(&g_lock);
+    return changed;
 }
 void continueWar() {
     changeWar("Free play after the war", [](DynamicCampaignSlot& s, const CampaignSnapshot&) {
@@ -599,9 +602,10 @@ void continueWar() {
     });
 }
 void restartWar() {
-    changeWar("New campaign on a fresh map", [](DynamicCampaignSlot& s, const CampaignSnapshot& snap) {
+    // SAMs, air wing, cleared sites and other effects belong to the old war as well.
+    if (changeWar("New campaign on a fresh map", [](DynamicCampaignSlot& s, const CampaignSnapshot& snap) {
         s.resetForCampaign(snap, s.lastUsedSeq);
-    });
+    })) CampaignDirectorRestartTheater();
 }
 
 void applyMissionRepairs(damage::Repairs& repairs) {

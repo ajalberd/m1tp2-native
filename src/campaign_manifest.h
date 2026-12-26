@@ -10,7 +10,8 @@ struct BattleManifest {
 
     // Register each emitted platoon once. A missing, ambiguous or independent
     // callsign still contributes to the battlefield totals at debrief.
-    void add(Side side, int slot, int pid, bool roster, int count = 0) {
+    // `pool` is the unit type the formation pays with when the platoon fights in another model.
+    void add(Side side, int slot, int pid, bool roster, int count = 0, int pool = -1) {
         if (slot < 0 || slot >= kSlots) return;
         auto& p = platoons[int(side)][slot];
         if (p.used) {
@@ -23,9 +24,9 @@ struct BattleManifest {
         for (const auto& m : kPlatoonMap) {
             if (m.pid != (pid == 0 ? 1 : pid)) continue;
             if (m.size > sizeof p.models) return;
-            p.pool = m.unitType;
+            p.pool = pool >= 0 ? uint8_t(pool) : m.unitType;
             p.size = count ? uint8_t(std::min(count, int(m.size))) : m.size;
-            std::fill_n(p.models, p.size, p.pool);
+            std::fill_n(p.models, p.size, m.unitType);
             // Mixed rows in the v1.2 platoon table at 0x4847E0. The OOB
             // draws the entire platoon from one pool, including its variants.
             if (pid == 2) p.models[0] = 89;

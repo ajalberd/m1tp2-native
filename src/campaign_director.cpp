@@ -797,6 +797,21 @@ static int GarrisonTankPid(bool late, bool desert, bool fuelShort) {
     return fuelShort ? DowngradeRedMbt(pid) : pid;
 }
 
+// The platoons the engaged unit can field. Short of fuel it fights in older tanks.
+// `own` gets the platoons as the unit lists them, which is what it pays its losses with.
+static int PlanEnemyPlatoons(int front, int maxPlatoons, int* pids, int* counts, bool fuelShort,
+                             char* name, size_t cap, int formation, int* own = nullptr) {
+    const int n = dynamic::planEnemyPlatoons(front, maxPlatoons, pids, counts, name, cap, formation);
+    if (own && n > 0) std::copy_n(pids, n, own);
+    if (fuelShort) for (int i = 0; i < n; ++i) pids[i] = DowngradeRedMbt(pids[i]);
+    return n;
+}
+
+static int PlatoonUnit(int pid) {
+    for (const auto& m : dynamic::kPlatoonMap) if (m.pid == pid) return m.unitType;
+    return -1;
+}
+
 static int LightenRedForEasy(int pid) {
     if (pid == 35 || pid == 37 || pid == 39) return 41; // downgrade heavy MBTs to T-72M1
     if (pid == 36 || pid == 38 || pid == 40 || pid == 42) return 60; // tank HQ -> BRDM recon
@@ -1110,6 +1125,11 @@ static void PlanMapTrenches(const ParsedBattle& pb, const BattleLayoutPreview& L
 }
 
 static bool EnemyFuelShort(const TheaterSlot& ts);
+static const TheaterSlot& CurrentTheater() {
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    return g_theaterStore.SyncForCampaign(snap);
+}
 // Prepared positions between the start and the objective, or on the line to hold.
 static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLayoutPreview& L, int difficulty, int opKind,
                                           const dynamic::ActiveMission* dynM, const std::string& gameRoot) {
@@ -1144,8 +1164,8 @@ static strongpoint::Plan PlanStrongpoints(const ParsedBattle& pb, const BattleLa
     // One platoon per level of fortification stays dug in, at least two always manoeuvre.
     int pids[8]{}, counts[8]{};
     const int platoons = !dynM || !dynM->fortified ? 0 :
-        dynamic::planEnemyPlatoons(dynM->front, MaxRedPlatoons(difficulty, opKind), pids, counts,
-                                   nullptr, 0, dynM->redFormation);
+        PlanEnemyPlatoons(dynM->front, MaxRedPlatoons(difficulty, opKind), pids, counts,
+                          EnemyFuelShort(CurrentTheater()), nullptr, 0, dynM->redFormation);
     out.dugCount = dynM ? std::clamp(int(dynM->fortified), 0, std::clamp(platoons - 2, 0, strongpoint::maxDug)) : 0;
     for (int i = 0; i < out.dugCount; ++i) {
         constexpr int side[] = {-7, 7, 0};
@@ -1629,11 +1649,124 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         return o;
     };
 
+    // [HARD] Decisive Breakthrough (Airfield Seizure / Coalition Spearhead / Urban Strongpoint)
+    auto makeAssaultOffer = [&]() -> DirectorOpOffer {
+        DirectorOpOffer o{};
+        o.difficulty = OP_DIFF_HARD;
+        o.airPolicy = hardAirPol;
+        o.bonusFrontAdvance = true;
+
+        bool pickCoalition = !hasAirbase && IsEuroOrGulfWorld(g_parsed.world) && ((seed & 1u) != 0);
+        if (hasAirbase) {
+            o.opKind = 3;
+            int sx = nearAirbase.gx - objX, sz = nearAirbase.gz - objZ;
+            ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+            o.shiftX = sx; o.shiftZ = sz;
+            o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+            o.landmarkGx = nearAirbase.gx; o.landmarkGz = nearAirbase.gz; o.landmarkType = 4;
+            std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
+            std::snprintf(o.title, sizeof o.title, "Seize the airfield");
+            std::snprintf(o.landmark, sizeof o.landmark, "Airbase");
+            std::snprintf(o.hvts, sizeof o.hvts, "Dug-in tanks, SA-3, ZSU-23, SA-13, infantry, %s counterattack", resTankName);
+            std::snprintf(o.allies, sizeof o.allies, "%s",
+                          hasAirbaseCtrl ? "M270 MLRS and close air support" : "Your task force");
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front and use the airbase for 3 battles");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Seize the airbase at grid %d %d. Expect dug-in air defense and a %s reserve.",
+                          o.objGridX, o.objGridZ, resTankName);
+        } else if (pickCoalition) {
+            o.opKind = 5;
+            o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold") && ((seed & 2u) != 0);
+            int sx = hasSamSite ? (nearSam.gx - objX) : 0;
+            int sz = hasSamSite ? (nearSam.gz - objZ) : 0;
+            ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+            o.shiftX = sx; o.shiftZ = sz;
+            o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+            o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 6;
+            o.needsLiveSite = !hasSamSite; o.liveSiteType = 6;
+            std::snprintf(o.posture, sizeof o.posture, "COALITION");
+            std::snprintf(o.title, sizeof o.title, "Coalition breakthrough");
+            std::snprintf(o.landmark, sizeof o.landmark, "Fortified line");
+            std::snprintf(o.hvts, sizeof o.hvts, "Enemy tanks, 5 SA-3 launchers, P-15 radar, %s reserve", resTankName);
+            std::snprintf(o.allies, sizeof o.allies, "%s",
+                          o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II");
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front and suppress the SAMs for 2 battles");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Break the fortified line with %s at grid %d %d.",
+                          o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II",
+                          o.objGridX, o.objGridZ);
+        } else {
+            o.opKind = 4;
+            int sx = hasTown ? (nearTown.gx - objX) : 0;
+            int sz = hasTown ? (nearTown.gz - objZ) : 0;
+            ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
+            o.shiftX = sx; o.shiftZ = sz;
+            o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
+            o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ;
+            o.landmarkType = hasTown ? nearTown.type : 7;
+            // If no large city/town/oasis is nearby (only a tiny rural village or open ground),
+            // fortify the objective with a live TOWN 7 FOB/Strongpoint complex so it's unmistakably fortified in 3D & map!
+            if (!hasMajorTown) {
+                o.needsLiveSite = true;
+                o.liveSiteType = 7;
+            }
+            std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
+            std::snprintf(o.title, sizeof o.title, "Take the strongpoint");
+            std::snprintf(o.landmark, sizeof o.landmark, "%s",
+                          hasMajorTown ? TownTypeLabel(nearTown.type) : "Fortified depot");
+            std::snprintf(o.hvts, sizeof o.hvts, "Dug-in tanks, BMP-3s, infantry, ZSU-23, SA-13, %s reserve", resTankName);
+            std::snprintf(o.allies, sizeof o.allies, "%s", hasAirbaseCtrl ? "M270 MLRS" : "Your task force");
+            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front");
+            std::snprintf(o.summary, sizeof o.summary,
+                          "Take the %s at grid %d %d. Expect dug-in infantry and a %s counterattack.",
+                          o.landmark, o.objGridX, o.objGridZ, resTankName);
+        }
+        std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
+        return o;
+    };
+
+    // Fortified Berm Line Defense
+    auto makeHoldOffer = [&](int difficulty) -> DirectorOpOffer {
+        DirectorOpOffer o{};
+        o.opKind = 6;
+        o.difficulty = difficulty;
+        o.airPolicy = difficulty == OP_DIFF_HARD ? hardAirPol : AIR_POLICY_STOCK;
+        o.bonusFrontAdvance = true;
+        int sx = hasBlueTown ? (nearBlueTown.gx - g_parsed.blueX) : 0;
+        int sz = hasBlueTown ? (nearBlueTown.gz - g_parsed.blueZ) : 0;
+        ClampShiftForBattle(g_parsed, g_parsed.blueX, g_parsed.blueZ, sx, sz);
+        o.shiftX = sx; o.shiftZ = sz;
+        o.objGridX = ClampGrid(g_parsed.blueX + sx); o.objGridZ = ClampGrid(g_parsed.blueZ + sz);
+        o.needsLiveSite = true; o.liveSiteType = 10;
+        o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold");
+        std::snprintf(o.posture, sizeof o.posture, "DEFENSE");
+        std::snprintf(o.title, sizeof o.title, "Hold the berm line");
+        std::snprintf(o.landmark, sizeof o.landmark, "%s",
+                      hasBlueTown ? TownTypeLabel(nearBlueTown.type) : "Berm line");
+        std::snprintf(o.hvts, sizeof o.hvts, difficulty == OP_DIFF_EASY ? "%s breakthrough" : "%s breakthrough, %s", resTankName, mlrsName);
+        std::snprintf(o.allies, sizeof o.allies, "%s",
+                      IsEuroOrGulfWorld(g_parsed.world)
+                          ? (o.useGermanCoalition ? "Leopard 2A5 and M109A6" : "Challenger II and M109A6")
+                          : "M2A3 and M109A6");
+        std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
+        std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to stop the offensive and push back");
+        std::snprintf(o.summary, sizeof o.summary,
+                      "Hold the berms at grid %d %d against a %s breakthrough and %s fire.",
+                      o.objGridX, o.objGridZ, resTankName, mlrsName);
+        return o;
+    };
+
+    // Every mission kind on the Dynamic map needs its own offer, whatever board the stock battle asks for.
+    // A Hold follows the difficulty of the campaign. The snapshot counts down from 0, Hard.
+    const bool dynamicMissions = g_cfg.campaignMode == CAMPAIGN_DYNAMIC && snap.valid;
+    const int holdLevel = OP_DIFF_HARD - std::clamp(snap.difficulty, 0, 2);
+
     if (!g_board.isDefense) {
         // ---- ATTACK / MANEUVER TURN: 4 Offers (Easy, SEAD, Depot/Fuel, Hard Breakthrough) ----
 
         // Slot 0: [EASY] Recon Probe / Convoy Ambush
-        {
+        if (dynamicMissions) addOffer(makeHoldOffer(holdLevel));
+        else {
             DirectorOpOffer o{};
             o.opKind = 8;
             o.difficulty = OP_DIFF_EASY;
@@ -1667,81 +1800,8 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
                         (ts.artyDisruptedTurns == 0 && ts.fuelDegradedTurns == 0 && (seed % 3u == 0u));
         addOffer(pickFuel ? makeFuelRaidOffer() : makeDeepStrikeOffer());
 
-        // Slot 3: [HARD] Decisive Breakthrough (Airfield Seizure / Coalition Spearhead / Urban Strongpoint)
-        {
-            DirectorOpOffer o{};
-            o.difficulty = OP_DIFF_HARD;
-            o.airPolicy = hardAirPol;
-            o.bonusFrontAdvance = true;
-
-            bool pickCoalition = !hasAirbase && IsEuroOrGulfWorld(g_parsed.world) && ((seed & 1u) != 0);
-            if (hasAirbase) {
-                o.opKind = 3;
-                int sx = nearAirbase.gx - objX, sz = nearAirbase.gz - objZ;
-                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
-                o.shiftX = sx; o.shiftZ = sz;
-                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
-                o.landmarkGx = nearAirbase.gx; o.landmarkGz = nearAirbase.gz; o.landmarkType = 4;
-                std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
-                std::snprintf(o.title, sizeof o.title, "Seize the airfield");
-                std::snprintf(o.landmark, sizeof o.landmark, "Airbase");
-                std::snprintf(o.hvts, sizeof o.hvts, "Dug-in tanks, SA-3, ZSU-23, SA-13, infantry, %s counterattack", resTankName);
-                std::snprintf(o.allies, sizeof o.allies, "%s",
-                              hasAirbaseCtrl ? "M270 MLRS and close air support" : "Your task force");
-                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front and use the airbase for 3 battles");
-                std::snprintf(o.summary, sizeof o.summary,
-                              "Seize the airbase at grid %d %d. Expect dug-in air defense and a %s reserve.",
-                              o.objGridX, o.objGridZ, resTankName);
-            } else if (pickCoalition) {
-                o.opKind = 5;
-                o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold") && ((seed & 2u) != 0);
-                int sx = hasSamSite ? (nearSam.gx - objX) : 0;
-                int sz = hasSamSite ? (nearSam.gz - objZ) : 0;
-                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
-                o.shiftX = sx; o.shiftZ = sz;
-                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
-                o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ; o.landmarkType = 6;
-                o.needsLiveSite = !hasSamSite; o.liveSiteType = 6;
-                std::snprintf(o.posture, sizeof o.posture, "COALITION");
-                std::snprintf(o.title, sizeof o.title, "Coalition breakthrough");
-                std::snprintf(o.landmark, sizeof o.landmark, "Fortified line");
-                std::snprintf(o.hvts, sizeof o.hvts, "Enemy tanks, 5 SA-3 launchers, P-15 radar, %s reserve", resTankName);
-                std::snprintf(o.allies, sizeof o.allies, "%s",
-                              o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II");
-                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front and suppress the SAMs for 2 battles");
-                std::snprintf(o.summary, sizeof o.summary,
-                              "Break the fortified line with %s at grid %d %d.",
-                              o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II",
-                              o.objGridX, o.objGridZ);
-            } else {
-                o.opKind = 4;
-                int sx = hasTown ? (nearTown.gx - objX) : 0;
-                int sz = hasTown ? (nearTown.gz - objZ) : 0;
-                ClampShiftForBattle(g_parsed, objX, objZ, sx, sz);
-                o.shiftX = sx; o.shiftZ = sz;
-                o.objGridX = ClampGrid(objX + sx); o.objGridZ = ClampGrid(objZ + sz);
-                o.landmarkGx = o.objGridX; o.landmarkGz = o.objGridZ;
-                o.landmarkType = hasTown ? nearTown.type : 7;
-                // If no large city/town/oasis is nearby (only a tiny rural village or open ground),
-                // fortify the objective with a live TOWN 7 FOB/Strongpoint complex so it's unmistakably fortified in 3D & map!
-                if (!hasMajorTown) {
-                    o.needsLiveSite = true;
-                    o.liveSiteType = 7;
-                }
-                std::snprintf(o.posture, sizeof o.posture, "BREAKTHROUGH");
-                std::snprintf(o.title, sizeof o.title, "Take the strongpoint");
-                std::snprintf(o.landmark, sizeof o.landmark, "%s",
-                              hasMajorTown ? TownTypeLabel(nearTown.type) : "Fortified depot");
-                std::snprintf(o.hvts, sizeof o.hvts, "Dug-in tanks, BMP-3s, infantry, ZSU-23, SA-13, %s reserve", resTankName);
-                std::snprintf(o.allies, sizeof o.allies, "%s", hasAirbaseCtrl ? "M270 MLRS" : "Your task force");
-                std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front");
-                std::snprintf(o.summary, sizeof o.summary,
-                              "Take the %s at grid %d %d. Expect dug-in infantry and a %s counterattack.",
-                              o.landmark, o.objGridX, o.objGridZ, resTankName);
-            }
-            std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
-            addOffer(o);
-        }
+        // Slot 3: [HARD] Decisive Breakthrough
+        addOffer(makeAssaultOffer());
 
         // Smart default selection: SEAD if IADS is Active; Hard Breakthrough if IADS is Suppressed/Degraded!
         if (ts.iadsStatus == IADS_ACTIVE) {
@@ -1753,7 +1813,8 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         // ---- DEFENSE TURN: 3 Offers (Easy/Delay, Medium Spoiling Raid, Hard Fortified Defense) ----
 
         // Slot 0: [EASY] Fighting Delay / Recon Screen
-        {
+        if (dynamicMissions) addOffer(makeAssaultOffer());
+        else {
             DirectorOpOffer o{};
             o.opKind = 9;
             o.difficulty = OP_DIFF_EASY;
@@ -1777,36 +1838,8 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         std::snprintf(raid.posture,sizeof raid.posture,"SPOILING RAID");
         addOffer(raid);
 
-        // Slot 2: [HARD] Fortified Berm Line Defense
-        {
-            DirectorOpOffer o{};
-            o.opKind = 6;
-            o.difficulty = OP_DIFF_HARD;
-            o.airPolicy = hardAirPol;
-            o.bonusFrontAdvance = true;
-            int sx = hasBlueTown ? (nearBlueTown.gx - g_parsed.blueX) : 0;
-            int sz = hasBlueTown ? (nearBlueTown.gz - g_parsed.blueZ) : 0;
-            ClampShiftForBattle(g_parsed, g_parsed.blueX, g_parsed.blueZ, sx, sz);
-            o.shiftX = sx; o.shiftZ = sz;
-            o.objGridX = ClampGrid(g_parsed.blueX + sx); o.objGridZ = ClampGrid(g_parsed.blueZ + sz);
-            o.needsLiveSite = true; o.liveSiteType = 10;
-            o.useGermanCoalition = (ToLowerStr(g_parsed.world) == "poland" || ToLowerStr(g_parsed.world) == "mold");
-            std::snprintf(o.posture, sizeof o.posture, "DEFENSE");
-            std::snprintf(o.title, sizeof o.title, "Hold the berm line");
-            std::snprintf(o.landmark, sizeof o.landmark, "%s",
-                          hasBlueTown ? TownTypeLabel(nearBlueTown.type) : "Berm line");
-            std::snprintf(o.hvts, sizeof o.hvts, "%s breakthrough, %s", resTankName, mlrsName);
-            std::snprintf(o.allies, sizeof o.allies, "%s",
-                          IsEuroOrGulfWorld(g_parsed.world)
-                              ? (o.useGermanCoalition ? "Leopard 2A5 and M109A6" : "Challenger II and M109A6")
-                              : "M2A3 and M109A6");
-            std::snprintf(o.supportNote, sizeof o.supportNote, "%s", AirPolicySupportText(o.airPolicy, snap.serviceBranch, hasAirbaseCtrl));
-            std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to stop the offensive and push back");
-            std::snprintf(o.summary, sizeof o.summary,
-                          "Hold the berms at grid %d %d against a %s breakthrough and %s fire.",
-                          o.objGridX, o.objGridZ, resTankName, mlrsName);
-            addOffer(o);
-        }
+        // Slot 2: Fortified Berm Line Defense
+        addOffer(makeHoldOffer(dynamicMissions ? holdLevel : OP_DIFF_HARD));
 
         g_board.selectedIdx = 2; // Default to Fortified Defense
     }
@@ -2719,8 +2752,6 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         const int gx = strongpoint::cell(d.x), gz = strongpoint::cell(d.z);
         addPlt(d.pid, gx, gz, HeadingTo(d.fx, d.fz), 6, gx, gz, sel.difficulty == OP_DIFF_EASY ? 1 : 2,
                objectives::callsign, "LOGIC: LOGIC_MAIN_DEFENSE");
-        // It belongs to the attacking unit, which feels every vehicle lost there.
-        if (dynamicBattle) manifest.add(dynamic::Side::Red, objectives::callsign, d.pid, true);
         // Infantry in the place itself, from Medium a BMP platoon on its other side, on Hard riflemen with the tanks too.
         const auto& site = layout.goals.goals[1];
         const int heading = HeadingTo(d.fx, d.fz), skill = sel.difficulty == OP_DIFF_EASY ? 1 : 2;
@@ -2815,7 +2846,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     // Cap stock OPFOR maneuver platoons by difficulty so injected HVT/garrison forces + stock waves stay balanced
     // and keep the 512-object engine pool healthy (avoids 54+ OPFOR death-balls on Medium shaping raids).
     int maxStockRedPlt = MaxRedPlatoons(sel.difficulty, sel.opKind);
-    int dynRedPids[8]{}, dynRedCounts[8]{}, dynRedCount = 0;
+    int dynRedPids[8]{}, dynRedOwn[8]{}, dynRedCounts[8]{}, dynRedCount = 0;
     char dynRedName[32]{};
     if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
         int pf = hasDynMission ? int(dynMission.front) : 0;
@@ -2825,13 +2856,25 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             CampaignGetSnapshot(dynSnap);
             if (dynSnap.valid) pf = dynSnap.playerFront;
         }
-        dynRedCount = dynamic::planEnemyPlatoons(pf, std::min(maxStockRedPlt, 8),
-                                                 dynRedPids, dynRedCounts, dynRedName, sizeof dynRedName,
-                                                 explicitRed);
+        dynRedCount = PlanEnemyPlatoons(pf, std::min(maxStockRedPlt, 8), dynRedPids, dynRedCounts, fuelDegraded,
+                                        dynRedName, sizeof dynRedName, explicitRed, dynRedOwn);
         if (dynRedCount > 0) {
             maxStockRedPlt = dynRedCount;
             LogPrintf("[DIRECTOR] Dynamic OOB: %s (front %d) supplies %d combat platoon(s)\n",
                       dynRedName, pf, dynRedCount);
+        }
+        // The outpost belongs to the attacking unit, which feels every vehicle lost there.
+        if (defending && layout.line.dugCount) {
+            const int pid = layout.line.dug[0].pid;
+            int pool = PlatoonUnit(pid);
+            dynamic::DynamicCampaignSlot war{};
+            if (explicitRed >= 0 && explicitRed < dynamic::kMaxFormations && dynamic::current(war)) {
+                dynamic::BattleLoss attacking{};
+                for (int i = 0; i < dynRedCount; ++i) attacking.add(PlatoonUnit(dynRedOwn[i]), dynRedCounts[i]);
+                pool = dynamic::outpostPool(war.formations[explicitRed], attacking, pool);
+            }
+            manifest.add(dynamic::Side::Red, objectives::callsign, pid, pool >= 0, 0, pool);
+            LogPrintf("[DIRECTOR] Outpost platoon %d comes from unit type %d of the attackers\n", pid, pool);
         }
     }
     const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
@@ -2979,11 +3022,13 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     // Only a placed, unchanged platoon came from the OOB.
                     // A substitute BMP assault column is independent.
                     if (overrideSlot >= 0)
-                        manifest.add(dynamic::Side::Red, slot, role, role == overridePid, dynRedCounts[index]);
+                        manifest.add(dynamic::Side::Red, slot, role, role == overridePid, dynRedCounts[index],
+                                     PlatoonUnit(dynRedOwn[index]));
                     continue;
                 }
                 if (overrideSlot >= 0)
-                    manifest.add(dynamic::Side::Red, overrideSlot, overridePid, true, dynRedCounts[overrideSlot]);
+                    manifest.add(dynamic::Side::Red, overrideSlot, overridePid, true, dynRedCounts[overrideSlot],
+                                 PlatoonUnit(dynRedOwn[overrideSlot]));
                 // Part of a dug-in formation fights from its position. The rest counterattacks.
                 if (!defending && overrideSlot >= 0 && overrideSlot < layout.line.dugCount && layout.line.dug[overrideSlot].vehicles) {
                     const auto& d = layout.line.dug[overrideSlot];
@@ -3522,8 +3567,8 @@ bool CampaignDirectorGetBattlePreview(BattleLayoutPreview& out) {
     int pids[8]{}, counts[8]{};
     int dFort = hasDyn ? dynMission.fortified * 256 + dynMission.damage + dynMission.owner * 1024 + dynMission.control * 4096 : -1;
     if (hasDyn) {
-        const int n = dynamic::planEnemyPlatoons(dynMission.front, MaxRedPlatoons(sel.difficulty, sel.opKind), pids, counts,
-                                                 nullptr, 0, dynMission.redFormation);
+        const int n = PlanEnemyPlatoons(dynMission.front, MaxRedPlatoons(sel.difficulty, sel.opKind), pids, counts,
+                                        EnemyFuelShort(CurrentTheater()), nullptr, 0, dynMission.redFormation);
         for (int i = 0; i < n; ++i) dFort = int(unsigned(dFort) * 131u + unsigned(pids[i] * 8 + counts[i]));
     }
     if (s_cache.data.valid &&
@@ -3678,13 +3723,18 @@ static int DynamicCityReqBonus() {
            int(slot.ledger.isShort(dynamic::Side::Blue));
 }
 
+static void RefreshRequisitionBudgetLocked() {
+    const DirectorOpOffer& sel = g_board.offers[std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1)];
+    g_board.reqBudget = ((sel.opKind == 5) ? 8
+                      : (sel.difficulty == OP_DIFF_EASY) ? 3
+                      : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7) + DynamicCityReqBonus();
+}
+
 static void ApplyRequisitionPresetLocked(int presetIdx) {
     if (!g_board.ready || g_board.offerCount <= 0) return;
     int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
     const DirectorOpOffer& sel = g_board.offers[idx];
-    g_board.reqBudget = ((sel.opKind == 5) ? 8
-                      : (sel.difficulty == OP_DIFF_EASY) ? 3
-                      : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7) + DynamicCityReqBonus();
+    RefreshRequisitionBudgetLocked();
     g_board.reqPresetIdx = presetIdx;
     g_board.reqCount = 0;
     g_board.reqSpent = 0;
@@ -3838,8 +3888,27 @@ void CampaignDirectorSelectOffer(int idx) {
         ApplyRequisitionPresetLocked(g_board.useStockAllies ? 3 : 0);
         LogPrintf("[DIRECTOR] Player selected Offer #%d: [%s] %s (req budget=%d pts)\n",
                   idx, sel.posture, sel.title, g_board.reqBudget);
+    } else if (g_board.ready && idx == g_board.selectedIdx && g_board.offerCount > 0) {
+        // The same kind of operation, but cities or fuel may have changed hands meanwhile.
+        RefreshRequisitionBudgetLocked();
+        SyncRequisitionSummaryLocked();
     }
     LeaveCriticalSection(&g_dirLock);
+}
+
+void CampaignDirectorRestartTheater() {
+    EnsureLock();
+    EnterCriticalSection(&g_dirLock);
+    EnsureTheaterLoadedLocked();
+    CampaignSnapshot snap{};
+    CampaignGetSnapshot(snap);
+    if (snap.valid) {
+        g_theaterStore.SyncForCampaign(snap).Restart(snap);
+        g_theaterStore.Save(TheaterFile().c_str());
+        LogPrintf("[DIRECTOR] New war: SAMs, air wing and cleared sites start over\n");
+    }
+    LeaveCriticalSection(&g_dirLock);
+    CampaignDirectorOnBriefingEnter();
 }
 
 bool CampaignDirectorRebuildForSelectedMission() {

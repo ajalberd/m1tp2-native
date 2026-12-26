@@ -431,6 +431,15 @@ static void SyncCommandSelection(const DirectorBoardState& board) {
     }
 }
 
+// Time, territory or the operation changed. Picks that no longer fit the free allowance start over.
+static void RefreshCommandBoard() {
+    DirectorBoardState board{};
+    CampaignDirectorGetBoard(board);
+    SyncCommandSelection(board);
+    CampaignDirectorGetBoard(board);
+    if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+}
+
 static void DrawMissionSelectModal(const DirectorBoardState& board) {
     const bool lanSession = NetLanSessionActive();
     const bool lanCoop = lanSession && NetLanIsHost();
@@ -549,8 +558,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         action.war == campaign_ui::WarChoice::FreePlay ? dynamic::continueWar() : dynamic::restartWar();
         g_rushRepairs = false;
         CampaignDirectorSetSupport(0);
-        SyncCommandSelection(board);
-        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+        RefreshCommandBoard();
         return;
     }
     if (action.recon) {
@@ -574,8 +582,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
             if (action.mission != campaign_ui::selectedMission(slot)) {
                 g_rushRepairs = false;
                 CampaignDirectorSetSupport(0);
-                if (matched == board.selectedIdx && board.reqSpent > board.reqBudget)
-                    CampaignDirectorApplyRequisitionPreset(0);
+                RefreshCommandBoard();
                 return;
             }
         }
@@ -589,8 +596,7 @@ static void DrawMissionSelectModal(const DirectorBoardState& board) {
         dynamic::restAndRefit(action.rest);
         g_rushRepairs = false;
         CampaignDirectorSetSupport(0);
-        SyncCommandSelection(board);
-        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+        RefreshCommandBoard();
         return;
     }
     // A simultaneous Enter must not confirm a purchase that hasn't been displayed.

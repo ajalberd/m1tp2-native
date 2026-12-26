@@ -14,6 +14,7 @@
 #include "../src/net_lan_proto.h"
 #include "../src/dynamic_campaign_state.h"
 #include "../src/campaign_simulation.h"
+#include "../src/campaign_ui.h"
 #include "../src/damage_model.h"
 #include "../src/crew.h"
 #include "../src/vehicle_shape.h"
@@ -2179,6 +2180,157 @@ static void checkUnderFire() {
     assert(evasion::apart(at,goal)<=70);
 }
 
+// Every mission kind finds its own offer on either board, and a Hold follows the campaign's difficulty.
+static void checkMissionOffers() {
+    using namespace m1;
+    const auto saved=fixture;
+    const auto parsed=ReadTextFile("Game/battle.txt");
+    bool boards[2]{};
+    for (int difficulty:{0,1,2}) for (int battles:{0,8}) {
+        fixture.difficulty=difficulty;
+        fixture.totalBattles=fixture.wins=battles;
+        auto& ts=g_theaterStore.SyncForCampaign(fixture);
+        ts.lastDefenseBattle=0;
+        auto text=parsed;
+        if (!battles) { // the stock battle is a defense, turn it into an attack
+            const auto at=text.find("OBJECTIVE: RED");
+            text.erase(at,text.find('\n',at)-at+1);
+        }
+        assert(WriteTextFile("Game/battle.txt",text) && PrepareBoardLocked("Game/battle.txt","."));
+        boards[g_board.isDefense]=true;
+        dynamic::DynamicMission m{};
+        for (int before=0;before<g_board.offerCount;++before) {
+            g_board.selectedIdx=before; // whatever was picked last
+            auto offer=[&](int kind) -> const DirectorOpOffer& {
+                m.opKind=uint8_t(kind);
+                return g_board.offers[campaign_ui::matchDirectorOffer(g_board,m)];
+            };
+            assert(offer(2).opKind==6 && offer(2).difficulty==OP_DIFF_HARD-difficulty);
+            for (int kind:{0,3}) assert(offer(kind).opKind>=3 && offer(kind).opKind<=5 && offer(kind).difficulty==OP_DIFF_HARD);
+            assert(offer(1).difficulty==OP_DIFF_MEDIUM && (offer(1).opKind==1 || offer(1).opKind==2 || offer(1).opKind==7));
+        }
+    }
+    assert(boards[0] && boards[1]);
+    g_cfg.campaignMode=CAMPAIGN_ORIGINAL; // the stock modes keep their boards
+    fixture.totalBattles=fixture.wins=8;
+    assert(WriteTextFile("Game/battle.txt",parsed) && PrepareBoardLocked("Game/battle.txt","."));
+    assert(g_board.offers[0].opKind==9 && g_board.offers[2].difficulty==OP_DIFF_HARD);
+    g_cfg.campaignMode=CAMPAIGN_DYNAMIC;
+    fixture=saved;
+    std::printf("Mission kinds and their offers OK\n");
+}
+// Short of fuel the enemy unit fights in older tanks, and still pays with its own.
+static void checkFuelShortage() {
+    using namespace m1;
+    dynamic::enemyPlatoons=3;
+    int pids[8]{},counts[8]{},own[8]{};
+    assert(PlanEnemyPlatoons(0,3,pids,counts,false,nullptr,0,-1,own)==3 && pids[0]==39 && own[0]==39);
+    assert(PlanEnemyPlatoons(0,3,pids,counts,true,nullptr,0,-1,own)==3);
+    assert(pids[0]==41 && own[0]==39 && pids[1]==45 && own[1]==45 && counts[0]==4);
+    auto& ts=g_theaterStore.SyncForCampaign(fixture);
+    for (int turns:{0,2}) {
+        ts.fuelDegradedTurns=turns;
+        assert(PrepareBoardLocked("Game/battle.txt","."));
+        CampaignDirectorSelectOffer(0);
+        assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+        const auto battle=ReadTextFile(g_cachedRedirect);
+        // The first platoon of the unit. Garrisons and reserves have their own rules.
+        int first=0;
+        assert(std::sscanf(battle.c_str()+battle.find("PLATOON:",battle.find("PLATOON: 0 ")+1),"PLATOON: %d",&first)==1);
+        assert(first==(turns ? 41 : 39));
+        const auto lost=g_groundManifest.deployed(dynamic::Side::Red);
+        assert(lost.counts[29]==8 && lost.counts[32]==3 && !lost.counts[30]);
+        // The wrecks on the field are T-72M1s, the unit loses its T-72B1s.
+        g_groundManifest.recordDeath(dynamic::Side::Red,0,turns ? 30 : 29);
+        assert(g_groundManifest.redRoster.counts[29]==1 && g_groundManifest.redRoster.total()==1);
+    }
+    ts.fuelDegradedTurns=0;
+    dynamic::enemyPlatoons=0;
+    std::printf("Fuel shortage and older tanks OK\n");
+}
+// The outpost on a Hold is paid from what the attacking unit has.
+static void checkOutpostLosses() {
+    using namespace m1::dynamic;
+    for (int theater:{0,1,2,3,4}) {
+        Formation oob[kMaxFormations]{};
+        seedOrderOfBattle(oob,theater,1);
+        for (auto& f:oob) {
+            if (!f.valid || f.side!=uint8_t(Side::Red)) continue;
+            for (int unit:{30,32}) { // T-72M1s, or BMP-2s on Easy
+                const int pool=outpostPool(f,{},unit);
+                if (pool<0) continue;
+                BattleManifest manifest{};
+                manifest.add(Side::Red,23,unit==30 ? 41 : 45,true,0,pool);
+                for (int i=0;i<4;++i) manifest.recordDeath(Side::Red,23,unit);
+                auto hit=f;
+                assert(applyLosses(hit,manifest.redRoster,false,1).removed==(unit==30 ? 4 : 3));
+            }
+        }
+    }
+    Formation f{};
+    f.valid=1; f.side=uint8_t(Side::Red);
+    f.setPool(0,27,9); f.setPool(1,28,6); f.setPool(2,33,2); f.setPool(3,39,4);
+    BattleLoss attacking{};
+    attacking.add(27,9);
+    assert(outpostPool(f,attacking,30)==28 && outpostPool(f,attacking,32)==33 && outpostPool(f,attacking,39)==-1);
+    attacking.add(28,6);
+    assert(outpostPool(f,attacking,30)>=27); // the whole unit attacks: still its tanks
+    // The stock front stays clear of both ends, where the 1998 campaign would stop.
+    for (int nodes:{3,12,40}) for (int node=-2;node<nodes+2;++node) {
+        const int kept=nodeInPlay(node,nodes);
+        assert(kept>=1 && kept<=nodes-2 && (node<1 || node>nodes-2 || kept==node));
+    }
+    std::printf("Outpost losses and front ends OK\n");
+}
+static void checkRepairStore() {
+    using m1::damage::Repairs; using m1::damage::RepairStore;
+    const char* path="repairs-test.bin";
+    auto put=[&](const void* data,size_t bytes) {
+        FILE* f=std::fopen(path,"wb");
+        assert(f && std::fwrite(data,1,bytes,f)==bytes && !std::fclose(f));
+    };
+    Repairs old{0x314d4445,23,4,2,90};
+    old.rest[1]=5; old.wait[2]=24;
+    RepairStore all;
+    for (size_t bytes:{Repairs::legacySize(),Repairs::olderSize(),sizeof(Repairs)}) { // files of older versions
+        put(&old,bytes);
+        assert(all.read(path) && all.used==1 && all.find(23) && all.find(23)->matches(23,4,2,95) && !all.find(24));
+        assert(all.find(23)->rest[1]==(bytes>Repairs::legacySize() ? 5 : 0));
+        assert(all.find(23)->wait[2]==(bytes==sizeof(Repairs) ? 24 : 0));
+    }
+    // A second commander's battle leaves the first one's tanks alone.
+    all.put({0x314d4445,77,1,0,3});
+    FILE* f=std::fopen(path,"wb");
+    assert(f && all.write(f) && !std::fclose(f));
+    assert(all.read(path) && all.used==2 && all.slot[0].campaign==77 && all.find(23)->wait[2]==24);
+    old.hours=99;
+    all.put(old);
+    assert(all.used==2 && all.slot[0].campaign==23 && all.slot[0].hours==99 && all.find(77)->hours==3);
+    for (uint32_t k=100;k<107;++k) all.put({0x314d4445,k,1,0,1});
+    assert(all.used==8 && all.find(23) && !all.find(77)); // the one not played longest makes room
+    f=std::fopen(path,"wb");
+    assert(f && all.write(f) && !std::fclose(f) && all.read(path) && all.used==8);
+    put("nonsense",8);
+    assert(!all.read(path) && !all.used && !all.find(23));
+    std::printf("Repair records per campaign OK\n");
+}
+static void checkNewWar() {
+    using namespace m1;
+    CampaignSnapshot snap{};
+    snap.valid=true; snap.theaterId=1; snap.difficulty=1; snap.repairKey=9;
+    snap.wins=20; snap.losses=5; snap.totalBattles=25; snap.elapsedHours=300;
+    TheaterStateStore store{};
+    auto& ts=store.SyncForCampaign(snap);
+    ts.iadsStatus=IADS_SUPPRESSED; ts.iadsTurns=ts.fuelDegradedTurns=ts.airbaseControlTurns=2;
+    ts.MarkSiteCleared(500,500,6,4);
+    ts.wing.helicopters=0;
+    ts.Restart(snap);
+    assert(!ts.iadsTurns && !ts.fuelDegradedTurns && !ts.airbaseControlTurns && !ts.clearedCount);
+    assert(ts.wing.helicopters==AirWing{}.helicopters);
+    assert(&store.SyncForCampaign(snap)==&ts && !ts.DefenseReason(snap,false,false)); // no old grudge
+    std::printf("New war starts over OK\n");
+}
+
 int main(int argc,char** argv) {
     using namespace m1;
     namespace fs=std::filesystem;
@@ -2190,6 +2342,8 @@ int main(int argc,char** argv) {
     checkAirDefense();
     checkRanging();
     checkSmoothSteps();
+    checkOutpostLosses();
+    checkNewWar();
     checkUpdates();
     checkModFiles();
     checkHelicopters();
@@ -2287,6 +2441,7 @@ int main(int argc,char** argv) {
     mission.opKind = 2;
     assert(ComputeBattleLayout(g_parsed, assault, false, &mission, ".", preview));
     assert(preview.effectiveOpKind == 6 && preview.defending);
+    checkRepairStore();
     checkAirOperations();
     checkBattlefieldLayout();
     checkHeldAirfield(game);
@@ -2301,10 +2456,10 @@ int main(int argc,char** argv) {
         auto has=[&](const std::string& key){return text.find(key)!=std::string::npos;};
         auto grid=std::to_string(g_activeOp.objGridX)+" "+std::to_string(g_activeOp.objGridZ);
         assert(has("OBJECTIVE: BLUE OBJECTIVE_ONEKRADIUS "+grid));
-        if (i==1) {
+        if (i!=2) {
             assert(has("MISSION_BLUE_DELIBERATE") && !has("OBJECTIVE: RED"));
         } else {
-            assert(has(i==0?"MISSION_BLUE_DEFEND_SECTOR":"MISSION_BLUE_DEFEND_POS"));
+            assert(has("MISSION_BLUE_DEFEND_POS"));
             assert(has("MISSION_RED_BREAKTHRU") && has("OBJECTIVE: RED OBJECTIVE_ONEKRADIUS "+grid));
             assert(!has("LOGIC_MAIN_DEFENSE") && !has("ADDWAYPT: 550 550"));
             assert(has("LOGIC_MECH_ASSAULT") || has("LOGIC_TANK_ASSAULT"));
@@ -2350,6 +2505,7 @@ int main(int argc,char** argv) {
             }
         }
         assert(WriteTextFile("Game/battle.txt", source));
+        fixture.difficulty = 0; // a Hard campaign has Hard holds
         for (int status : {IADS_ACTIVE, IADS_DEGRADED, IADS_SUPPRESSED}) {
             auto& ts = g_theaterStore.SyncForCampaign(fixture);
             ts.iadsStatus = status;
@@ -2373,6 +2529,9 @@ int main(int argc,char** argv) {
                 assert((battle.find("SUPPORT: 17 ") != std::string::npos) == (status != IADS_ACTIVE));
             }
         }
+        fixture.difficulty = 1;
+        checkMissionOffers();
+        checkFuelShortage();
     }
     LeaveCriticalSection(&g_dirLock);
     fixture.totalBattles=++fixture.wins;

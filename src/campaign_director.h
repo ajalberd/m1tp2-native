@@ -197,6 +197,8 @@ void CampaignDirectorSelectOffer(int idx);
 bool CampaignDirectorGetBattlePreview(BattleLayoutPreview& out);
 // Rebuild the synthesized battle.txt immediately after committing a Dynamic operation.
 bool CampaignDirectorRebuildForSelectedMission();
+// A new war under the same commander: SAMs, air wing, cleared sites and timers start over.
+void CampaignDirectorRestartTheater();
 int  CampaignDirectorGetRequisitionCatalog(int serviceBranch, const char* world, bool isCoalition,
                                            RequisitionUnit* out, int maxOut);
 void CampaignDirectorApplyRequisitionPreset(int presetIdx);

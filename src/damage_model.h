@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 namespace m1::damage {
 // All values are game balance parameters in native score units and 100 Hz ticks.
@@ -229,5 +231,37 @@ struct Repairs {
         carry=uint8_t(h%12);
         return w;
     }
+};
+
+// One record per campaign, the latest first. Older files hold a single one, in any of its sizes.
+struct RepairStore {
+    static constexpr int capacity = 8;
+    Repairs slot[capacity]{};
+    int used=0;
+    bool read(const char* path) {
+        *this={};
+        FILE* f=std::fopen(path,"rb");
+        if (!f) return false;
+        uint8_t data[capacity*sizeof(Repairs)+1];
+        const size_t got=std::fread(data,1,sizeof data,f);
+        std::fclose(f);
+        if (got==Repairs::legacySize() || got==Repairs::olderSize()) used=1;
+        else if (got && got<sizeof data && got%sizeof(Repairs)==0) used=int(got/sizeof(Repairs));
+        else return false;
+        std::memcpy(static_cast<void*>(slot),data,got);
+        return true;
+    }
+    const Repairs* find(uint32_t campaign) const {
+        for (int i=0;i<used;i++) if (slot[i].campaign==campaign) return &slot[i];
+        return nullptr;
+    }
+    void put(const Repairs& r) {
+        int at=0;
+        while (at<used && slot[at].campaign!=r.campaign) ++at;
+        if (at==used) { if (used<capacity) ++used; else --at; } // the oldest makes room
+        for (;at>0;--at) slot[at]=slot[at-1];
+        slot[0]=r;
+    }
+    bool write(FILE* f) const { return std::fwrite(slot,sizeof(Repairs),size_t(used),f)==size_t(used); }
 };
 } // namespace m1::damage

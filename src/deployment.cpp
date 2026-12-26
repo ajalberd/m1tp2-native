@@ -36,6 +36,7 @@ constexpr uint32_t kCopyCrewStatus    = 0x429C20; // (campaign, result)
 constexpr uint32_t kAddPractice       = 0x429FD0; // (campaign)
 
 unsigned want=15;      // tanks requested for the next battle
+unsigned initial=15;   // what a campaign starts with, set by tests
 unsigned active=15;    // tanks deployed in the current battle
 bool hooked;           // battle file spawns pass through createPlatoon
 bool spawned;          // player platoon created this battle
@@ -202,7 +203,7 @@ void install() {
     bool okSpawn=InstallCallVerified(kCallCreatePlatoon,kCreatePlatoon,reinterpret_cast<void*>(&createPlatoon));
     hooked=okSpawn;
     char text[8]{};
-    if (GetEnvironmentVariableA("M1TP2_DEPLOY",text,sizeof text) && validMask(parse(text))) want=parse(text);
+    if (GetEnvironmentVariableA("M1TP2_DEPLOY",text,sizeof text) && validMask(parse(text))) want=initial=parse(text);
     LogPrintf("[DEPLOY] Debrief slots %s, platoon spawn %s, next deployment %u tank(s)\n",
               okLoop?"hooked":"FAILED",okSpawn?"hooked":"FAILED",count(want));
 }
@@ -217,6 +218,7 @@ int slotOf(int index) {
 }
 void reset() {
     active=15;
+    want=initial; // the crews of a battle that never came don't carry over to another campaign
     spawned=kept=false;
     for (int s=0;s<4;s++) spawnSlot[s]=hulls[s]=s;
 }

@@ -27,6 +27,9 @@ constexpr uint32_t kVaApplyFrontBranch    = 0x42A610;
 constexpr uint32_t kVaCallSimOtherFronts  = 0x429D17; // call 0x42A370 inside CampaignPostBattle
 constexpr uint32_t kVaCallApplyBranch     = 0x42A527; // call 0x42A610 inside CheckFrontBranches
 
+constexpr uint32_t kVaCampaignCheckpoint  = 0x429DE0; // battles and hours that end a stock campaign
+constexpr uint32_t kVaCallCheckpoint      = 0x429DB7; // call 0x429DE0 inside CampaignPostBattle
+
 static const char* const kFrontNames[4] = { "RED", "GRN", "YEL", "BLU" };
 
 struct FlankEventState {
@@ -282,8 +285,9 @@ int16_t __cdecl Hook_SelectServiceDialog(void* platoonSlot) {
 
 int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     if (camp) g_activeCampaign = reinterpret_cast<uint8_t*>(camp);
-    CampaignDirectorOnBriefingEnter();
+    // The map first: the cities held there set the requisition points of the board.
     SyncDynamicEnter();
+    CampaignDirectorOnBriefingEnter();
     if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && !NetLanSessionActive() && dynamic::hasUnshownReport()) {
         OverlayRunCampaignUpdateModal();
     }
@@ -296,7 +300,26 @@ int __cdecl Hook_ShowBriefingScreen(void* camp, void* btlData, int flags) {
     int res = reinterpret_cast<ShowBriefingFn>(addr::ShowBriefingScreen)(camp, btlData, flags);
     g_briefingDepth--;
     if (campaign_worker::active()) LogPrintf("[AUTOPILOT] Briefing returned %d\n", res);
+    // Backed out. Nothing is committed any more, so time can pass and nothing is paid.
+    if (!res && dynamicFronts() && !NetLanSessionActive()) {
+        dynamic::clearMissionSpending();
+        dynamic::uncommit();
+    }
     return res;
+}
+
+// The 1998 campaign retires a commander at fixed battle counts and hours, or when the front
+// reaches either end. The Dynamic campaign ends with its own final battle instead.
+int __cdecl Hook_CampaignCheckpoint(void* campSub) {
+    if (dynamicFronts()) return 0;
+    return reinterpret_cast<int(__cdecl*)(void*)>(kVaCampaignCheckpoint)(campSub);
+}
+
+static void KeepFrontInPlay(uint8_t* camp) {
+    if (!dynamicFronts() || !camp || !IsReadablePtr(camp, 0x520)) return;
+    const int front = std::clamp(*reinterpret_cast<const int32_t*>(camp + 0x460), 0, 3);
+    auto& node = *reinterpret_cast<int32_t*>(camp + 0x468 + front * 0x28 + 0x04);
+    node = dynamic::nodeInPlay(node, ReadFrontMaxNodes(front));
 }
 
 int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
@@ -319,6 +342,7 @@ int __cdecl Hook_CampaignPostBattle(void* camp, void* btlData, void* result) {
         kia = lost != 0;
     }
     deploy::beforePostBattle(static_cast<uint8_t*>(camp));
+    KeepFrontInPlay(static_cast<uint8_t*>(camp));
     int res = reinterpret_cast<CampPostBattleFn>(addr::CampaignPostBattle)(camp, btlData, result);
     deploy::afterPostBattle(static_cast<uint8_t*>(camp));
     if (camp && IsReadablePtr(camp, 0x24))
@@ -435,6 +459,9 @@ void CampaignInstallHooks() {
                                         reinterpret_cast<void*>(&Hook_SimulateOtherFronts));
     bool okBranch = InstallCallVerified(kVaCallApplyBranch, kVaApplyFrontBranch,
                                         reinterpret_cast<void*>(&Hook_ApplyFrontBranch));
+
+    if (!InstallCallVerified(kVaCallCheckpoint, kVaCampaignCheckpoint, reinterpret_cast<void*>(&Hook_CampaignCheckpoint)))
+        LogPrintf("[CAMPAIGN] Checkpoint hook FAILED, long campaigns end early\n");
 
     // 2. Track active CampaignState* and Campaign Map / Pre-Battle / Post-Battle lifecycle
     bool okUpd1  = InstallCallVerified(addr::CallShowCampMap1, addr::ShowCampaignMap,

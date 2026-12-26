@@ -207,6 +207,20 @@ struct BattleLoss {
     }
 };
 
+// Enemy tanks and infantry carriers come in several models. A dug-in outpost has its own, so its
+// platoon is paid from the pool of that kind with the most left outside the attack. -1: it has none.
+inline int outpostPool(const Formation& f, const BattleLoss& attacking, int unit) {
+    auto kind = [](int u) { return u >= 27 && u <= 30 ? 1 : u >= 31 && u <= 33 ? 2 : 0; };
+    int best = -1, most = -256;
+    for (int i = 0; i < f.poolCount && i < kMaxFormationTypes; ++i) {
+        const int u = f.pools[i].unitType;
+        if (!f.pools[i].count || u >= BattleLoss::kUnits || !kind(u) || kind(u) != kind(unit)) continue;
+        const int spare = int(f.pools[i].count) - attacking.counts[u];
+        if (spare > most) { best = u; most = spare; }
+    }
+    return best;
+}
+
 struct FormationLossSummary {
     int  removed   = 0;
     bool withdrew  = false;

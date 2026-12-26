@@ -75,6 +75,13 @@ struct TheaterSlot {
                       "SAMs active. Raid them for air support.");
     }
 
+    // A new war under the same commander, whose battles and hours go on counting.
+    void Restart(const CampaignSnapshot& snap) {
+        ResetForCampaign(theaterId, difficulty, snap.wins, snap.losses, snap.elapsedHours);
+        campaignKey = snap.repairKey;
+        lastDefenseBattle = snap.totalBattles;
+    }
+
     int32_t ShapingDuration() const {
         // 2 battles base, +1 battle bonus while holding a captured Forward Airbase
         return (airbaseControlTurns > 0) ? 3 : 2;
