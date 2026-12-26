@@ -575,7 +575,9 @@ static void checkDeployment() {
     static_assert(m1::damage::Repairs::olderSize()+4==sizeof(m1::damage::Repairs));
     // A destroyed tank is away for 24 h of campaign time.
     m1::damage::Repairs gone{0x314d4445,23,4,2,90};
-    gone.wait[1]=m1::damage::Repairs::replacement;
+    using m1::damage::Repairs;
+    static_assert(Repairs::newTankHours(0)==24 && Repairs::newTankHours(1)==12 && !Repairs::newTankHours(2));
+    gone.wait[1]=Repairs::replacement;
     assert(gone.matches(23,4,2,95) && gone.missing()==2 && gone.waiting(1,97)==17 && gone.waiting(1,200)==0);
     m1::dynamic::spending::advanceTo(gone,98);
     assert(gone.wait[1]==16 && gone.hours==98);

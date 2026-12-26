@@ -58,7 +58,7 @@ bool warning();
 void draw();
 // The saved repair record, if it belongs to the open campaign as it is now.
 bool campaignRepairs(Repairs& r);
-// Tanks of the player's platoon still on their way, bit s = tank s+1. A destroyed tank takes 24 h to replace in the
+// Tanks of the player's platoon still on their way, bit s = tank s+1. A destroyed tank takes 12 or 24 h to replace in the
 // Dynamic campaign, except on Easy.
 unsigned missingTanks(const Repairs& r);
 unsigned missingTanks();

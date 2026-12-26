@@ -205,6 +205,8 @@ struct Repairs {
     // Hours until a new tank replaces a destroyed one. 0: the tank is there. Older files end before this.
     uint8_t wait[4]{};
     static constexpr int replacement = 24;
+    // Hours by campaign difficulty: 0 Hard, 1 Medium, 2 Easy.
+    static constexpr int newTankHours(int difficulty) { return difficulty>=2 ? 0 : difficulty==1 ? 12 : replacement; }
     bool matches(uint32_t key,int w,int l,int h) const {
         if (magic!=0x314d4445 || campaign!=key || !key || w+l==0 ||
             w!=wins || l!=losses || h<hours || hours<0) return false;

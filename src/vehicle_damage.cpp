@@ -1006,8 +1006,9 @@ void finish(bool won,bool kia) {
     // The debrief knows every tank that was lost, also those that no fire took.
     const auto* debrief=reinterpret_cast<const deploy::SlotResult*>(0x87AA14);
     // The stock game pulls a platoon that lost three tanks back for more than a day. The new ones come meanwhile.
-    if (r.hours-before.elapsedHours<Repairs::replacement && waitsForTanks()) for (int s=0;s<4;s++)
-        if (platoon[s] && debrief[s].status==3 && !(back&(1u<<s))) r.wait[s]=Repairs::replacement;
+    const int delivery=Repairs::newTankHours(before.difficulty);
+    if (r.hours-before.elapsedHours<delivery && waitsForTanks()) for (int s=0;s<4;s++)
+        if (platoon[s] && debrief[s].status==3 && !(back&(1u<<s))) r.wait[s]=uint8_t(delivery);
     r.keepOne();
     if (const unsigned missing=missingTanks(r)) ordered=deploy::count(missing);
     if (!store(r)) {
