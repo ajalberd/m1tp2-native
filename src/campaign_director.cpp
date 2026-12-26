@@ -1001,6 +1001,9 @@ static ParsedBattle AimBattle(const ParsedBattle& pb, const DirectorOpOffer& sel
         float score = random() * 6.f - std::abs(step) * .8f;
         const int sx = dynM->gx + int(std::lround(ux * distance)), sz = dynM->gz + int(std::lround(uz * distance));
         if (ClampGrid(sx) != sx || ClampGrid(sz) != sz) score -= 40;
+        // On a hold the attack forms up beyond that, and has to fit on the map.
+        const int ax = dynM->gx + int(std::lround(ux * 60)), az = dynM->gz + int(std::lround(uz * 60));
+        if (defending && (ClampGrid(ax) != ax || ClampGrid(az) != az)) score -= 30;
         if (!terrain.isOpenSite(sx, sz, 300.f)) score -= 12;
         for (int d = 6; d <= int(distance); d += 3)
             if (!terrain.isOpenSite(dynM->gx + int(ux * d), dynM->gz + int(uz * d), 100.f)) score -= 2;
@@ -1064,6 +1067,10 @@ static ParsedBattle AimBattle(const ParsedBattle& pb, const DirectorOpOffer& sel
     }
     return out;
 }
+
+// The attack on a hold forms up this far out, in 100 m cells. The stock assault plan needs more than 3 km: its first
+// stop is there, and a platoon that starts closer drives back to it. The battle box lies ahead of the line to fit it in.
+static constexpr int kHoldAttack = 50, kHoldBox = 22;
 
 // Enemy infantry belongs on the enemy's side of the player, never in the rear.
 static bool EnemySide(const BattleLayoutPreview& L, int gx, int gz) {
@@ -2169,8 +2176,8 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     if (dirL < 1.0f) { dirX = 0.0f; dirZ = -1.0f; dirL = 1.0f; }
     dirX /= dirL; dirZ /= dirL;
 
-    const int finalBfX = ClampGrid(defending ? finalBlueX + int(std::lround(dirX * 14)) : (finalBlueX + finalObjX) / 2);
-    const int finalBfZ = ClampGrid(defending ? finalBlueZ + int(std::lround(dirZ * 14)) : (finalBlueZ + finalObjZ) / 2);
+    const int finalBfX = ClampGrid(defending ? finalBlueX + int(std::lround(dirX * kHoldBox)) : (finalBlueX + finalObjX) / 2);
+    const int finalBfZ = ClampGrid(defending ? finalBlueZ + int(std::lround(dirZ * kHoldBox)) : (finalBlueZ + finalObjZ) / 2);
     const int attackHeading = HeadingTo(-dirX, -dirZ);
     const int blueHeading   = HeadingTo(dirX, dirZ);
 
@@ -2299,7 +2306,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (defending) for (int i = 0; i < layout.line.dugCount; ++i)
         starts.emplace_back(strongpoint::cell(layout.line.dug[i].x), strongpoint::cell(layout.line.dug[i].z));
     // The attack forms up outside the circle of the second objective, and next to it only when nothing else is open.
-    auto formUp = [&](int depth,int lateral,int& x,int& z,bool clear) {
+    auto formUp = [&](int depth,int lateral,int& x,int& z,bool clear,int least) {
         int ax=finalBlueX+int(std::lround(dirX*depth+dirZ*lateral));
         int az=finalBlueZ+int(std::lround(dirZ*depth-dirX*lateral));
         for (int r=0;r<=16;++r) for (int u=-r;u<=r;++u) for (int v=-r;v<=r;++v) {
@@ -2307,7 +2314,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             int px=ax+u, pz=az+v;
             if (std::abs(px-finalBfX)>39 || std::abs(pz-finalBfZ)>39 ||
                 ClampGrid(px)!=px || ClampGrid(pz)!=pz ||
-                (px-finalBlueX)*dirX+(pz-finalBlueZ)*dirZ<21 ||
+                (px-finalBlueX)*dirX+(pz-finalBlueZ)*dirZ<21 || std::hypot(px-finalBlueX,pz-finalBlueZ)<least ||
                 !terrain.isOpenSite(px,pz,130)) continue;
             bool occupied=false;
             for (auto [sx,sz] : starts)
@@ -2322,7 +2329,12 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         return false;
     };
     auto approach = [&](int depth,int lateral,int& x,int& z) {
-        return formUp(depth,lateral,x,z,true) || formUp(depth,lateral,x,z,false);
+        // Where the map ends or the ground is closed, as far out as it goes.
+        const int range=int(std::hypot(depth,lateral));
+        for (int back=0;back<=24;back+=6)
+            for (bool clear : {true,false})
+                if (formUp(std::max(depth-back,23),lateral,x,z,clear,std::max(range-back-4,21))) return true;
+        return false;
     };
     // Open ground for an ally on a hold: its place beside the line, or the nearest further back.
     std::vector<std::pair<int,int>> allySpots;
@@ -2686,7 +2698,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int openFlank = ((finalBlueX * 7 + finalBlueZ + (hasDynMission ? dynMission.missionIdx : 0)) & 1) ? 1 : -1;
     auto flank = [&](int n, int& x, int& z) {
         const int side = n % 2 ? -openFlank : openFlank;
-        return approach(23, side * 27, x, z) || approach(27, side * 20, x, z);
+        return approach(kHoldAttack * 3 / 4, side * (kHoldAttack * 2 / 3), x, z);
     };
     int flankers = 0;
     if (defending && hasDynMission) {
@@ -2695,7 +2707,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             const int pid = i == 2 ? 51 : reserveTankPid; // BTR-90s: wheels, missiles and a squad each
             int ax, az;
             if (i < 2) {
-                if (approach(30, i * openFlank * 13, ax, az))
+                if (approach(kHoldAttack + 1, i * openFlank * 13, ax, az))
                     addPlt(pid, ax, az, attackHeading, 6, finalBlueX, finalBlueZ, 2, 16 + i, "LOGIC: LOGIC_TANK_ASSAULT");
             } else if (flank(flankers, ax, az)) {
                 if (i == 2) {
@@ -3012,7 +3024,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     // The first of the late platoons comes round the open flank.
                     const bool wide=placedAttackers==3 && sel.difficulty>=OP_DIFF_MEDIUM && flank(flankers,ax,az);
                     if (wide) ++flankers;
-                    if (!wide && !approach(27+index*2,lane[index],ax,az)) continue;
+                    if (!wide && !approach(kHoldAttack+std::min(index*2,8),lane[index],ax,az)) continue;
                     ++placedAttackers;
                     const char* logic=role<=42 ? "LOGIC: LOGIC_TANK_ASSAULT" :
                                       role>=58 && role<=60 ? "LOGIC: LOGIC_RECON" : "LOGIC: LOGIC_MECH_ASSAULT";

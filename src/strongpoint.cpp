@@ -170,7 +170,7 @@ void shell(unsigned now) {
     constexpr int he=52, smoke=68;
     const auto& g=planned.guns;
     if (!g.missions || now<200) return;
-    const int due=g.first+shelled*g.gap, screen=20+screened*80;
+    const int due=g.first+shelled*g.gap, screen=190+screened*80; // when the attack comes into range
     const bool fire=shelled<g.missions && int(now/100)>=due, cover=g.smoke && screened<2 && int(now/100)>=screen;
     if (!fire && !cover) return;
     uint32_t caller=0;
