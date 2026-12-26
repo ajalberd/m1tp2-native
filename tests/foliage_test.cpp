@@ -628,6 +628,27 @@ static void checkForest() {
     testMem<int>(addr::g_BuildingCount) = 0;
 }
 
+// Plants and structures darken with the ground, also in deep twilight, which the game does not flag as night.
+static void checkObjectLight() {
+    uint32_t palette[256];
+    std::fill_n(palette, 256, 0xffc0c0c0u); // bright sky and markings, which must not count
+    auto light = [&](uint32_t r, uint32_t g, uint32_t b, bool arid) {
+        std::fill_n(palette + 104, 8, 0xff000000u | b << 16 | g << 8 | r);
+        return lighting3d::objectLight(palette, false, arid);
+    };
+    // The stock ground colours of Poland and Iraq at midday and in twilight.
+    const Vec noon = light(63, 73, 47, false), desertNoon = light(169, 152, 122, true);
+    const Vec dusk = light(21, 24, 29, false), desertDusk = light(37, 34, 34, true);
+    assert(std::fabs(noon.x - 1.14f) < .001f && std::fabs(noon.y - 1.055f) < .001f && std::fabs(noon.z - .86f) < .001f);
+    assert(std::fabs(desertNoon.y - noon.y) < .001f);
+    assert(dusk.x < noon.x * .4f && dusk.y < noon.y * .4f && dusk.z > dusk.x);
+    assert(desertDusk.x < noon.x * .3f && desertDusk.y < noon.y * .3f);
+    // Leaves may stand out a little, but never as they did at midday.
+    const Vec leaves = lighting3d::objectLight(palette, false, true, .75f);
+    assert(leaves.y > desertDusk.y && leaves.y < noon.y * .5f);
+    LogPrintf("Tree light at noon %.2f, in twilight %.2f OK\n", noon.y, dusk.y);
+}
+
 static void checkMoon(int width, int height) {
     windowW = width;
     windowH = height;
@@ -3292,6 +3313,7 @@ int main(int argc, char** argv) {
     g_pass = WorldPass::Opaque;
     assert(GlideSkipForestDecal(6) && GlideSkipForestDecal(10) && !GlideSkipForestDecal(7));
     g_pass = WorldPass::Outside;
+    checkObjectLight();
     checkMoon(640, 480);
     checkMoon(3440, 1440);
     checkCrew(argc==2?argv[1]:nullptr);

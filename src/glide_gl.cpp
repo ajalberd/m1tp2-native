@@ -411,7 +411,7 @@ uniform sampler2D uSceneTex;
 uniform vec2  uUvSize;
 uniform vec2  uViewPx;
 uniform float uTimeSec;
-uniform float uGain; // the tube turns itself down in daylight
+uniform float uGain; // the tube turns itself down when the sky is still light
 out vec4 FragColor;
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -420,7 +420,7 @@ float hash12(vec2 p) {
 }
 float light(vec2 at) { // fires and tracers keep their own colours in the game's picture
     vec3 c = texture(uSceneTex, clamp(at, vec2(0.001), vec2(0.999)) * uUvSize).rgb;
-    return max(c.r, c.g) * uGain;
+    return max(c.r, c.g);
 }
 void main() {
     float unit = 1.0 / 480.0; // one line of the original screen
@@ -430,16 +430,18 @@ void main() {
     float glow = 0.0;
     for (int i = 0; i < 24; ++i) {
         float a = float(i) * 2.39996, r = 1.5 + 17.0 * sqrt(float(i) / 24.0) * float(i) / 24.0;
-        glow += max(0.0, light(vUV + px * r * vec2(cos(a), sin(a))) - 0.72) * (1.0 - 0.7 * float(i) / 24.0);
+        glow += max(0.0, light(vUV + px * r * vec2(cos(a), sin(a))) * uGain - 0.72) * (1.0 - 0.7 * float(i) / 24.0);
     }
-    float t = clamp((v - 0.16) / 0.50, 0.0, 1.0);
-    float tone = 0.035 + 0.42 * pow(t, 1.9) + 2.2 * max(0.0, v - 0.68) + 0.16 * glow;
+    // The sky is two to three times as bright as the ground. The tube holds the sky back and lifts the ground, or
+    // the ground and everything on it would sink into black.
+    float s = pow(v, 1.7);
+    float tone = 0.02 + 0.62 * s / (s + 0.32) + 2.2 * max(0.0, v * uGain - 0.68) + 0.16 * glow;
     vec2 cell = floor(vUV * uViewPx / max(1.0, uViewPx.y / 620.0));
     float n = hash12(cell + fract(uTimeSec * 7.13) * 431.0) + hash12(cell.yx + fract(uTimeSec * 5.31) * 733.0) - 1.0;
-    tone += n * (0.032 + 0.045 * sqrt(max(tone, 0.0)));
+    tone += n * uGain * (0.032 + 0.045 * sqrt(max(tone, 0.0)));
     tone += step(0.9994, hash12(cell + fract(uTimeSec * 3.7) * 997.0)) * 0.35;
-    vec2 p = (vUV - 0.5) * vec2(uViewPx.x / uViewPx.y, 1.0);
-    tone *= 1.0 - 0.8 * smoothstep(0.42, 1.0, length(p * vec2(0.78, 1.0)));
+    vec2 p = (vUV - 0.5) * vec2(min(uViewPx.x / uViewPx.y, 1.78), 1.0); // an ultrawide screen keeps its sides
+    tone *= 1.0 - 0.65 * smoothstep(0.42, 1.0, length(p * vec2(0.78, 1.0)));
     tone = max(tone, 0.0);
     vec3 col = mix(vec3(0.010, 0.040, 0.014), vec3(0.30, 0.95, 0.38), smoothstep(0.0, 0.85, tone));
     FragColor = vec4(mix(col, vec3(0.86, 1.0, 0.84), smoothstep(0.75, 1.5, tone)), 1.0);

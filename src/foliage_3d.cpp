@@ -548,6 +548,7 @@ void main() {
 
 GLuint program = 0, vao = 0, geometry = 0, instances = 0;
 lighting3d::Uniforms plantLighting;
+constexpr float duskSoftness = .75f, gogglesLift = 1.3f;
 GLuint atlas = 0;
 void initAtlas() {
     static const char png[] =
@@ -754,20 +755,6 @@ struct Uniforms {
     GLint camera, eye, light, projection, clockWind, thermal, night, fogColor, atmosphere, brush;
 } u;
 
-Vec lighting(const uint32_t* palette, bool thermal) {
-    Vec sum{};
-    for (int i = 1; i < 255; ++i) {
-        auto c = palette[i];
-        sum.x += float(c & 255);
-        sum.y += float((c >> 8) & 255);
-        sum.z += float((c >> 16) & 255);
-    }
-    float peak = std::max({sum.x, sum.y, sum.z});
-    if (peak < 1) return {1, 1, 1};
-    float base = thermal ? 0.f : .18f;
-    float scale = (thermal ? 1.f : std::clamp(peak / 24000.f, .18f, .96f)) / peak;
-    return {base + sum.x * scale, base + sum.y * scale, base + sum.z * scale};
-}
 void attribute(GLuint index, int components, int stride, size_t offset, bool instanced = false) {
     gl::EnableVertexAttribArray(index);
     gl::VertexAttribPointer(index, components, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(offset));
@@ -1031,8 +1018,13 @@ void FoliageDraw(const FoliageFrame& f, int& draws, int& triangles) {
                 batches[p.slot].add(p.instance, d2, zoom);
             }
     bool night = scene.night;
-    Vec light = lighting(f.palette, thermal), fog{f.fogR, f.fogG, f.fogB};
+    // Leaves stand out a little from dark ground at dusk, and more through the goggles, which see the near infrared
+    // that they reflect. The goggles' palette is all green.
+    Vec light = lighting3d::objectLight(f.palette, thermal, scene.worldDesert, duskSoftness), fog{f.fogR, f.fogG, f.fogB};
     if (night) fog = light = scene.sky.horizon;
+    const Vec ground = lighting3d::groundLevel(f.palette, scene.worldDesert);
+    const bool goggles = !thermal && ground.y > 3 * ground.x && ground.y > 3 * ground.z;
+    if (goggles) light = {light.x * gogglesLift, light.y * gogglesLift, light.z * gogglesLift};
     glDisable(GL_BLEND);
     glEnable(GL_CULL_FACE);
     gl::UseProgram(program);

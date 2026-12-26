@@ -811,35 +811,13 @@ static void initOilAtlas() {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-static Vec paletteLight(const uint32_t* palette, bool thermal) {
-    Vec sum{};
-    for (int i = 1; i < 255; ++i) {
-        auto c = palette[i];
-        sum.x += float(c & 255);
-        sum.y += float((c >> 8) & 255);
-        sum.z += float((c >> 16) & 255);
-    }
-    float peak = std::max({sum.x, sum.y, sum.z});
-    if (peak < 1.f) return {1, 1, 1};
-    float base = thermal ? 0.f : .18f;
-    float scale = (thermal ? 1.f : std::clamp(peak / 24000.f, .18f, .96f)) / peak;
-    return {base + sum.x * scale, base + sum.y * scale, base + sum.z * scale};
-}
-
-// Earthworks have to blend with the stock ground at every hour. Palette entries
-// 104-111 are its middle tones, so compare them with their clear daytime colour.
+// Earthworks have to blend with the stock ground at every hour.
 static Vec groundLight(const uint32_t* palette, bool dry, bool night) {
-    float r=0,g=0,b=0;
-    for (int i=104;i<112;++i) {
-        r+=float(palette[i]&255);
-        g+=float((palette[i]>>8)&255);
-        b+=float((palette[i]>>16)&255);
-    }
-    const Vec day=dry ? Vec{169,152,122} : Vec{63,73,47};
+    const Vec level=lighting3d::groundLevel(palette,dry);
     // The mesh already darkens its own night colours by this much.
-    const float k=1.03f/8/(night ? .47f : 1.f);
-    auto part=[&](float sum,float full) { return std::clamp(sum*k/full,.05f,1.3f); };
-    return {part(r,day.x),part(g,day.y),part(b,day.z)};
+    const float k=1.03f/(night ? .47f : 1.f);
+    auto part=[&](float v) { return std::clamp(v*k,.05f,1.3f); };
+    return {part(level.x),part(level.y),part(level.z)};
 }
 
 static bool pointNearAnyBuilding(float xM, float zM, float marginM) {
@@ -2757,7 +2735,7 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     const bool hasOil   = !g_pumpBatch.empty() || !g_derrickBatch.empty() || !g_flareBatch.empty() || !g_torches.empty();
     if (!hasPoles && !hasOil && g_wireBatch.empty()) return;
 
-    Vec light = paletteLight(f.palette, thermal);
+    Vec light = lighting3d::objectLight(f.palette, thermal, scene.worldDesert);
     Vec fog = {f.fogR, f.fogG, f.fogB};
     if (night) fog = light = scene.sky.horizon;
     const float nowSec = ticks * 0.01f;

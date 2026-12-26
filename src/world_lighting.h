@@ -70,6 +70,39 @@ struct Sky {
     }
 };
 
+// How bright the stock ground is beside clear midday, from its own palette. Entries 104-111 are its middle tones.
+inline Vec groundLevel(const uint32_t* palette, bool arid) {
+    Vec sum{};
+    for (int i = 104; i < 112; ++i) {
+        sum.x += float(palette[i] & 255);
+        sum.y += float((palette[i] >> 8) & 255);
+        sum.z += float((palette[i] >> 16) & 255);
+    }
+    const Vec day = arid ? Vec{169, 152, 122} : Vec{63, 73, 47};
+    return {sum.x / 8 / day.x, sum.y / 8 / day.y, sum.z / 8 / day.z};
+}
+
+// Light on plants and structures. They have to darken with the ground they stand on: an average of the whole
+// palette, with its sky and its bright markings, kept trees near their midday colours in deep twilight.
+// A `soft` below 1 darkens less than the ground does and leaves midday alone.
+inline Vec objectLight(const uint32_t* palette, bool thermal, bool arid, float soft = 1.f) {
+    if (!thermal) {
+        const Vec level = groundLevel(palette, arid);
+        if (level.x + level.y + level.z <= 0) return {1, 1, 1};
+        auto part = [soft](float full, float k) { return full * std::pow(std::clamp(k, .05f, 1.3f), soft); };
+        return {part(1.14f, level.x), part(1.055f, level.y), part(.86f, level.z)};
+    }
+    Vec sum{};
+    for (int i = 1; i < 255; ++i) {
+        sum.x += float(palette[i] & 255);
+        sum.y += float((palette[i] >> 8) & 255);
+        sum.z += float((palette[i] >> 16) & 255);
+    }
+    const float peak = std::max({sum.x, sum.y, sum.z});
+    if (peak < 1) return {1, 1, 1};
+    return {sum.x / peak, sum.y / peak, sum.z / peak};
+}
+
 struct Pulse {
     float radius, intensity, lifetime;
 };
