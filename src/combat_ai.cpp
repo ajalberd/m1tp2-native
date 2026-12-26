@@ -655,7 +655,7 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
                 ctx.targetJustFired = (reloadEnd > nowTick && (reloadEnd - nowTick) < 1200);
                 ctx.forceSpot       = (forceSpot != 0);
                 const int32_t obsUnit = *reinterpret_cast<const int32_t*>(obs + 0x74);
-                ctx.thermal         = obsUnit == 67 || obsUnit == 68;
+                ctx.thermalM        = combat_ai::ThermalReachM(obsUnit);
                 ctx.distM           = static_cast<float>(distU) / 256.0f;
 
                 float chance = combat_ai::OpforNightSpotChance(ctx);
@@ -762,7 +762,8 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     if (applyFcs && combat_ai::TankGun(wid)) {
         ranging = &g_ranging[shooterId];
         ranging->lay(*reinterpret_cast<const uint32_t*>(tgt), mem<int32_t>(addr::g_GameTicks), dx / 256.f, dz / 256.f);
-        const float left = ranging->error(lowVis, dbgShooterMps);
+        const float left = ranging->error(lowVis, dbgShooterMps,
+            combat_ai::ClassifyVehicleFcs(*reinterpret_cast<const int32_t*>(shooter + 0x74)) == combat_ai::FcsTier::ModernFcs);
         for (float* e : {&fcsYaw, &fcsPitch, &fcsRng, &j.yawHalfDeg, &j.pitchHalfDeg, &j.rangeFracErr}) *e *= left;
     }
     if (team && wid>=22 && wid<=25) {

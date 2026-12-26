@@ -280,9 +280,13 @@ struct NightSpotContext {
     bool  targetMoving    = false;
     bool  targetJustFired = false; // recent muzzle flash extends night visibility
     bool  forceSpot       = false; // existing lock maintenance (+250m hysteresis)
-    bool  thermal         = false; // Mi-28 and Ka-36: a first generation thermal sight
+    float thermalM        = 0.f;   // reach of its thermal sight, 0 without one (ThermalReachM)
     float distM           = 0.f;
 };
+
+// The Mi-28 and Ka-36 look down from a clear height. The T-90's sight sees a parked tank about twice as far as the
+// night sight of a T-72 does.
+inline float ThermalReachM(int unit) { return unit == 67 || unit == 68 ? 3000.f : unit == 27 ? 1800.f : 0.f; }
 
 inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     float lv = std::clamp(ctx.lowVisFactor, 0.0f, 1.0f);
@@ -299,9 +303,9 @@ inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     float maxRangeM = baseStat;
     if (ctx.targetMoving)    maxRangeM = baseMov;
     if (ctx.targetJustFired) maxRangeM = baseFire;
-    if (ctx.thermal) {
-        // Heat shows a tank at 3 km whether it moves or not. Close to that it takes a few looks.
-        const float reach = std::max(maxRangeM, ctx.targetJustFired ? 3400.0f : 3000.0f) + (ctx.forceSpot ? 250.0f : 0.0f);
+    if (ctx.thermalM > 0) {
+        // Heat shows a tank whether it moves or not. Close to the limit it takes a few looks.
+        const float reach = std::max(maxRangeM, ctx.thermalM + (ctx.targetJustFired ? 400.0f : 0.0f)) + (ctx.forceSpot ? 250.0f : 0.0f);
         return ctx.distM > reach ? 0.0f : ctx.distM <= reach * .75f ? 1.0f : .25f;
     }
     if (ctx.forceSpot)       maxRangeM += 250.0f; // hysteresis so existing lock doesn't flicker
@@ -459,7 +463,6 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
             //   static vs static:  ~0.08/0.06 deg (~1.7m/1.3m) -> ~45-55% hit rate
             //   static vs cross:   ~0.30/0.16 deg (~6.3m/3.3m) -> ~22-28% hit rate
             //   static vs jink:    ~0.58/0.27 deg (~12m/5.6m)  -> ~8-14% hit rate
-            //   move vs static:    ~0.38/0.28 deg (~8.0m/5.9m) -> ~10-18% hit rate
             statYaw = 0.080f; statPitch = 0.060f; statRng = 0.045f;
             moveYaw = 0.300f; movePitch = 0.220f; moveRng = 0.070f;
             crossYaw = 0.220f; crossPitch = 0.095f; crossRng = 0.055f;
@@ -486,6 +489,9 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
             jinkYaw = 0.380f; jinkPitch = 0.140f;
             break;
     }
+
+    // The T-72's stabilizer holds the gun better than that of a BMP or BTR.
+    if (ctx.unitType == 29 || ctx.unitType == 30) moveYaw = .22f, movePitch = .16f;
 
     // Distance factor scales range-estimation / manual lead errors without erasing close-range stabilizer bounce.
     float distScale = RangeErrorScale(ctx.distM);
@@ -539,9 +545,10 @@ struct Ranging {
     void fired(int now) { last = now; ++rounds; learned += (1 - learned) * perShot; }
     // Share of the usual error that is left. In the dark he sees less of the splash.
     // On the move most of the error is the ride, five times that of a halted tank, so there is more to correct.
-    float error(float lowVis, float shooterMps = 0) const {
+    // A modern stabilizer leaves less of that.
+    float error(float lowVis, float shooterMps = 0, bool modern = false) const {
         const float driving = std::clamp((shooterMps - 1.f) / 4.f, 0.f, 1.f);
-        return 1 - (.5f + .15f * driving - .25f * lowVis) * learned;
+        return 1 - (.5f + (modern ? 0.f : .15f) * driving - .25f * lowVis) * learned;
     }
 };
 inline bool TankGun(int weapon) { return (weapon >= 38 && weapon <= 40) || (weapon >= 22 && weapon <= 27); } // 125 and 120 mm

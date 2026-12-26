@@ -2982,12 +2982,12 @@ static void checkCombatAI() {
         c.targetJustFired = true;
         assert(OpforNightSpotChance(c) > 0.04f);
         // The thermal sight of a Mi-28 or Ka-36 does not care about the dark, up to its reach
-        c.thermal = true; c.targetMoving = c.targetJustFired = false;
+        c.thermalM = ThermalReachM(67); c.targetMoving = c.targetJustFired = false;
         c.distM = 2000.f; assert(OpforNightSpotChance(c) == 1.0f);
         c.distM = 2900.f; assert(OpforNightSpotChance(c) > 0.2f);
         c.distM = 3200.f; assert(OpforNightSpotChance(c) == 0.0f);
         c.targetJustFired = true; assert(OpforNightSpotChance(c) > 0.2f);
-        c.thermal = false; assert(OpforNightSpotChance(c) == 0.0f);
+        c.thermalM = 0; assert(OpforNightSpotChance(c) == 0.0f);
         // Deep twilight (0.55): stationary target at 1100m IS spottable, but 1900m stationary is not
         c.lowVisFactor = 0.55f; c.targetMoving = false; c.targetJustFired = false;
         c.distM = 1100.f; assert(OpforNightSpotChance(c) > 0.10f);
@@ -3037,7 +3037,7 @@ static void checkCombatAI() {
         auto brdmMove = VehicleFcsAimJitter({39, 1, 0, 1200.f, 8.f, 0.f, 0.f});
         assert(t72Move.yawHalfDeg > t72Stat.yawHalfDeg * 3.0f);
         assert(brdmMove.yawHalfDeg > t72Move.yawHalfDeg * 1.8f);
-        assert(m1Move.yawHalfDeg < t72Move.yawHalfDeg * 0.3f);
+        assert(m1Move.yawHalfDeg < t72Move.yawHalfDeg * 0.35f);
 
         auto t72Cross = VehicleFcsAimJitter({29, 1, 0, 1200.f, 0.f, 8.f, 0.f});
         auto t72Jink  = VehicleFcsAimJitter({29, 1, 0, 1200.f, 0.f, 8.f, 2.6f});

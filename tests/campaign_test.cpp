@@ -2017,6 +2017,14 @@ void checkRanging() {
     assert(closing.error(0)==last && closing.error(0,8)<last && closing.error(0,8)>.35f);
     Ranging other=gun; other.lay(8,6800,1200,0); assert(other.learned==0 && !other.rounds);
     gun.lay(7,20000,1200,0); assert(gun.learned==0);
+    assert(closing.error(0,8,true)==last);
+    NightSpotContext dark; dark.lowVisFactor=1; dark.observerIsOpfor=true; dark.distM=1300;
+    assert(OpforNightSpotChance(dark)==0);
+    dark.thermalM=ThermalReachM(27); assert(OpforNightSpotChance(dark)==1);
+    dark.distM=1900; assert(OpforNightSpotChance(dark)==0);
+    dark.targetJustFired=true; assert(OpforNightSpotChance(dark)>0);
+    dark.thermalM=ThermalReachM(68); dark.distM=3300; assert(OpforNightSpotChance(dark)>0);
+    assert(!ThermalReachM(28) && !ThermalReachM(30));
     assert(closing.error(0,2.9f)-closing.error(0,3.1f)<.02f); // no step where he starts to roll
     assert(TankGun(38) && TankGun(39) && TankGun(40) && TankGun(22) && !TankGun(18) && !TankGun(49));
     // A newer tank of the same class aims better, by day and more so at night.
