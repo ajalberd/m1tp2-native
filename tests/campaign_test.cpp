@@ -2000,24 +2000,37 @@ void checkRanging() {
     using namespace m1::combat_ai;
     Ranging gun;
     gun.lay(7,1000,1200,0);
-    assert(gun.error(true,0)==.9f && gun.error(false,0)==1.f);
-    float last=gun.error(true,0);
+    assert(gun.error(0)==1.f && gun.error(1)==1.f);
+    float last=gun.error(0);
     for (int t=1800;t<6000;t+=800) { // a parked target: every round is laid better than the one before, up to a point
         gun.fired(t-800);
         gun.lay(7,t,1200,0);
-        assert(gun.error(true,0)<last && gun.error(true,0)<gun.error(true,1));
-        last=gun.error(true,0);
+        assert(gun.error(0)<last && gun.error(0)<gun.error(1));
+        last=gun.error(0);
     }
-    assert(last>.35f && last<.5f && gun.rounds==6);
+    assert(last>.5f && last<.6f && gun.rounds==6);
     Ranging moving=gun;
     moving.lay(7,6800,1200,100);
-    assert(moving.error(true,0)>last+.1f && moving.error(true,0)<.9f);
+    assert(moving.error(0)>last+.1f && moving.error(0)<.95f);
     Ranging closing=gun;
     closing.lay(7,6800,1080,0); // driving straight in keeps what it has learned
-    assert(closing.error(true,0)==last && closing.error(true,0,true)<last && closing.error(true,0,true)>.15f);
+    assert(closing.error(0)==last && closing.error(0,8)<last && closing.error(0,8)>.35f);
     Ranging other=gun; other.lay(8,6800,1200,0); assert(other.learned==0 && !other.rounds);
     gun.lay(7,20000,1200,0); assert(gun.learned==0);
-    assert(TankGun125(38) && TankGun125(39) && TankGun125(40) && !TankGun125(18) && !TankGun125(22));
+    assert(closing.error(0,2.9f)-closing.error(0,3.1f)<.02f); // no step where he starts to roll
+    assert(TankGun(38) && TankGun(39) && TankGun(40) && TankGun(22) && !TankGun(18) && !TankGun(49));
+    // A newer tank of the same class aims better, by day and more so at night.
+    auto spread=[](int unit,float range,float cross=0) { return VehicleFcsAimJitter({unit,1,0,range,0,cross,0}).yawHalfDeg; };
+    for (float range:{800.f,2000.f}) assert(spread(0,range)<spread(27,range) && spread(27,range)<spread(28,range) &&
+        spread(28,range)<spread(29,range) && spread(29,range)<spread(30,range));
+    assert(NightSightError(27)<NightSightError(28) && NightSightError(28)<NightSightError(29) && NightSightError(29)==NightSightError(30));
+    // Twice as far is not twice the angle, and a crossing tank is no harder to follow far away.
+    assert(spread(30,2400)<spread(30,1200)*1.6f && spread(30,2400)>spread(30,1200));
+    assert(spread(30,2400,18)-spread(30,2400)<spread(30,1200,18)-spread(30,1200));
+    int stray=0;
+    for (uint32_t id=1;id<=10000;++id) stray+=StrayMissileM(18,id)!=0;
+    assert(stray>900 && stray<1100 && StrayMissileM(18,77)==StrayMissileM(15,77));
+    for (uint32_t id=1;id<=100;++id) assert(!StrayMissileM(17,id)); // the helicopters' missiles are not affected
 }
 
 void checkAirDefense() {

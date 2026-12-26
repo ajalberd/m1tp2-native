@@ -319,6 +319,10 @@ inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     return 0.05f + 0.95f * inv * inv * inv;
 }
 
+// How far off a gunner aims in the dark, against one who has only the T-72's active infrared sight. The T-80U's sight
+// is better, and the T-90 has a thermal one.
+inline float NightSightError(int unit) { return unit == 27 ? .6f : unit == 28 ? .75f : 1.f; }
+
 struct NightAimJitter {
     float yawHalfDeg   = 0.f; // +/- half-angle yaw scatter (degrees)
     float pitchHalfDeg = 0.f; // +/- half-angle pitch scatter (degrees)
@@ -384,6 +388,21 @@ inline FcsTier ClassifyVehicleFcs(int32_t unitType) {
             // ZPU-23 (26), HMMWV (5,6,90), M113 (15,93), AAV-7 (14,92), etc.
             return FcsTier::UnstabManual;
     }
+}
+
+// The same class of fire control in a newer or older tank: T-90 against T-80U, T-72B1 against T-72M1.
+inline float FcsGrade(int unit) { return unit == 27 ? .92f : unit == 29 ? .86f : unit == 30 ? .93f : 1.f; }
+// Error of the lay by range, 1 at 1200 m. It used to grow in proportion out to 2200 m. As the target also looks smaller
+// with range, a halted T-72 hit 88% at 1 km and 13% at 2 km.
+inline float RangeErrorScale(float distM) {
+    const float r = distM / 1200.f;
+    return std::clamp(r > 1 ? 1 + (r - 1) * .5f : r, .35f, 1.85f);
+}
+
+// Error of the lead. Far away the sight turns more slowly to follow the same tank, and the gunner tracks it better.
+inline float LeadErrorScale(float distM) {
+    const float r = distM / 1200.f;
+    return r > 1 ? 1 / (1 + (std::min(r, 2.5f) - 1) * .7f) : .55f + .45f * std::max(r, .35f);
 }
 
 struct FcsAimContext {
@@ -469,7 +488,8 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     }
 
     // Distance factor scales range-estimation / manual lead errors without erasing close-range stabilizer bounce.
-    float distScale = std::clamp(ctx.distM / 1200.0f, 0.35f, 1.85f);
+    float distScale = RangeErrorScale(ctx.distM);
+    const float leadScale = LeadErrorScale(ctx.distM);
     // Shooter moving factor (smooth ramp above 1 m/s; normalized at ~8 m/s = ~29 km/h).
     float moveF = (ctx.shooterMps > 1.0f) ? std::clamp((ctx.shooterMps - 0.5f) / 7.5f, 0.15f, 1.9f) : 0.0f;
     // Target lateral crossing factor (normalized at ~8 m/s).
@@ -477,11 +497,16 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     // Target maneuvering/acceleration factor (turning, braking, accelerating; normalized at ~2.5 m/s^2).
     float jinkF = (ctx.tgtAccelMps2 > 0.5f) ? std::clamp((ctx.tgtAccelMps2 - 0.3f) / 2.2f, 0.10f, 1.8f) : 0.0f;
 
-    j.yawHalfDeg   = statYaw * distScale + moveYaw * moveF + crossYaw * crossF * (0.55f + 0.45f * distScale)
+    j.yawHalfDeg   = statYaw * distScale + moveYaw * moveF + crossYaw * crossF * leadScale
                    + jinkYaw * jinkF * (0.55f + 0.45f * distScale);
-    j.pitchHalfDeg = statPitch * distScale + movePitch * moveF + crossPitch * crossF * (0.55f + 0.45f * distScale)
+    j.pitchHalfDeg = statPitch * distScale + movePitch * moveF + crossPitch * crossF * leadScale
                    + jinkPitch * jinkF * (0.55f + 0.45f * distScale);
-    j.rangeFracErr = statRng * distScale + moveRng * moveF + crossRng * crossF * distScale;
+    j.rangeFracErr = statRng * distScale + moveRng * moveF + crossRng * crossF * std::min(distScale, leadScale);
+
+    const float grade = FcsGrade(ctx.unitType);
+    j.yawHalfDeg *= grade;
+    j.pitchHalfDeg *= grade;
+    j.rangeFracErr *= grade;
 
     j.yawHalfDeg   = std::min(j.yawHalfDeg, 2.5f);
     j.pitchHalfDeg = std::min(j.pitchHalfDeg, 1.5f);
@@ -495,7 +520,7 @@ inline NightAimJitter VehicleFcsAimJitter(const FcsAimContext& ctx) {
     return j;
 }
 
-// A 125 mm gunner watches where his round goes and corrects the next one. What he has learned fades
+// A tank gunner watches where his round goes and corrects the next one. What he has learned fades
 // while either tank moves sideways, and is gone with a new target or after a minute.
 struct Ranging {
     uint32_t target = 0;
@@ -514,11 +539,20 @@ struct Ranging {
     void fired(int now) { last = now; ++rounds; learned += (1 - learned) * perShot; }
     // Share of the usual error that is left. In the dark he sees less of the splash.
     // On the move most of the error is the ride, five times that of a halted tank, so there is more to correct.
-    float error(bool t72, float lowVis, bool driving = false) const {
-        return (t72 ? .9f : 1.f) * (1 - ((driving ? .85f : .6f) - .25f * lowVis) * learned);
+    float error(float lowVis, float shooterMps = 0) const {
+        const float driving = std::clamp((shooterMps - 1.f) / 4.f, 0.f, 1.f);
+        return 1 - (.5f + .15f * driving - .25f * lowVis) * learned;
     }
 };
-inline bool TankGun125(int weapon) { return weapon >= 38 && weapon <= 40; }
+inline bool TankGun(int weapon) { return (weapon >= 38 && weapon <= 40) || (weapon >= 22 && weapon <= 27); } // 125 and 120 mm
+
+// One in ten missiles from a tank gun (AT-8, AT-11) loses the beam and passes beside its target. By the missile's
+// number, so that both PCs of a LAN battle agree. Returns meters to the side, 0 for a good one.
+inline float StrayMissileM(int weapon, uint32_t id) {
+    if (weapon != 15 && weapon != 18) return 0;
+    id ^= id >> 16; id *= 0x85EBCA6Bu; id ^= id >> 13; id *= 0xC2B2AE35u; id ^= id >> 16;
+    return id % 10 ? 0.f : (id >> 8) & 1 ? 7.f : -7.f;
+}
 
 // In-flight SACLOS wire / beam-riding ATGM steering drift (degrees).
 // Stationary targets stay deadly (0 drift); fast-crossing or jinking targets pull

@@ -73,7 +73,7 @@ WeaponPatchOrig g_origW39{}; // 125mm APDS   (T-72B1 / T-72M1)
 bool            g_tablesEnhanced = false;
 
 std::unordered_map<uint32_t, int> g_heloShotsSinceRetreat;
-uint32_t g_nightRng = 0xA171C3B5u;
+uint32_t g_nightRng = 0xA171C3B5u; // SeedAim
 
 struct SmokeState {
     uint32_t id = 0;
@@ -83,6 +83,17 @@ struct SmokeState {
     bool hasDmg = false;
 };
 SmokeState g_smokeState[128]{};
+
+// Every launch used to start with the same errors. A range run with a seed still repeats itself.
+static void SeedAim() {
+    char seed[16]{};
+    const DWORD n = GetEnvironmentVariableA("M1TP2_RANGE_SEED", seed, sizeof seed);
+    uint32_t v = n && n < sizeof seed ? uint32_t(std::strtoul(seed, nullptr, 10)) : uint32_t(GetTickCount64()) ^ (GetCurrentProcessId() << 16);
+    v += 0x9E3779B9u;
+    v = (v ^ (v >> 16)) * 0x85EBCA6Bu;
+    v = (v ^ (v >> 13)) * 0xC2B2AE35u;
+    g_nightRng = (v ^ (v >> 16)) | 1; // never 0, where it would stay
+}
 
 static inline float NightRandUnit() {
     g_nightRng ^= g_nightRng << 13;
@@ -685,7 +696,8 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     bool isPlayer = (shooterId == mem<unsigned>(addr::g_PlayerVehicleId));
     uint32_t side = *reinterpret_cast<const uint32_t*>(sData + 0x30) & 0xC000u;
     if (side != 0x4000u || isPlayer) lowVis = 0.0f;
-    bool applyFcs = aiActive && !isPlayer;
+    // The player's own trigger does not come through here. This is his AI gunner, who aims like any other M1A2's.
+    bool applyFcs = aiActive;
     if (!applyFcs && !heat && !lowVis && !team) return fireFn(shooterObj);
 
     void* tgtPtr = reinterpret_cast<GetTgtFn>(kGetTargetObj)(shooterObj);
@@ -709,6 +721,8 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
 
     combat_ai::NightAimJitter j = combat_ai::OpforNightAimJitter(lowVis, true, isMissile, distM);
+    const float sight = combat_ai::NightSightError(*reinterpret_cast<const int32_t*>(shooter + 0x74));
+    j.yawHalfDeg *= sight; j.pitchHalfDeg *= sight; j.rangeFracErr *= sight;
     float fcsYaw = 0.f, fcsPitch = 0.f, fcsRng = 0.f;
     float dbgShooterMps = 0.f, dbgCrossMps = 0.f, dbgAccel = 0.f;
     if (applyFcs) {
@@ -745,11 +759,10 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
         }
     }
     combat_ai::Ranging* ranging = nullptr;
-    if (applyFcs && side == 0x4000u && combat_ai::TankGun125(wid)) {
-        const int unit = *reinterpret_cast<const int32_t*>(shooter + 0x74);
+    if (applyFcs && combat_ai::TankGun(wid)) {
         ranging = &g_ranging[shooterId];
         ranging->lay(*reinterpret_cast<const uint32_t*>(tgt), mem<int32_t>(addr::g_GameTicks), dx / 256.f, dz / 256.f);
-        const float left = ranging->error(combat_ai::ClassifyVehicleFcs(unit) == combat_ai::FcsTier::Older2Plane, lowVis, dbgShooterMps > 3);
+        const float left = ranging->error(lowVis, dbgShooterMps);
         for (float* e : {&fcsYaw, &fcsPitch, &fcsRng, &j.yawHalfDeg, &j.pitchHalfDeg, &j.rangeFracErr}) *e *= left;
     }
     if (team && wid>=22 && wid<=25) {
@@ -1010,6 +1023,13 @@ static void __cdecl Hook_AtgmSteer(int32_t ax, int32_t ay, int32_t az,
                                    int32_t* outYaw, int32_t* outPitch, int32_t* outDist) {
     uint32_t missile = CombatAIActive() && outYaw && outPitch ? MissileAt(x, y, z) : 0;
     if (missile && SteerSam(missile, outYaw, outPitch, outDist)) return;
+    if (missile) if (const float aside = combat_ai::StrayMissileM(mem<int32_t>(missile + 0x74), mem<uint32_t>(missile))) {
+        const double dx = double(ax) - x, dz = double(az) - z, flat = std::max(std::hypot(dx, dz), 1.);
+        if (flat < 1000 * 256.) { // not beside the tanks next to the one that launched it
+            ax += int32_t(dz / flat * aside * 256);
+            az -= int32_t(dx / flat * aside * 256);
+        }
+    }
     if (missile && !mem<int32_t>(kWeaponTableAddr + mem<uint32_t>(missile + 0x74) * kWeaponStride + 0x2C)) missile = 0; // the rest is for divers
     if (missile && mem<int32_t>(kWeaponTableAddr + mem<uint32_t>(missile + 0x74) * kWeaponStride + 0x28) == 4) {
         // A radar seeker follows its target. The stock one flew to where the tank stood at launch.
@@ -1279,6 +1299,7 @@ float CombatAIWeaponReach(int weapon) {
 }
 
 void CombatAIInstallHooks() {
+    SeedAim();
     int updates=0;
     for (uint32_t site : {0x42c115u,0x4516bfu})
         updates+=InstallCallVerified(site,0x416b50,reinterpret_cast<void*>(&UpdateGunner));
