@@ -11,9 +11,9 @@ namespace m1::evasion {
 struct Point { float x = 0, z = 0; };
 inline float apart(Point a, Point b) { return std::hypot(a.x - b.x, a.z - b.z); }
 
-enum class Act : uint8_t { None, Weave, Cover, Shift };
+enum class Act : uint8_t { None, Weave, Cover, Shift, Face };
 inline const char* name(Act a) {
-    constexpr const char* names[] = {"carries on", "weaves", "goes for cover", "shifts"};
+    constexpr const char* names[] = {"carries on", "weaves", "goes for cover", "shifts", "holds, front to them"};
     return names[int(a)];
 }
 struct Situation {
@@ -24,6 +24,7 @@ struct Situation {
     bool advancing = false;  // the platoon has somewhere to go
     bool dugIn = false;      // in prepared cover, or a halt that was ordered for ambush
     bool cover = false;      // there is some close by
+    bool distant = false;        // the player's driver: all of them are where the front armor holds
 };
 constexpr int kNerve = 1500;      // ticks a crew keeps evading after the last round
 constexpr int kQuiet = 2500;      // and stays in cover
@@ -44,9 +45,28 @@ inline Point leg(Point at, Point goal, float degrees, float metres) {
 // The player's own tank after Auto Drive (A). He told the driver to get them out of there, so the driver does not wait
 // for the gunner to settle it, and with nowhere to hide he keeps moving.
 inline Act decideAuto(const Situation& s) {
+    if (s.distant) return Act::Face;
     if (s.shots <= 0 || s.sinceShot > kQuiet) return Act::None;
     if (s.advancing) return s.cover && !s.answers ? Act::Cover : Act::Weave;
     return s.cover ? Act::Cover : Act::Shift;
+}
+// Far off, an Abrams is better halted with its front to them. A T-90's sabot (880, 580 at 2400 m) gets through the front of
+// the hull (686) out to 2.2 km and through its side (305) at 4 km, so a tank that weaves there shows them what they need.
+// They all have to be that far away and near enough to one direction for the front to cover them.
+constexpr float kFar = 2500, kFarEnough = 2300, kFrontCovers = 35; // metres to start, metres to go on, degrees
+inline bool faceThem(Point at, const Point* foes, int count, bool already, Point& to) {
+    float dx = 0, dz = 0;
+    for (int i = 0; i < count; ++i) {
+        const float d = apart(at, foes[i]);
+        if (d < (already ? kFarEnough : kFar)) return false;
+        dx += (foes[i].x - at.x) / d; dz += (foes[i].z - at.z) / d;
+    }
+    const float l = std::hypot(dx, dz);
+    if (count <= 0 || l < .01f) return false;
+    for (int i = 0; i < count; ++i)
+        if ((foes[i].x - at.x) * dx + (foes[i].z - at.z) * dz < std::cos(kFrontCovers * .0174532925f) * l * apart(at, foes[i])) return false;
+    to = {at.x + dx / l * kFar, at.z + dz / l * kFar};
+    return true;
 }
 // The next move of a tank that has to stay around `post` in the open. Two or three slanted dashes ahead, then slanted
 // back in reverse, which the stock driver does by himself for a goal close behind. The front stays to the threat.
@@ -70,6 +90,7 @@ inline Point backTo(Point at, Point to) {
 constexpr float kReach = 150; // how far it goes for cover
 
 // The player pressed A. Holds until he drives himself, changes tank or a new battle begins.
+// Pressed again while the driver holds for a distant enemy, it means: go anyway.
 void autoDrive(uint32_t p);
 void playerDrives(); // he took the controls
 bool active();

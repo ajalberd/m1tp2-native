@@ -7,6 +7,7 @@
 #include "fieldworks.h"
 #include "vfs_mod.h"
 #include "world_dynamic.h"
+#include "relief.h"
 #include "common.h"
 #include "forest_cover.h"
 #include "gl_loader.h"
@@ -1067,8 +1068,7 @@ void WorldDynamicEnhanceRelief() {
     int* heights = &mem<int>(addr::g_WorldHeights);
     // The game loads 64 of the 65 rows and columns. The last ones kept the previous map, so the relief below
     // came out differently on two PCs that had not played the same battles before.
-    for (int i = 0; i < kVerts; ++i) heights[i * kVerts + kGrid] = heights[i * kVerts + kGrid - 1];
-    std::memcpy(heights + kGrid * kVerts, heights + (kGrid - 1) * kVerts, kVerts * sizeof *heights);
+    relief::closeEdge(heights);
     if (g_cfg.terrainRelief <= 0) {
         updateSectorElevationStats();
         return;
@@ -1078,108 +1078,16 @@ void WorldDynamicEnhanceRelief() {
     const float orgX = float(mem<int>(addr::g_WorldOriginX)) / kUnits;
     const float orgZ = float(mem<int>(addr::g_WorldOriginZ)) / kUnits;
     const int mode = std::clamp(g_cfg.terrainRelief, 0, 2);
-    const float gain = (mode == 2) ? 2.75f : 1.90f;
-    const float waveAmp = (mode == 2) ? 28.0f : 16.5f;
-    const float maxStepM = (mode == 2) ? 122.0f : 84.0f; // <= ~9.2 deg / ~6.4 deg across 750m tile
+    const float gain = relief::gain(mode);
 
-    // 1. Lock any vertex touching a lake/water triangle (terrain == 7) so water stays 100% flat!
-    uint8_t waterDist[kVerts * kVerts];
-    std::memset(waterDist, 2, sizeof(waterDist));
-    for (int tz = 0; tz < kGrid; ++tz) {
-        for (int tx = 0; tx < kGrid; ++tx) {
-            int base = (tz * kGrid + tx) * 2;
-            if (terrain[base] != 7 && terrain[base + 1] != 7) continue;
-            waterDist[tz * kVerts + tx] = 0;
-            waterDist[tz * kVerts + (tx + 1)] = 0;
-            waterDist[(tz + 1) * kVerts + tx] = 0;
-            waterDist[(tz + 1) * kVerts + (tx + 1)] = 0;
-        }
-    }
-    // 1-ring smooth basin shoulder around water
-    for (int vz = 0; vz < kVerts; ++vz) {
-        for (int vx = 0; vx < kVerts; ++vx) {
-            if (waterDist[vz * kVerts + vx] == 0) continue;
-            for (int dz = -1; dz <= 1; ++dz) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    int nx = vx + dx, nz = vz + dz;
-                    if (nx >= 0 && nx < kVerts && nz >= 0 && nz < kVerts &&
-                        waterDist[nz * kVerts + nx] == 0) {
-                        waterDist[vz * kVerts + vx] = 1;
-                    }
-                }
-            }
-        }
-    }
+    relief::shape(heights, terrain, orgX, orgZ, mode);
 
-    // 2. Compute sector mean elevation of dry vertices
-    double sumDry = 0.0;
-    int dryCount = 0;
-    float origM[kVerts * kVerts];
+    int minH = 0x7FFFFFFF, maxH = 0;
     for (int i = 0; i < kVerts * kVerts; ++i) {
-        origM[i] = float(heights[i]) / kUnits;
-        if (waterDist[i] != 0) {
-            sumDry += origM[i];
-            ++dryCount;
-        }
+        minH = std::min(minH, heights[i]);
+        maxH = std::max(maxH, heights[i]);
     }
-    const float meanM = dryCount > 0 ? float(sumDry / double(dryCount)) : 50.f;
-
-    // 3. Amplify local DEM relief + add world-continuous rolling ridges & valleys
-    float outM[kVerts * kVerts];
-    for (int vz = 0; vz < kVerts; ++vz) {
-        for (int vx = 0; vx < kVerts; ++vx) {
-            int idx = vz * kVerts + vx;
-            if (waterDist[idx] == 0) {
-                outM[idx] = origM[idx];
-                continue;
-            }
-            float wx = orgX + vx * kTileM;
-            float wz = orgZ + vz * kTileM;
-            // Deterministic multi-axis rolling ridge/valley undulation in absolute world coordinates
-            float w1 = std::sin(wx * 0.00185f + wz * 0.00112f + 0.7f);
-            float w2 = std::cos(wx * 0.00095f - wz * 0.00230f + 1.9f);
-            float w3 = std::sin((wx - wz) * 0.00275f + 2.4f) * 0.55f;
-            float ridge = (w1 * 0.55f + w2 * 0.45f + w3 * 0.35f) * waveAmp;
-            float blend = (waterDist[idx] == 1) ? 0.35f : 1.0f;
-            float target = meanM + (origM[idx] - meanM) * gain + ridge;
-            // Keep valleys naturally above water floor and non-negative
-            outM[idx] = std::max(2.0f, origM[idx] + (target - origM[idx]) * blend);
-        }
-    }
-
-    // 4. Tank-safe slope limiter (3 relaxation passes; never moves water vertices)
-    for (int pass = 0; pass < 3; ++pass) {
-        for (int vz = 0; vz < kVerts; ++vz) {
-            for (int vx = 0; vx < kVerts; ++vx) {
-                int i = vz * kVerts + vx;
-                auto relax = [&](int j) {
-                    float diff = outM[i] - outM[j];
-                    if (std::fabs(diff) <= maxStepM) return;
-                    float excess = (diff > 0 ? diff - maxStepM : diff + maxStepM);
-                    if (waterDist[i] == 0) {
-                        outM[j] += excess;
-                    } else if (waterDist[j] == 0) {
-                        outM[i] -= excess;
-                    } else {
-                        outM[i] -= excess * 0.5f;
-                        outM[j] += excess * 0.5f;
-                    }
-                };
-                if (vx + 1 < kVerts) relax(i + 1);
-                if (vz + 1 < kVerts) relax(i + kVerts);
-            }
-        }
-    }
-
-    int minH = 0x7FFFFFFF;
-    float minM = 1e9f, maxM = -1e9f;
-    for (int i = 0; i < kVerts * kVerts; ++i) {
-        int h = std::max(0, int(std::lround(outM[i] * kUnits)));
-        heights[i] = h;
-        minH = std::min(minH, h);
-        minM = std::min(minM, outM[i]);
-        maxM = std::max(maxM, outM[i]);
-    }
+    const float minM = minH / kUnits, maxM = maxH / kUnits;
     mem<int>(addr::g_WorldMinHeight) = minH;
     updateSectorElevationStats();
 

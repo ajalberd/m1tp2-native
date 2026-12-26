@@ -1,3 +1,4 @@
+#include "relief.h"
 #include "campaign_director.h"
 #include "installations.h"
 #include "trench_line.h"
@@ -1953,28 +1954,57 @@ static std::pair<int, int> BesideStart(const BattleLayoutPreview& L, float right
 // Allies on a hold stand beside the player and a little to the rear, never out in front.
 static constexpr float kHoldAllies[3][2] = {{4, 2}, {-4, 2}, {0, 4}};
 
+// The ground of the battle as the game shapes it, hills and all.
+struct BattleGround {
+    std::vector<int> heights;
+    float x0 = 0, z0 = 0;
+    float at(float x, float z) const { return heights.empty() ? 0.f : relief::at(heights.data(), x - x0, z - z0); }
+};
+static BattleGround LoadBattleGround(const std::string& gameRoot, const std::string& world, int boxX, int boxZ) {
+    const auto raw = LoadWorldHeights(gameRoot, world);
+    const auto types = LoadWorldTerrain(gameRoot, world);
+    if (raw.empty() || !types.valid()) return {};
+    BattleGround out;
+    out.heights.resize(relief::kVerts * relief::kVerts);
+    std::vector<int> terrain(relief::kGrid * relief::kGrid * 2);
+    const int ox = relief::firstTile(boxX), oz = relief::firstTile(boxZ);
+    for (int z = 0; z < relief::kGrid; ++z) for (int x = 0; x < relief::kGrid; ++x) {
+        const int from = (oz + z) * 256 + ox + x;
+        out.heights[z * relief::kVerts + x] = int(raw[from]) * relief::kStep;
+        for (int k = 0; k < 2; ++k) terrain[(z * relief::kGrid + x) * 2 + k] = types.data[from * 2 + k];
+    }
+    out.x0 = ox * relief::kTileM; out.z0 = oz * relief::kTileM;
+    relief::closeEdge(out.heights.data());
+    if (g_cfg.terrainRelief > 0)
+        relief::shape(out.heights.data(), terrain.data(), out.x0, out.z0, std::min(g_cfg.terrainRelief, 2));
+    return out;
+}
+
 // Whether the player or an ally at the start of a hold has a clear view of this place over the ground.
-static bool SeenFromLine(const BattleLayoutPreview& L, const std::vector<uint32_t>& heights, int x, int z) {
+// The player also counts from a little way ahead and to the sides.
+static bool SeenFromLine(const BattleLayoutPreview& L, const BattleGround& ground, int x, int z, float height = 2.5f) {
     constexpr float eye = 2.5f;
-    const float x1 = x * 100.f, z1 = z * 100.f, end = HeightAt(heights, x1, z1) + eye;
+    const float x1 = x * 100.f, z1 = z * 100.f, end = ground.at(x1, z1) + height;
     auto seen = [&](std::pair<int, int> from) {
-        const float x0 = from.first * 100.f, z0 = from.second * 100.f, start = HeightAt(heights, x0, z0) + eye;
+        const float x0 = from.first * 100.f, z0 = from.second * 100.f, start = ground.at(x0, z0) + eye;
         for (int i = 1; i < 60; ++i) {
             const float t = i / 60.f;
-            if (HeightAt(heights, x0 + (x1 - x0) * t, z0 + (z1 - z0) * t) > start + (end - start) * t) return false;
+            if (ground.at(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t) > start + (end - start) * t) return false;
         }
         return true;
     };
-    if (seen({L.blueGridX, L.blueGridZ})) return true;
+    static constexpr float kNear[4][2] = {{0, 0}, {0, -2}, {2, 0}, {-2, 0}};
+    for (const auto& a : kNear) if (seen(BesideStart(L, a[0], a[1]))) return true;
     for (const auto& a : kHoldAllies) if (seen(BesideStart(L, a[0], a[1]))) return true;
     return false;
 }
 
-// Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings. Most places
-// are only 2 km out, so it stands on the far side or behind a rise, and the battle does not open with a duel.
+// Ground for a platoon beside a place ahead of the line: off a runway and out of the buildings. It stands
+// behind a rise at any range, because an Abrams hits at 4 km and the battle must not open with a duel.
+// Where the ground hides nothing it stands as far off as it can.
 static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidate& place, const WorldTerrainMap& terrain,
-                        const std::vector<TownSite>& towns, const std::vector<uint32_t>& heights, strongpoint::Dug& d,
-                        const strongpoint::Dug* other = nullptr) {
+                        const std::vector<TownSite>& towns, const BattleGround& ground, strongpoint::Dug& d,
+                        const strongpoint::Dug* other = nullptr, bool* inView = nullptr) {
     float best = 1e9f;
     for (int u = -9; u <= 9; ++u) for (int v = -9; v <= 9; ++v) {
         const int x = place.gx + u, z = place.gz + v;
@@ -1986,12 +2016,16 @@ static bool FindOutpost(const BattleLayoutPreview& L, const objectives::Candidat
         for (const auto& t : towns) clear &= std::hypot(float(t.gx - x), float(t.gz - z)) >= (t.type == 4 ? 6 : 3);
         // A second platoon stands well apart from the first.
         const float apart = other ? std::hypot(x - other->x / 100, z - other->z / 100) : 0;
-        if (!clear || (other && apart < 5)) continue;
-        // Past the reach of the guns a clear view does no harm.
-        const float score = (range < 32 && SeenFromLine(L, heights, x, z) ? 100.f : 0.f) - std::min(range, 35.f) * 2 +
-                            ring * .5f - std::min(apart, 12.f) * .5f;
+        if (!clear || (other && apart < 4)) continue;
+        // The vehicles stand up to 100 m from the middle, and a crest that only just hides them does not last.
+        const bool seen = SeenFromLine(L, ground, x, z);
+        const int edges = SeenFromLine(L, ground, x - 1, z) + SeenFromLine(L, ground, x + 1, z) +
+                          SeenFromLine(L, ground, x, z - 1) + SeenFromLine(L, ground, x, z + 1);
+        const float score = (seen ? 200.f : SeenFromLine(L, ground, x, z, 7) ? 30.f : 0.f) + edges * 25.f - std::min(range, seen ? 60.f : 35.f) * 2 +
+                            ring * .5f - std::min(apart, 12.f) * .5f + (other && apart < 5 ? 20.f : 0.f);
         if (score >= best) continue;
         best = score;
+        if (inView) *inView = seen;
         d.x = x * 100.f; d.z = z * 100.f;
         d.fx = (L.blueGridX - x) / range; d.fz = (L.blueGridZ - z) / range;
     }
@@ -2009,7 +2043,7 @@ static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, co
     const auto terrain = LoadWorldTerrain(gameRoot, world);
     const auto towns = LoadWorldTowns(gameRoot, world);
     const auto marks = LoadLandmarks(gameRoot, world);
-    const auto heights = LoadWorldHeights(gameRoot, world);
+    const auto ground = LoadBattleGround(gameRoot, world, L.bfGridX, L.bfGridZ);
     const float dx = -std::sin(L.blueHdgDeg / 57.29577951f), dz = -std::cos(L.blueHdgDeg / 57.29577951f);
     Candidate place;
     strongpoint::Dug d;
@@ -2018,10 +2052,14 @@ static void PlanHoldGoals(BattleLayoutPreview& L, const DirectorOpOffer& sel, co
         const float gx = float(c.gx - L.blueGridX), gz = float(c.gz - L.blueGridZ), range = std::hypot(gx, gz);
         if (std::abs(c.gx - L.bfGridX) > 38 || std::abs(c.gz - L.bfGridZ) > 38 || !FacesLine(L, c.gx, c.gz) ||
             (c.type && theater.IsSiteCleared(c.gx, c.gz, c.type))) continue;
-        const float score = (c.type == Airfield ? 40.f : MilitarySite(c.type) ? 30.f : 0.f) + (c.name[0] ? 18.f : 0.f) +
+        float score = (c.type == Airfield ? 40.f : MilitarySite(c.type) ? 30.f : 0.f) + (c.name[0] ? 18.f : 0.f) +
                             (gx * dx + gz * dz) / range * 14.f - std::abs(range - 28) * .8f;
         strongpoint::Dug spot;
-        if (score <= top || !FindOutpost(L, c, terrain, towns, heights, spot)) continue;
+        bool inView = false;
+        if (score <= top || !FindOutpost(L, c, terrain, towns, ground, spot, nullptr, &inView)) continue;
+        // Better a lesser place with a hidden garrison than an airfield under the guns from the start.
+        if (inView) score -= 60;
+        if (score <= top) continue;
         top = score; place = c; d = spot;
     }
     if (top <= -1e9f) return;
@@ -2772,9 +2810,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (sel.difficulty != OP_DIFF_EASY) {
             const auto towns = LoadWorldTowns(gameRoot, battle.world);
             const auto ground = LoadWorldTerrain(gameRoot, battle.world);
-            const auto heights = LoadWorldHeights(gameRoot, battle.world);
+            const auto hills = LoadBattleGround(gameRoot, battle.world, layout.bfGridX, layout.bfGridZ);
             strongpoint::Dug post;
-            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, heights, post, &d)) {
+            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, hills, post, &d)) {
                 bx = strongpoint::cell(post.x); bz = strongpoint::cell(post.z);
             }
             if (bx) addPlt(45, bx, bz, HeadingTo(float(finalBlueX - bx), float(finalBlueZ - bz)), 6, bx, bz, skill,

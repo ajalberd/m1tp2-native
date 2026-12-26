@@ -22,6 +22,11 @@ struct Crew {
 std::unordered_map<uint32_t, Crew> crews;
 struct Orders { int x, z, mode, pause; uint32_t facing; } orders;
 uint32_t autoId = 0; // the player's tank while its driver has it
+struct Far { // the enemies it halts for, far off
+    bool holds = false, anyway = false; // anyway: the player pressed A again
+    int look = 0, seen = 0, told = 0;
+    Point to;
+} farOff;
 struct Threat { Point at; float height; };
 int lastTick = 0;
 uint32_t dice = 0x2545F491u;
@@ -31,6 +36,9 @@ int now() { return mem<int>(addr::g_GameTicks); }
 int roll(int n) { dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5; return int(dice % uint32_t(n)); }
 uint32_t data(uint32_t p) { const auto td = mem<uint32_t>(p + 0x288); return valid(td) ? td : 0; }
 Point at(uint32_t p) { return {mem<int>(p + 0x40) / 256.f, mem<int>(p + 0x48) / 256.f}; }
+
+// Enemy tanks, BMPs and BTRs.
+bool armored(int unit) { return (unit >= 27 && unit <= 35) || (unit >= 80 && unit <= 87) || unit == 41; }
 
 // The stock driver finds his way around a hut, not through a wood or a river.
 bool open(Point a, Point b) {
@@ -100,6 +108,42 @@ bool manual(uint32_t p) { return mem<int>(p + 0x294) == 0x22; }
 uint32_t orderOf(uint32_t p) { return manual(p) ? p + 0x3a8 : p + 0x2a0 + 0x2c * uint32_t(std::clamp(mem<int>(p + 0x290), 0, 5)); }
 Point ordered(uint32_t p) { const auto o = orderOf(p); return {mem<int>(o) / 256.f, mem<int>(o + 4) / 256.f}; }
 bool routed(uint32_t p) { return mem<int>(p + 0x28c) > 0 && !manual(p) && apart(at(p), ordered(p)) > 60; }
+// Enemy armor in sight and whoever fires at the player: whether to halt and give them the front.
+void lookFar(uint32_t p, uint32_t td) {
+    const int t = now();
+    if (t < farOff.look) return;
+    farOff.look = t + 100;
+    std::vector<Point> foes;
+    if (const auto* alarm = threat::of(autoId); alarm && t - alarm->last < kQuiet) {
+        const auto latest = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(alarm->shooter);
+        if (valid(latest) && mem<int>(latest + 0x38) == 9) { farOff.holds = false; return; } // a helicopter has the reach
+        if (valid(latest)) for (const auto& e : shooters(p, latest)) foes.push_back(e.at);
+        else foes.push_back({alarm->x, alarm->z});
+    }
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || o == p || mem<int>(o + 0x38) != 1 || !armored(mem<int>(o + 0x74))) continue;
+        const auto d = data(o);
+        if (d && mem<uint8_t>(d + 0x30) && (mem<uint32_t>(d + 0x30) & 0xc000) == 0x4000 && CombatAISees(p, o)) foes.push_back(at(o));
+    }
+    if (foes.empty()) { // a moment of dust or a fold in the ground is not the end of it
+        if (t - farOff.seen > 800) farOff.holds = false;
+        return;
+    }
+    const bool was = farOff.holds;
+    farOff.holds = !farOff.anyway && faceThem(at(p), foes.data(), int(foes.size()), was, farOff.to);
+    farOff.seen = t;
+    if (farOff.holds == was) return;
+    float nearest = 1e9f;
+    for (const auto& f : foes) nearest = std::min(nearest, apart(at(p), f));
+    LogPrintf("[EVADE] t=%d The driver %s: %d enemies, nearest %.0f m\n", t, farOff.holds ? "holds, front to them" : "no longer holds",
+              int(foes.size()), nearest);
+    if (!farOff.holds || t < farOff.told || mem<int>(td + 0x24) == -1) return;
+    farOff.told = t + 3000;
+    OverlayShowToast(routed(p) ? "Driver: they're far off. Halting, front to them. Press A again to go on."
+                               : "Driver: they're far off. Holding, front to them.", 4000);
+}
 void go(uint32_t p, uint32_t td, Point to, int gear) {
     mem<int>(p + 0x8c) = int(to.x * 256);
     mem<int>(p + 0x94) = int(to.z * 256);
@@ -109,23 +153,32 @@ void go(uint32_t p, uint32_t td, Point to, int gear) {
 } // namespace
 
 bool active() { return g_cfg.realisticCombatAI && !(range::active() && range::protectsTargets()); }
-void reset() { crews.clear(); autoId = 0; }
+void reset() { crews.clear(); autoId = 0; farOff = {}; }
 
 void autoDrive(uint32_t p) {
     const auto td = valid(p) ? data(p) : 0;
     if (!td || !g_cfg.realisticCombatAI) return;
+    const bool anyway = autoId == mem<uint32_t>(p) && (farOff.holds || farOff.anyway);
     autoId = mem<uint32_t>(p);
     crews.erase(autoId);
+    farOff = {};
+    farOff.anyway = anyway;
+    farOff.told = now() + 300; // the message below says it
+    lookFar(p, td);
+    const bool holds = farOff.holds;
     // A tank that was halted keeps Stop (3) in its order and would sit there with a waypoint ahead of it.
     if (auto& speed = mem<int>(orderOf(p) + 0x28); routed(p) && speed <= 3) speed = 5;
     const auto* alarm = threat::of(autoId);
     const bool fire = alarm && now() - alarm->last < kQuiet, route = routed(p);
     if (mem<int>(td + 0x24) == -1) OverlayShowToast("Your driver is out of action.", 2500);
     else if (mem<uint32_t>(td + 0xb4) & 3) OverlayShowToast("Driver: we can't move.", 2500);
+    else if (holds) OverlayShowToast(route ? "Driver: they're far off. Halting, front to them. Press A again to go on."
+                                           : "Driver: they're far off. Holding, front to them.", 4000);
     else OverlayShowToast(route ? fire ? "Driver: moving out, weaving!" : "Driver: moving out." :
                           fire ? "Driver: getting us out of here!" : "Driver: no waypoints. Holding here until we take fire.", 3000);
-    if (route) strongpoint::moveOut(autoId);
-    LogPrintf("[EVADE] t=%d Auto Drive: %s, %s\n", now(), route ? "has a route" : "no route", fire ? "under fire" : "quiet");
+    if (route && !holds) strongpoint::moveOut(autoId);
+    LogPrintf("[EVADE] t=%d Auto Drive: %s, %s%s\n", now(), route ? "has a route" : "no route", fire ? "under fire" : "quiet",
+              holds ? ", holds for a distant enemy" : anyway ? ", goes anyway" : "");
 }
 
 void playerDrives() {
@@ -133,6 +186,7 @@ void playerDrives() {
     LogPrintf("[EVADE] t=%d The player drives himself\n", now());
     crews.erase(autoId);
     autoId = 0;
+    farOff = {};
 }
 
 bool begin(uint32_t p) {
@@ -147,11 +201,13 @@ bool begin(uint32_t p) {
     if (!mine && !active() && !(g_cfg.realisticCombatAI && range::tactical(p))) return false;
     const auto* alarm = threat::of(id);
     auto it = crews.find(id);
-    if (!alarm && it == crews.end()) return false;
-    if (mine && alarm && t - alarm->last < kQuiet) strongpoint::moveOut(id);
     const auto td = data(p);
+    if (mine && td) lookFar(p, td);
+    const bool holds = mine && farOff.holds;
+    if (!alarm && !holds && it == crews.end()) return false;
+    if (mine && !holds && ((alarm && t - alarm->last < kQuiet) || routed(p))) strongpoint::moveOut(id);
     const int unit = mem<int>(p + 0x74);
-    const bool armor = (unit >= 27 && unit <= 35) || (unit >= 80 && unit <= 87) || unit == 41;
+    const bool armor = armored(unit);
     if (!td || !mem<uint8_t>(td + 0x30) || (!mine && (!armor || (mem<uint32_t>(td + 0x30) & 0xc000) != 0x4000 || id == mem<uint32_t>(addr::g_PlayerVehicleId))) ||
         id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff) || mem<int>(td + 0x18) == 5 || mem<int>(td + 0x24) == -1 ||
         (mem<uint32_t>(td + 0xb4) & 3) || strongpoint::held(id)) {
@@ -172,22 +228,24 @@ bool begin(uint32_t p) {
         c.think = std::min(c.think, t + int(id & 3) * 20); // at once, but not a whole platoon in one frame
         if (alarm->count == 1 || t - c.restAfter > 0) mem<int>(td + 8) = std::min(mem<int>(td + 8), t + 60); // the gunner looks
     }
-    if (t >= c.think) {
+    if (t >= c.think || holds != (c.act == Act::Face)) {
         c.think = t + 100;
         Situation s;
         s.sinceShot = since;
         s.shots = alarm ? alarm->count : 0;
         s.hit = alarm && alarm->hit;
         s.advancing = advancing;
+        s.distant = holds;
         const auto shooter = alarm ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(alarm->shooter) : 0;
         // A glimpse is not a fight: it has to see the shooter for three looks before it settles down to answer.
         c.looks = valid(shooter) && CombatAICanAnswer(p, shooter) ? c.looks + 1 : 0;
         s.answers = c.answers = c.looks >= (c.act == Act::None ? 1 : 3) || (c.answers && c.looks > 0);
         // His own driver leaves good cover only when a round finds them there.
-        const bool keeps = c.act == Act::Cover && c.hasSpot && since < kQuiet &&
+        const bool keeps = !holds && c.act == Act::Cover && c.hasSpot && since < kQuiet &&
                            (mine ? !c.there || alarm->last < c.arrived + 100 : !c.answers || !c.there);
         Act next = keeps ? Act::Cover : Act::None;
-        if (!keeps && s.shots && since <= (mine ? kQuiet : kNerve)) {
+        if (holds) next = decideAuto(s);
+        else if (!keeps && s.shots && since <= (mine ? kQuiet : kNerve)) {
             s.cover = false;
             if ((!s.answers || (mine && !advancing)) && (mine || !advancing || s.shots > 1) && t >= c.restAfter && valid(shooter)) {
                 s.cover = cover(p, me, shooters(p, shooter), advancing ? &goal : nullptr, c.spot);
@@ -266,6 +324,11 @@ bool begin(uint32_t p) {
         else if (mine && ((c.spot.x - me.x) * (threat.x - me.x) + (c.spot.z - me.z) * (threat.z - me.z)) < -.17f * apart(me, c.spot) * apart(me, threat))
             go(p, td, backTo(me, c.spot), 3); // behind him: in reverse, the front stays to them
         else go(p, td, c.spot, 3);
+        return true;
+    case Act::Face:
+        go(p, td, me, 0);
+        face(farOff.to);
+        if (!advancing) orders.facing = mem<uint32_t>(p + 0x98); // and stays that way when they are gone
         return true;
     case Act::Shift:
         if (mine) {

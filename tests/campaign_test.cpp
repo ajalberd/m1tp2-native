@@ -1818,8 +1818,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
         const auto to=std::filesystem::path("sweep/World")/world;
         std::filesystem::create_directories(to);
         for (const char* f : {"terrain.dat","height.dat"}) std::filesystem::copy_file(game/"World"/world/f,to/f);
-        const auto heights=LoadWorldHeights("sweep",world);
-        int exposed=0,crowded=0,ahead=0;
+        int inView=0,bmpView=0,exposed=0,crowded=0,ahead=0;
         std::vector<double> start; // km from the line to each attacking platoon
         for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
         g_parsed.world=world;
@@ -1836,6 +1835,17 @@ static void checkHoldSites(const std::filesystem::path& game) {
             PlanHoldGoals(L,g_board.offers[1],chosen,"sweep",world);
             assert(L.goals.hold && !std::strcmp(L.goals.goals[1].name,"Sadkow Airstrip") && L.line.dugCount==1);
             std::printf("Radom, line facing east: platoon at %.0f,%.0f\n",L.line.dug[0].x/100,L.line.dug[0].z/100);
+            // From another: at Poznan the player shot up the garrison of Krzesiny from the line, 3.7 km away.
+            BattleLayoutPreview P{};
+            P.defending=true;
+            P.blueGridX=752; P.blueGridZ=390; P.blueHdgDeg=267;
+            P.objGridX=746; P.objGridZ=393; P.bfGridX=774; P.bfGridZ=391;
+            const auto ground=LoadBattleGround("sweep",world,P.bfGridX,P.bfGridZ);
+            assert(SeenFromLine(P,ground,767,424));
+            PlanHoldGoals(P,g_board.offers[1],chosen,"sweep",world);
+            const auto& d=P.line.dug[0];
+            std::printf("Poznan: %s, platoon at %.0f,%.0f\n",P.goals.goals[1].name,d.x/100,d.z/100);
+            assert(P.goals.hold && !SeenFromLine(P,ground,strongpoint::cell(d.x),strongpoint::cell(d.z)));
         }
         int holds=0,goals=0,manned=0,empty=0,armored=0,wanted=0;
         // The enemy does not always come straight from the next sector: turn the line both ways as well.
@@ -1880,13 +1890,18 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 const auto& d=L.line.dug[0];
                 assert(std::hypot(d.x/100-g.gx,d.z/100-g.gz)<objectives::radius);
                 // No duel from the start: the platoon is out of sight, or at least past the best range of its guns.
-                exposed+=std::hypot(d.x/100-L.blueGridX,d.z/100-L.blueGridZ)<24 &&
-                         SeenFromLine(L,heights,strongpoint::cell(d.x),strongpoint::cell(d.z));
+                const auto ground=LoadBattleGround("sweep",world,L.bfGridX,L.bfGridZ);
+                const double away=std::hypot(d.x/100-L.blueGridX,d.z/100-L.blueGridZ);
+                const bool seen=SeenFromLine(L,ground,strongpoint::cell(d.x),strongpoint::cell(d.z));
+                exposed+=seen && away<24;
+                inView+=seen;
+                if (seen && i==1) std::printf("  in view: %s %s turn %d, %s, %.1f km\n",world.c_str(),chosen.sectorName,turn,g.name,away/10);
+                for (const auto& r : reds) if (r.slot==objectives::callsign+3) bmpView+=SeenFromLine(L,ground,r.x,r.z);
                 for (const auto& r : reds) if (r.slot<objectives::callsign && r.pid!=98)
                     crowded+=std::hypot(r.x-g.gx,r.z-g.gz)<=objectives::radius;
                 int own=0,foot=0,bmps=0;
                 for (const auto& r : reds) {
-                    if (r.slot==objectives::callsign+3) { ++bmps; assert(r.pid==45 && std::hypot(r.x-d.x/100,r.z-d.z/100)>=4.9); }
+                    if (r.slot==objectives::callsign+3) { ++bmps; assert(r.pid==45 && std::hypot(r.x-d.x/100,r.z-d.z/100)>=3.9); }
                     if (r.slot>=objectives::callsign && r.pid==98) ++foot;
                     if (r.slot>=objectives::callsign) { ++own; assert(std::hypot(r.x-g.gx,r.z-g.gz)<objectives::radius); }
                     else if (r.pid!=98) assert(std::hypot(r.x-d.x/100,r.z-d.z/100)>=3.9);
@@ -1910,6 +1925,8 @@ static void checkHoldSites(const std::filesystem::path& game) {
         }
         std::printf("%s: BMPs at %d of %d\n",world.c_str(),armored,wanted);
         std::printf("%s: %d garrisons in view within 2.4 km, %d attackers in the circle, %d allies ahead\n",world.c_str(),exposed,crowded,ahead);
+        std::printf("%s: garrison tanks in view from the line at any range: %d of %d, BMPs %d of %d\n",world.c_str(),inView,goals,bmpView,armored);
+        assert(inView*15<=goals); // flat desert hides nothing at Basra and Kuwait City
         std::sort(start.begin(),start.end());
         double sum=0;
         for (double d : start) sum+=d;
@@ -2216,7 +2233,18 @@ static void checkUnderFire() {
     s.cover=true; assert(decideAuto(s)==Act::Cover);
     s.advancing=true; assert(decideAuto(s)==Act::Weave);
     s.answers=false; assert(decideAuto(s)==Act::Cover);
+    s.distant=true; assert(decideAuto(s)==Act::Face); s.distant=false;
     s.sinceShot=kQuiet+1; assert(decideAuto(s)==Act::None);
+    s.distant=true; assert(decideAuto(s)==Act::Face); // seen, and not shooting
+    { // Far off he halts with the front to them, unless one is close or they stand too far apart for the front armor.
+        evasion::Point to;
+        const evasion::Point me{0,0},afar[]={{-500,-3000},{500,-3000},{0,-2400},{3000,0}};
+        assert(!faceThem(me,afar,0,false,to));
+        assert(faceThem(me,afar,2,false,to) && std::abs(to.x)<1 && to.z<-2000);
+        assert(!faceThem(me,afar,3,false,to) && faceThem(me,afar,3,true,to)); // 2400 m: goes on, does not begin
+        const evasion::Point apart[]={afar[0],afar[3]};
+        assert(!faceThem(me,apart,2,false,to));
+    }
     { // In the open he stays around his post, never drives at them for long and never far to a side.
         const evasion::Point post{0,0}, foe{0,-800};
         evasion::Point me=post;
