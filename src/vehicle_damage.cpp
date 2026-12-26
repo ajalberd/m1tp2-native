@@ -131,7 +131,7 @@ void lossToast(unsigned self,const char* what) {
     char text[128];
     std::snprintf(text,sizeof text,"%s%s",what,NetLanSessionActive() ? "" : anotherTank(self) ?
                   ". Shift+F1 to F4 takes another tank" : ". No tanks left in the platoon");
-    OverlayShowToast(text,4500);
+    OverlayShowToast(text,9000);
 }
 unsigned now() { return mem<unsigned>(addr::g_GameTicks); }
 void share(const Vehicle& s) {
@@ -727,6 +727,21 @@ void testKill(unsigned p) {
     lose(p,data(p),Fire::BurnOut);
 }
 static void callBack(unsigned id); // the men at the track
+// The stock game leaves the player at his station in a dead tank, where no key does anything. Take him outside
+// once, like the crew that got out. The map (view 2) and the views he picks afterwards stay as they are.
+static void leaveWreck() {
+    static unsigned wreck=0,since=0;
+    static bool done=false;
+    const unsigned self=mem<unsigned>(addr::g_PlayerVehicleId),td=data(object(self)),t=now();
+    if (!td || alive(td)) { wreck=since=0; return; }
+    if (wreck!=self || t<since) { wreck=self; since=t; done=false; }
+    if (done || t-since<150) return;
+    done=true;
+    const int view=mem<int>(addr::g_CurrentView);
+    if (view==2 || view>=8) return;
+    reinterpret_cast<void(__cdecl*)(int)>(0x437F30)(8);
+    LogPrintf("[DAMAGE] Player leaves the wreck %u, view %d\n",self,view);
+}
 void requestBailOut() {
     unsigned self = mem<unsigned>(addr::g_PlayerVehicleId);
     if (!enabled() || !mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) {
@@ -902,6 +917,7 @@ void frame() {
     }
     if (!enabled()) { flameCount=0; cabin=0; trackPromptMinor=false; return; }
     if (!mem<int>(0x4810c0) || mem<int>(0x4810f8) || mem<int>(addr::g_GamePaused)) return;
+    leaveWreck();
     if (!linked && before.valid) linkPlatoon();
     if (NetLanSessionActive()) followPlatoon();
     if (bailConfirmUntil && (now() > bailConfirmUntil || bailConfirmId != mem<unsigned>(addr::g_PlayerVehicleId) ||

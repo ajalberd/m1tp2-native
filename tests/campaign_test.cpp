@@ -2322,6 +2322,10 @@ static void checkUnderFire() {
     assert(combat_ai::AllyNightSpotChance(2800,false,false)==1 && combat_ai::AllyNightSpotChance(4000,false,false)==0 &&
            combat_ai::AllyNightSpotChance(3100,false,false)>.4f && combat_ai::AllyNightSpotChance(3100,true,false)==1);
     assert(combat_ai::HitChance(1200,.025f,.018f)>.98f && combat_ai::HitChance(3000,.072f,.05f)<.2f);
+    assert(combat_ai::KeepsRound(3000,4000,false,99999));    // hardly better: no reload for it
+    assert(combat_ai::KeepsRound(3000,6000,true,2000) && !combat_ai::KeepsRound(3000,6000,true,3500));
+    assert(!combat_ai::KeepsRound(3000,6000,false,2000) && !combat_ai::KeepsRound(0,6000,true,100)); // useless round
+    assert(!combat_ai::KeepsRound(3000,6000,true,100,22,25) && combat_ai::KeepsRound(3000,6000,true,9999,25,22)); // to STAFF and no way back
     assert(combat_ai::WorthFiring(.4f,false) && !combat_ai::WorthFiring(.2f,false) && combat_ai::WorthFiring(.2f,true));
     assert(combat_ai::ThermalAimError(1200,true)==0 && combat_ai::ThermalAimError(3000,true)>combat_ai::ThermalAimError(3000,false));
     assert(combat_ai::LineMeets(0,0,1000,0,500,20,35) && !combat_ai::LineMeets(0,0,1000,0,500,50,35) && !combat_ai::LineMeets(0,0,1000,0,1100,0,35));

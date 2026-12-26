@@ -70,7 +70,7 @@ bool bounding(unsigned p,int now) {
     const double distance=std::hypot(double(x(target)-x(p)),double(z(target)-z(p)));
     static const int press=[] {
         char text[16];
-        return campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_PRESS",text,sizeof text) ? std::atoi(text) : 900;
+        return campaign_worker::active() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_PRESS",text,sizeof text) ? std::atoi(text) : 900;
     }();
     // Without a thermal sight nobody hits anything from far off in the dark, so they drive on (evasion.cpp).
     const float thermal=combat_ai::ThermalReachM(mem<int>(p+0x74));

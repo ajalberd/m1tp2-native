@@ -96,13 +96,14 @@ inline bool IsOverwatchMbt(uint32_t shooterId) {
 }
 
 // Pure weapon selection logic (shared by runtime hook and unit tests).
+inline constexpr float kStaffRangeM = 2000;
 // Fixes M1TP2's 1998 SelectBestWeapon (0x415AE0) fallback bug where non-penetrating slots
 // fell through to the LAST in-range weapon (causing OPFOR MBTs and BMP-3s to shoot 12.7mm MG
 // inside 1200m and spam barrel ATGMs beyond 1200m, and causing helos to skip ATGMs vs M1A2).
 inline int32_t ChooseBestWeapon(const ShooterContext& sc,
                                 const TargetArmorInfo& tgt,
                                 const WeaponCandidate* slots,
-                                int slotCount) {
+                                int slotCount, int32_t* scores = nullptr) {
     const bool overwatchMbt = sc.isOpforMbt && IsOverwatchMbt(sc.shooterId);
     const bool heavyArmor = (tgt.ke >= 220) || ((tgt.flags & 0x1000u) != 0 && tgt.ke >= 120);
     const float distM = static_cast<float>(sc.dist) / 256.0f;
@@ -229,11 +230,14 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
                 // Four STAFF rounds on an Abrams. Save the last one for a
                 // difficult shot, while still permitting it as a fallback.
                 score+=tgt.front>=220 ? 850 : -2400;
+                // At long range it is the round of choice: it strikes the roof, whichever way the tank faces.
+                if (distM>=kStaffRangeM && tgt.front>=220) score+=3000;
+                else if (w.ammo==1) score-=550;
                 if (distM<1800) score-=700;
-                if (w.ammo==1) score-=550;
             }
             if (type==damage::Effect::Multipurpose) score+=180;
         }
+        if (scores) scores[i] = score;
         if (score > bestScore) {
             bestScore = score;
             bestId = w.id;
@@ -241,6 +245,18 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
     }
 
     return bestId;
+}
+
+// Crews look for the best round anew every second or two. Against a weaving tank the answer changes with its
+// facing, and every change starts the loading again, so the gun was never ready. A round in the gun stays there
+// for the same target, and shortly after any change, unless it is nearly useless against what they aim at.
+inline constexpr int32_t kUselessRound = 4500, kBetterRound = 1200;
+// Loading STAFF for a tank far away is worth the wait, and it then stays in the gun.
+inline bool KeepsRound(int32_t loadedScore, int32_t bestScore, bool sameTarget, int32_t sinceChange, int loaded = 22, int best = 22) {
+    const int32_t gap = bestScore - loadedScore;
+    if (gap <= kBetterRound || (loaded == 25 && gap < kUselessRound)) return true;
+    if (best == 25 && (sameTarget || sinceChange >= 1500)) return false;
+    return gap < kUselessRound && sinceChange < (sameTarget ? 3000 : 1500);
 }
 
 // ============================================================================

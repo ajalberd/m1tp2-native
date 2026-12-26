@@ -56,7 +56,7 @@ std::vector<std::string> deploys, casualties, wear, losses, rests, killRed, pick
 bool drillRun; // order halted wingmen to move
 int dugRun; // the player's platoon in revetments. 1: he drives off, then calls the others. 2: a tank on their flank. 3: Auto Drive
 int holdRun; // 1: only shoot up the garrison ahead of a hold, 2: win and take it
-int bailAt; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
+int bailAt, bailView=-1; bool bailDead; unsigned bailNext; // presses the real Ctrl+B, optionally with the crew dead
 bool started, ending;
 unsigned startTick;
 volatile LONG progress;    // GetTickCount of the last answer or battle frame
@@ -849,6 +849,7 @@ void install() {
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_BAIL",text,sizeof text)) {
         bailAt=std::max(1,std::atoi(text));
         bailDead=std::strchr(text,'d')!=nullptr;
+        if (const char* v=std::strchr(text,'v')) bailView=std::atoi(v+1); // from this view
     }
     g_cfg.fullscreen=g_cfg.vsync=false;
     g_cfg.skipIntro=g_cfg.disableJoystick=true;
@@ -918,6 +919,7 @@ void frame() {
         });
         // Press twice, then take over the next tank through the stock routine.
         const int step=press++%3;
+        if (step==0 && bailView>=0) reinterpret_cast<void(__cdecl*)(int)>(0x437F30)(bailView);
         if (step==2) reinterpret_cast<void(__cdecl*)(int)>(0x40ff70)(press/3%4);
         else {
             SDL_Event key{};

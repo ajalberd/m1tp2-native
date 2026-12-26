@@ -205,6 +205,49 @@ void CombatAIWeaponName(int32_t wid, char* out, unsigned cap) {
 
 namespace {
 
+// The round in each tank gun. The stock game forgets it whenever the crew loses its target for a moment, and starts
+// a full reload when the target is back, even with the same round.
+struct LoadedRound { int32_t weapon = -1, rounds = 0; uint32_t target = 0; int32_t since = 0, ready = 0; };
+static std::unordered_map<uint32_t, LoadedRound> g_loaded;
+constexpr int32_t kNoScore = -10000000;
+
+static int32_t LoadRound(void* vehicle, uint32_t id, uint32_t target, int32_t best, const combat_ai::WeaponCandidate (&slots)[6], const int32_t (&scores)[6]) {
+    const auto set = reinterpret_cast<int32_t(__cdecl*)(void*, int32_t, int32_t)>(kSetActiveWeapon);
+    auto* v = static_cast<uint8_t*>(vehicle);
+    const auto& selected = *reinterpret_cast<const int32_t*>(*reinterpret_cast<uint8_t**>(v + 0x288) + 0x80);
+    auto& ready = *reinterpret_cast<int32_t*>(v + 0x144);
+    static const bool keeps = [] {
+        char text[16];
+        return !(campaign_worker::active() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_KEEPROUND", text, sizeof text) && !std::atoi(text));
+    }();
+    const auto slot = [&](int32_t weapon) {
+        for (int i = 0; i < 6; ++i) if (slots[i].id == weapon) return i;
+        return -1;
+    };
+    auto& gun = g_loaded[id];
+    const int32_t now = mem<int32_t>(addr::g_GameTicks);
+    int32_t loaded = combat_ai::TankGun(selected) ? selected : -1;
+    const bool forgotten = selected == -1 && gun.weapon >= 0 && slot(gun.weapon) >= 0 && slots[slot(gun.weapon)].ammo == gun.rounds;
+    if (forgotten) loaded = gun.weapon; // not fired since
+    int32_t chosen = best;
+    if (keeps && loaded >= 0 && loaded != best) {
+        const int32_t mine = slot(loaded) >= 0 ? scores[slot(loaded)] : kNoScore, top = scores[slot(best)];
+        const bool same = gun.target == target;
+        if (mine != kNoScore && combat_ai::KeepsRound(mine, top, same, now - gun.since, loaded, best)) chosen = loaded;
+        if (campaign_worker::active())
+            LogPrintf("[ROUND] %u loaded=%d (%d) best=%d (%d) target=%08X same=%d since=%d keep=%d\n", id, loaded, mine, best, top, target,
+                      same, now - gun.since, chosen == loaded);
+    }
+    const bool still = chosen == loaded;
+    set(vehicle, chosen, 0);
+    if (keeps && forgotten && still && gun.ready - ready < 0) ready = gun.ready;
+    if (!still) gun.since = now, gun.target = target;
+    gun.weapon = chosen;
+    gun.rounds = slots[slot(chosen)].ammo;
+    gun.ready = ready;
+    return chosen;
+}
+
 static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange, bool look = false) {
     using SelectFn  = int32_t(__cdecl*)(void*);
     using SetWepFn  = int32_t(__cdecl*)(void*, int32_t, int32_t);
@@ -329,8 +372,11 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange, bool
         slots[i].tandem = mem<int>(wRow+48)!=0;
     }
 
-    int32_t chosen = combat_ai::ChooseBestWeapon(sc, tgt, slots, 6);
+    int32_t scores[6];
+    std::fill_n(scores, 6, kNoScore);
+    int32_t chosen = combat_ai::ChooseBestWeapon(sc, tgt, slots, 6, scores);
     if (look) return chosen;
+    if (!sc.isHelo && combat_ai::TankGun(chosen)) return LoadRound(shooterVeh, shooterId, *reinterpret_cast<const uint32_t*>(target), chosen, slots, scores);
     if (sc.isHelo && gunship::controls(uint32_t(reinterpret_cast<uintptr_t>(shooterVeh)))) {
         chosen = gunship::weapon(uint32_t(reinterpret_cast<uintptr_t>(shooterVeh)), chosen);
         reinterpret_cast<SetWepFn>(kSetActiveWeapon)(shooterVeh, chosen, 0);
@@ -638,7 +684,7 @@ static bool AllyBlindAt(const uint8_t* observer, const uint8_t* target, bool tra
     if (metres > 600 && SmokeBetween(ax, az, bx, bz)) return true;
     static const bool limited = [] {
         char text[16];
-        return !(campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_NIGHTSPOT", text, sizeof text) && !std::atoi(text));
+        return !(campaign_worker::active() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_NIGHTSPOT", text, sizeof text) && !std::atoi(text));
     }();
     if (!limited || !CombatAIDark()) return false;
     const int32_t reload = *reinterpret_cast<const int32_t*>(target + 0x144) - mem<int32_t>(addr::g_GameTicks);
@@ -801,7 +847,7 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     if (applyFcs && !isPlayer && side == 0x8000u && !guidance && !IsAir(shooter)) {
         static const float share = [] {
             char text[16];
-            return campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_ALLYAIM", text, sizeof text) ? std::atoi(text) / 100.f : 1.f;
+            return campaign_worker::active() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_ALLYAIM", text, sizeof text) ? std::atoi(text) / 100.f : 1.f;
         }();
         const float blur = share * combat_ai::ThermalAimError(distM, CombatAIDark());
         fcsYaw = std::hypot(fcsYaw, blur);
@@ -827,7 +873,7 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     if (applyFcs && !isPlayer && side == 0x8000u && combat_ai::TankGun(wid) && !guidance && distM > 800 && *reinterpret_cast<const int32_t*>(tgt + 0x38) == 1) {
         static const bool holds = [] {
             char text[16];
-            return !(campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLDFIRE", text, sizeof text) && !std::atoi(text));
+            return !(campaign_worker::active() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLDFIRE", text, sizeof text) && !std::atoi(text));
         }();
         const auto* alarm = threat::of(shooterId);
         const bool underFire = alarm && mem<int32_t>(addr::g_GameTicks) - alarm->last < 1000;
@@ -899,6 +945,7 @@ static float g_loggedLowVis = -1.f;
 void CombatAIOnMissionStart() {
     g_heloShotsSinceRetreat.clear();
     g_ranging.clear();
+    g_loaded.clear();
     for (auto& e : g_velCache) e = {};
     for (auto& s : g_smokeState) s = {};
     g_velLastTick = 0;
