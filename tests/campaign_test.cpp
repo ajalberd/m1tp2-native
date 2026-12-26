@@ -51,7 +51,7 @@ void WorldDynamicSetTheater(WorldTheater) {}
 void WorldDynamicBuildRoadSpurs(TerrainQuery) {}
 void WorldDynamicPopulateLandmarks(bool,TerrainQuery) {}
 void WorldInfraOnWorldLoaded(bool,TerrainQuery) {}
-namespace campaign_worker { bool orders() { return false; } }
+namespace campaign_worker { bool orders() { return false; } bool wanted() { return false; } }
 namespace installations { void beginWorld() {} void endWorld() {} const Site* place(Kind,float,float,int) { return nullptr; } }
 void FoliageWorldLoaded(bool,TerrainQuery) {}
 static bool lan = false;
@@ -1819,6 +1819,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
         std::filesystem::create_directories(to);
         for (const char* f : {"terrain.dat","height.dat"}) std::filesystem::copy_file(game/"World"/world/f,to/f);
         int inView=0,bmpView=0,exposed=0,crowded=0,ahead=0;
+        int startsInView=0;
         std::vector<double> start; // km from the line to each attacking platoon
         for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
         g_parsed.world=world;
@@ -1879,7 +1880,9 @@ static void checkHoldSites(const std::filesystem::path& game) {
             }
             ++holds;
             goals+=L.goals.hold;
+            const auto approachGround=LoadBattleGround("sweep",world,L.bfGridX,L.bfGridZ);
             for (const auto& r : reds) if ((r.slot<objectives::callsign || (r.slot>=16 && r.slot<20)) && r.pid>=35 && r.pid<=60) {
+                startsInView+=SeenFromLine(L,approachGround,r.x,r.z);
                 start.push_back(std::hypot(r.x-L.blueGridX,r.z-L.blueGridZ)/10);
                 assert(std::abs(r.x-L.bfGridX)<=39 && std::abs(r.z-L.bfGridZ)<=39);
                 if (start.back()<3.5) std::printf("  close: %s %s turn %d, %.1f km\n",world.c_str(),chosen.sectorName,turn,start.back());
@@ -1927,14 +1930,15 @@ static void checkHoldSites(const std::filesystem::path& game) {
         std::printf("%s: %d garrisons in view within 2.4 km, %d attackers in the circle, %d allies ahead\n",world.c_str(),exposed,crowded,ahead);
         std::printf("%s: garrison tanks in view from the line at any range: %d of %d, BMPs %d of %d\n",world.c_str(),inView,goals,bmpView,armored);
         assert(inView*15<=goals); // flat desert hides nothing at Basra and Kuwait City
+        std::printf("%s: %d of %d attacking platoons start in view of the line\n",world.c_str(),startsInView,int(start.size()));
         std::sort(start.begin(),start.end());
         double sum=0;
         for (double d : start) sum+=d;
         std::printf("%s: %d attacking platoons start at %.1f km, nearest %.1f, 5%% %.1f, median %.1f, 95%% %.1f, farthest %.1f\n",world.c_str(),
                     int(start.size()),sum/start.size(),start.front(),start[start.size()/20],start[start.size()/2],start[start.size()*19/20],start.back());
         assert(exposed*50<=goals && !crowded && !ahead);
-        assert(sum/start.size()>4.8 && start[start.size()/20]>4.2);
-        assert(armored*10>=wanted*9);
+        assert(sum/start.size()>3.9 && start[start.size()/20]>3.4);
+        assert(!bmpView && armored*2>=wanted); // left out where nothing hides them
         std::printf("%s: %d holds, %d with a second objective, %d sites held, %d empty\n",world.c_str(),holds,goals,manned,empty);
     }
     CampaignDirectorSelectOffer(offer);

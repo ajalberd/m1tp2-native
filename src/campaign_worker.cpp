@@ -309,6 +309,28 @@ template<class F> void blueSlots(F f) {
         if (slot>=1 && slot<=4) f(p,td,slot-1);
     }
 }
+// One line per vehicle every five seconds, for tools/battle_pace.py.
+bool pace;
+void checkPace(unsigned t) {
+    static unsigned next;
+    if (t<100) next=0;
+    if (t<next) return;
+    next=t+500;
+    const int n=std::clamp(mem<int>(addr::g_ObjectCount),0,512);
+    for (int i=0;i<n;++i) {
+        const auto p=mem<uint32_t>(addr::g_ObjectSlots+4*i);
+        if (p<0x10000 || p>=0x80000000 || mem<int>(p+0x38)!=1) continue;
+        const auto td=mem<uint32_t>(p+0x288);
+        if (td<0x10000 || td>=0x80000000) continue;
+        const auto flags=mem<uint32_t>(td+0x30), side=flags&0xc000;
+        if (side!=0x8000 && side!=0x4000) continue;
+        const bool alive=(flags&0xff)!=0;
+        const double x=mem<int>(p+0x40)/256., z=mem<int>(p+0x48)/256.;
+        LogPrintf("[PACE] v %u %u %d %d %d %d %.0f %.0f\n",t/100,mem<unsigned>(p),side==0x8000,mem<int>(p+0x17c),
+                  mem<int>(p+0x74),alive,x,z);
+    }
+    LogPrintf("[PACE] t %u objects=%d won=%d\n",t/100,n,mem<int>(0x87aa90));
+}
 bool hit(const std::string& spec,int slot) { return spec.find(char('1'+slot))!=std::string::npos; }
 } // namespace
 
@@ -819,7 +841,8 @@ void install() {
         done=CreateEventA(nullptr,TRUE,FALSE,text);
         if (!done) ExitProcess(2);
     }
-    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,300);
+    if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_SECONDS",text,sizeof text)) seconds=std::clamp(std::atoi(text),5,1500);
+    pace=GetEnvironmentVariableA("M1TP2_CAMPAIGN_PACE",text,sizeof text)!=0;
     drillRun=GetEnvironmentVariableA("M1TP2_CAMPAIGN_DRILL",text,sizeof text)!=0;
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_DUG",text,sizeof text)) dugRun=std::atoi(text);
     if (GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLD",text,sizeof text)) holdRun=std::atoi(text);
@@ -914,6 +937,7 @@ void frame() {
     if (hurts) checkDamage(now-startTick);
     if (drives) checkDrive(now-startTick);
     if (dugRun) checkDug(now-startTick);
+    if (pace) checkPace(now-startTick);
     if (now-startTick<unsigned(seconds)*100) return;
     if (range::lan() && seconds>=20) {
         if (!host) return; // the host ends it for everyone

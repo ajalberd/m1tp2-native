@@ -1071,7 +1071,7 @@ static ParsedBattle AimBattle(const ParsedBattle& pb, const DirectorOpOffer& sel
 
 // The attack on a hold forms up this far out, in 100 m cells. The stock assault plan needs more than 3 km: its first
 // stop is there, and a platoon that starts closer drives back to it. The battle box lies ahead of the line to fit it in.
-static constexpr int kHoldAttack = 50, kHoldBox = 22;
+static constexpr int kHoldAttack = 40, kHoldBox = 22;
 
 // Enemy infantry belongs on the enemy's side of the player, never in the rear.
 static bool EnemySide(const BattleLayoutPreview& L, int gx, int gz) {
@@ -2346,10 +2346,20 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (defending) for (int i = 0; i < layout.line.dugCount; ++i)
         starts.emplace_back(strongpoint::cell(layout.line.dug[i].x), strongpoint::cell(layout.line.dug[i].z));
     // The attack forms up outside the circle of the second objective, and next to it only when nothing else is open.
-    auto formUp = [&](int depth,int lateral,int& x,int& z,bool clear,int least) {
+    // It keeps out of sight of the line where the ground allows it, or the battle opens with long shots at parked tanks.
+    const auto attackGround = defending ? LoadBattleGround(gameRoot, battle.world, finalBfX, finalBfZ) : BattleGround{};
+    int hiddenStarts = 0, openStarts = 0;
+    auto inView = [&](int px,int pz) {
+        for (int u : {0,-1,1}) if (SeenFromLine(layout,attackGround,px+u,pz) || SeenFromLine(layout,attackGround,px,pz+u)) return true;
+        return false;
+    };
+    int holdAttack = kHoldAttack;
+    if (char text[16]; campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_ATTACK",text,sizeof text))
+        holdAttack = std::clamp(std::atoi(text),30,60);
+    auto formUp = [&](int depth,int lateral,int& x,int& z,bool clear,int least,bool hidden) {
         int ax=finalBlueX+int(std::lround(dirX*depth+dirZ*lateral));
         int az=finalBlueZ+int(std::lround(dirZ*depth-dirX*lateral));
-        for (int r=0;r<=16;++r) for (int u=-r;u<=r;++u) for (int v=-r;v<=r;++v) {
+        for (int r=0;r<=(hidden ? 8 : 16);++r) for (int u=-r;u<=r;++u) for (int v=-r;v<=r;++v) {
             if (std::max(std::abs(u),std::abs(v))!=r) continue;
             int px=ax+u, pz=az+v;
             if (std::abs(px-finalBfX)>39 || std::abs(pz-finalBfZ)>39 ||
@@ -2361,7 +2371,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                 if ((px-sx)*(px-sx)+(pz-sz)*(pz-sz)<16) occupied=true;
             if (clear && layout.goals.hold)
                 occupied|=std::hypot(px-layout.goals.goals[1].gx,pz-layout.goals.goals[1].gz)<=objectives::radius;
-            if (occupied) continue;
+            if (occupied || (hidden && inView(px,pz))) continue;
+            ++(hidden || !inView(px,pz) ? hiddenStarts : openStarts);
             starts.emplace_back(px,pz);
             x=px; z=pz;
             return true;
@@ -2371,9 +2382,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     auto approach = [&](int depth,int lateral,int& x,int& z) {
         // Where the map ends or the ground is closed, as far out as it goes.
         const int range=int(std::hypot(depth,lateral));
+        if (!attackGround.heights.empty() && formUp(depth,lateral,x,z,true,range-4,true)) return true;
         for (int back=0;back<=24;back+=6)
             for (bool clear : {true,false})
-                if (formUp(std::max(depth-back,23),lateral,x,z,clear,std::max(range-back-4,21))) return true;
+                if (formUp(std::max(depth-back,23),lateral,x,z,clear,std::max(range-back-4,21),false)) return true;
         return false;
     };
     // Open ground for an ally on a hold: its place beside the line, or the nearest further back.
@@ -2738,7 +2750,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int openFlank = ((finalBlueX * 7 + finalBlueZ + (hasDynMission ? dynMission.missionIdx : 0)) & 1) ? 1 : -1;
     auto flank = [&](int n, int& x, int& z) {
         const int side = n % 2 ? -openFlank : openFlank;
-        return approach(kHoldAttack * 3 / 4, side * (kHoldAttack * 2 / 3), x, z);
+        return approach(holdAttack * 3 / 4, side * (holdAttack * 2 / 3), x, z);
     };
     int flankers = 0;
     if (defending && hasDynMission) {
@@ -2747,7 +2759,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             const int pid = i == 2 ? 51 : reserveTankPid; // BTR-90s: wheels, missiles and a squad each
             int ax, az;
             if (i < 2) {
-                if (approach(kHoldAttack + 1, i * openFlank * 13, ax, az))
+                if (approach(holdAttack + 1, i * openFlank * 13, ax, az))
                     addPlt(pid, ax, az, attackHeading, 6, finalBlueX, finalBlueZ, 2, 16 + i, "LOGIC: LOGIC_TANK_ASSAULT");
             } else if (flank(flankers, ax, az)) {
                 if (i == 2) {
@@ -2814,7 +2826,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             const auto ground = LoadWorldTerrain(gameRoot, battle.world);
             const auto hills = LoadBattleGround(gameRoot, battle.world, layout.bfGridX, layout.bfGridZ);
             strongpoint::Dug post;
-            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, hills, post, &d)) {
+            bool open = false;
+            // Without cover they would only draw our fire from the first minute and wake the rest.
+            if (FindOutpost(layout, {site.type, site.gx, site.gz, site.name}, ground, towns, hills, post, &d, &open) && !open) {
                 bx = strongpoint::cell(post.x); bz = strongpoint::cell(post.z);
             }
             if (bx) addPlt(45, bx, bz, HeadingTo(float(finalBlueX - bx), float(finalBlueZ - bz)), 6, bx, bz, skill,
@@ -3064,7 +3078,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     // The first of the late platoons comes round the open flank.
                     const bool wide=placedAttackers==3 && sel.difficulty>=OP_DIFF_MEDIUM && flank(flankers,ax,az);
                     if (wide) ++flankers;
-                    if (!wide && !approach(kHoldAttack+std::min(index*2,8),lane[index],ax,az)) continue;
+                    if (!wide && !approach(holdAttack+std::min(index*2,8),lane[index],ax,az)) continue;
                     ++placedAttackers;
                     const char* logic=role<=42 ? "LOGIC: LOGIC_TANK_ASSAULT" :
                                       role>=58 && role<=60 ? "LOGIC: LOGIC_RECON" : "LOGIC: LOGIC_MECH_ASSAULT";
@@ -3142,7 +3156,12 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
 
     std::string outPath = gameRoot + "\\Game\\m1tp2_director_battle.txt";
     if (defending && !placedAttackers) return false;
+    if (defending) LogPrintf("[DIRECTOR] Hold: the attack forms up %d m out, %d platoon(s) out of sight and %d in view\n",
+                             holdAttack * 100, hiddenStarts, openStarts);
     if (!WriteTextFile(outPath, out)) return false;
+    // tools/run_campaign.py can play a kept battle file of the same mission again.
+    if (campaign_worker::wanted() && CopyFileA(".campaign-battle", outPath.c_str(), FALSE))
+        LogPrintf("[AUTOPILOT] Kept battle file in place\n");
     g_hasActiveOffer = true;
     g_groundManifest = manifest;
     g_playerPlatoonSlot = playerSlot;
