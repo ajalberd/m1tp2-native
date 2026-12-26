@@ -889,6 +889,37 @@ void onFrame() {
             else if (gripStep==3 && elapsed>=600) { report("laid"); press(false); gripStep=4; }
             else if (gripStep==4 && elapsed>=1100) { report("5 s later"); gripStep=5; }
         }
+    // M1TP2_RANGE_PRESS=T,WheelUp,Look30: one a second from 2 s, keys and the wheel through the whole input path.
+    static unsigned pressed=0;
+    char presses[64]{};
+    if (elapsed<20) pressed=0;
+    if (automated() && elapsed>=200+100*pressed && GetEnvironmentVariableA("M1TP2_RANGE_PRESS",presses,sizeof presses)) {
+        const char* name=std::strtok(presses,",");
+        for (unsigned i=0;name && i<pressed;++i) name=std::strtok(nullptr,",");
+        ++pressed;
+        const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId));
+        if (me && tankData(me))
+            LogPrintf("[RANGE] Press %s: view %d, look %.2f degrees from the turret, %.2f up\n",name?name:"-",mem<int>(addr::g_CurrentView),
+                      int(mem<unsigned>(tankData(me)+0x128)-mem<unsigned>(me+0x78))/11930464.7,mem<int>(tankData(me)+0x12c)/11930464.7);
+        if (name && !std::strncmp(name,"Wheel",5)) {
+            SDL_Event e{}; e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.y=name[5]=='U'?1.f:-1.f;
+            SDL_PushEvent(&e);
+        } else if (name && !std::strncmp(name,"Look",4) && me && tankData(me)) {
+            const auto by=unsigned(int(std::atoi(name+4)*11930464.7));
+            mem<unsigned>(tankData(me)+0x128)+=by;
+            mem<unsigned>(me+0x7d4)+=by;
+        } else if (name && (!std::strncmp(name,"Right",5) || !std::strncmp(name,"Down",4)) && std::strpbrk(name,"0123456789")) {
+            const float by=float(std::atoi(std::strpbrk(name,"-0123456789"))); // Right500, Down100: steps of the mouse
+            SDL_Event e{}; e.type=SDL_EVENT_MOUSE_MOTION; (name[0]=='R'?e.motion.xrel:e.motion.yrel)=by;
+            e.motion.x=640; e.motion.y=360;
+            SDL_PushEvent(&e);
+        } else if (name) for (bool down : {true,false}) {
+            SDL_Event e{};
+            e.type=down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            e.key.scancode=SDL_GetScancodeFromName(name); e.key.down=down;
+            SDL_PushEvent(&e);
+        }
+    }
     // M1TP2_RANGE_TRIGGER=coax|50: a click takes the sight or the gun at 2.5 s, then the button is held from 3 s to 8 s.
     static int triggerStep=0;
     if (elapsed<20) triggerStep=0;

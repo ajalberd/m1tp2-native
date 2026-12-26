@@ -30,6 +30,8 @@ float  g_mouseGameX   = 320.0f;
 float  g_mouseGameY   = 240.0f;
 double g_rawAccumDx   = 0.0;
 double g_rawAccumDy   = 0.0;
+double g_lookDx       = 0.0; // the same for the views that only look around
+double g_lookDy       = 0.0;
 bool   g_relModeOn    = false;
 bool   g_lockOn       = false;
 
@@ -62,6 +64,33 @@ static double SmoothStickCurve(double n, double deadzone) {
 }
 
 } // namespace
+
+static bool LookingView() {
+    const int view = mem<int32_t>(addr::g_CurrentView);
+    return g_stats.inGlide3D && (view == 5 || view == 7);
+}
+
+// The vision blocks (0x436660) and the binoculars (0x43723D). The stock game turned them with a stick, like the turret:
+// the further the cursor from the middle, the faster. The handlers limit the height themselves right after this.
+static void __cdecl Hook_LookMouse(const int32_t* vpRect, int32_t scaleX, int32_t scaleY) {
+    static uint64_t last = 0;
+    const uint64_t now = SDL_GetTicks();
+    if (now - last > 250 || !last) { // he just took them up: no click needed. The right button still frees the mouse
+        mem<uint32_t>(addr::g_GunnerMouseActive) = 1;
+        g_lookDx = g_lookDy = 0;
+    }
+    last = now;
+    reinterpret_cast<MouseToStickFn>(addr::MouseToStick)(vpRect, scaleX, scaleY);
+    if (!mem<uint32_t>(addr::g_GunnerMouseActive)) { g_lookDx = g_lookDy = 0; return; }
+    mem<int32_t>(0x750E50) = mem<int32_t>(0x750E54) = 0;
+    const auto me = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(addr::g_PlayerVehicleId));
+    const auto td = me >= 0x10000 ? mem<uint32_t>(me + 0x288) : 0;
+    if (td < 0x10000) return;
+    const double step = lookStep(mem<int32_t>(addr::g_CurrentView) == 7, std::clamp(g_cfg.gunnerMouseSens, .25f, 3.f)) * kAngleUnitsPerDeg;
+    mem<uint32_t>(td + 0x128) -= uint32_t(int64_t(g_lookDx * step));
+    mem<uint32_t>(td + 0x12c) -= uint32_t(int64_t(std::clamp(g_lookDy * step, -40 * kAngleUnitsPerDeg, 40 * kAngleUnitsPerDeg)));
+    g_lookDx = g_lookDy = 0;
+}
 
 // Called from naked thunk at 0x43594F (replaces call 0x434980 inside Gunner Primary/Aux Sight)
 extern "C" void __cdecl Impl_GunnerMouseUpdate(
@@ -503,6 +532,10 @@ void GunneryInstallHooks() {
     InstallCall(addr::CallDirectPitchMulDiv, reinterpret_cast<void*>(&Thunk_GunPitchMulDiv));
     InstallCall(addr::CallShellLeadSinMul,   reinterpret_cast<void*>(&Thunk_ShellLeadSinMul));
 
+    for (uint32_t site : {0x436660u, 0x43723Du})
+        if (!InstallCallVerified(site, addr::MouseToStick, reinterpret_cast<void*>(&Hook_LookMouse)))
+            LogPrintf("[GUNNERY] Unknown look code at %08X, it keeps the stock stick\n", site);
+
     // AI gunner fire paths (cdecl FireWeapon(Vehicle*), caller cleans stack -> direct C hook is safe)
     for (uint32_t site : { addr::CallAiFireVehicleA, addr::CallAiFireVehicleB,
                            addr::CallAiFireOtherA,   addr::CallAiFireOtherB,
@@ -519,6 +552,7 @@ void GunneryInstallHooks() {
 }
 
 void GunneryOnMouseMotion(float gameFloatX, float gameFloatY, float relDx, float relDy) {
+    if (LookingView() && !mem<int32_t>(addr::g_GamePaused)) { g_lookDx += relDx; g_lookDy += relDy; }
     g_mouseGameX = gameFloatX;
     g_mouseGameY = gameFloatY;
     if (g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW &&
@@ -537,7 +571,9 @@ void GunnerySyncRelativeMouse(SDL_Window* win, bool overlayOpen) {
     bool inGunnerSight = (g_stats.inGlide3D && (view == 3 || view == 4));
     bool sightCaptured = (mem<uint32_t>(addr::g_GunnerMouseActive) != 0);
     bool aiming = !overlayOpen && mem<uint32_t>(addr::g_AppActive) != 0 && inGunnerSight && sightCaptured;
-    bool wantRel = aiming && g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW;
+    const bool looking = !overlayOpen && mem<uint32_t>(addr::g_AppActive) != 0 && LookingView() && sightCaptured &&
+                         !mem<int32_t>(addr::g_GamePaused);
+    bool wantRel = looking || (aiming && g_cfg.gunnerMouseMode == GUNNER_DIRECT_RAW);
     // The smooth stick needs a cursor that moves, so it is only held inside the window.
     bool wantLock = aiming && g_cfg.lockMouse && !mem<int32_t>(addr::g_GamePaused);
     if (wantLock != g_lockOn) {
@@ -548,6 +584,11 @@ void GunnerySyncRelativeMouse(SDL_Window* win, bool overlayOpen) {
     if (wantRel != g_relModeOn) {
         g_relModeOn = wantRel;
         SDL_SetWindowRelativeMouseMode(win, wantRel);
+        // Back at the roof gun the cursor is a stick again. In the middle it leaves the gun still.
+        if (!wantRel && g_stats.inGlide3D && view == 6 && !overlayOpen && mem<uint32_t>(addr::g_AppActive)) {
+            int w = 0, h = 0;
+            if (SDL_GetWindowSize(win, &w, &h)) SDL_WarpMouseInWindow(win, w * .5f, h * .5f);
+        }
         g_rawAccumDx = 0.0;
         g_rawAccumDy = 0.0;
         g_pendingRawYaw = 0.0;

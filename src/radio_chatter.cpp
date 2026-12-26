@@ -1233,7 +1233,10 @@ void __cdecl Hook_SpawnShell(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     // a5 is the range on the sight. Leave it alone: every gun, coax included, fires at the lased range.
     // The .50 cal has a fixed 600 m setting. The commander sets the range to his own target.
     const bool heavy = int(a7) == tc_gun::weapon && Valid(s);
-    if (heavy) a5 = uint32_t(tc_gun::range(shooterVeh, int(a5)));
+    if (heavy) {
+        a5 = uint32_t(tc_gun::range(shooterVeh, int(a5)));
+        tc_gun::muzzle(shooterVeh, a0, a1, a2, a3, a4);
+    }
     const auto* fort = bunker::beltFed(a7) ? bunker::find(unsigned(g_currentShooter)) : nullptr;
     if (fort && !fort->reinforced) {
         static uint32_t seed = 0x2545f491;

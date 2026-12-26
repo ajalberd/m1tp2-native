@@ -663,11 +663,12 @@ int __cdecl Hook_MsgPump() {
             mem<unsigned>(addr::g_KeyModFlags)=0;
             continue;
         }
-        if (gripped && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && tc_gun::inCommand() &&
+        if (gripped && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && tc_gun::steers() &&
             !mem<int>(addr::g_GamePaused)) {
             tc_gun::handle(true);
             continue;
         }
+        if (ev.type == SDL_EVENT_MOUSE_WHEEL && ev.wheel.y != 0 && !mem<int>(addr::g_GamePaused)) tc_gun::raise(ev.wheel.y > 0);
 
         switch (ev.type) {
             case SDL_EVENT_KEY_DOWN: {

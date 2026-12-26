@@ -103,6 +103,13 @@ bool exposed();                          // the commander of the player's tank i
 tc_spotter::Watch watch();               // how he keeps watch
 void testWound(); // range tests: the commander is hit now
 void nextHatch();                        // the J key: automatic, up, down. The player's own head when he is the commander
+// Where the roof gun's rounds leave, from the middle of the tank, in game units. The stock game had them start on the
+// centre line 1.83 m up and 4.6 m ahead, so in the hatch view they came from below and to the left of the gun.
+constexpr float barrel = 2, belowEye = .17f;
+constexpr double scatter = .15;          // degrees, most rounds in the inner half: about 1.5 m at 1000 m
+bool steers();                           // the turret handle is within his reach: the hatch, the binoculars and the vision blocks
+void raise(bool up);                     // the wheel: takes up the binoculars or puts them down
+void muzzle(uint32_t shooter, uint32_t& yaw, uint32_t& pitch, uint32_t& x, uint32_t& y, uint32_t& z);
 bool inCommand();                        // the player is out of the hatch himself
 void handle(bool held);                  // the turret handle, for as long as the button is down
 void hit(uint32_t shooter, bool killed);

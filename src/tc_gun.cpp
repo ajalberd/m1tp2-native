@@ -166,6 +166,18 @@ void pick(uint32_t me, uint32_t now, float seeing) {
 uint32_t random() { static uint32_t s = std::random_device{}() | 1; s ^= s << 13; s ^= s >> 17; return s ^= s << 5; }
 double spread() { return (int(random() % 2001) + int(random() % 2001) - 2000) / 2000.; } // -1..1, most near 0
 
+// The commander's eyes, from the middle of the tank in game units, as the hatch view places its camera (0x436C20).
+void eye(uint32_t p, int32_t (&at)[3]) {
+    const auto turnBy = reinterpret_cast<void(__cdecl*)(int32_t*, uint32_t)>(0x458DCB);
+    const uint32_t ring = 0x47CB8C + 160 * mem<uint32_t>(p + 0x74);
+    int32_t base[] = {mem<int32_t>(ring), mem<int32_t>(ring + 4), mem<int32_t>(ring + 8)}, seat[] = {0xCC, 0x1B0, 0x18};
+    turnBy(base, p + 0xB4);
+    turnBy(seat, p + 0xC6);
+    turnBy(seat, p + 0xB4);
+    for (int i = 0; i < 3; ++i) at[i] = base[i] + seat[i];
+}
+bool abrams(uint32_t p) { return mem<int>(p + 0x38) == 1 && mem<int>(p + 0x74) == 0; }
+
 bool working(uint32_t me, uint32_t td) {
     return td && mem<int>(me + 0x38) == 1 && alive(me) && mem<int>(td + crew::seat(crew::Commander)) != -1;
 }
@@ -324,7 +336,7 @@ void traverseTurret(uint32_t me, uint32_t td, uint32_t now, uint32_t dt, int vie
         return;
     }
     grip.on = false;
-    if (!commanding(view)) return;
+    if (!commanding(view) && view != 5) return;
     const auto target = lookedAt(me, look, view == 7 ? 1.2f : 2.5f);
     mem<uint32_t>(td + 8) = now;
     if (target) {
@@ -394,6 +406,23 @@ void nextHatch() {
 }
 bool exposed() { return out; }
 bool inCommand() { return commanding(mem<int>(addr::g_CurrentView)) && g_stats.inGlide3D; }
+bool steers() { return (inCommand() || mem<int>(addr::g_CurrentView) == 5) && g_stats.inGlide3D; }
+void raise(bool up) {
+    if (inCommand() && mem<int>(addr::g_CurrentView) == (up ? 6 : 7)) setView(up ? 7 : 6);
+}
+void muzzle(uint32_t shooter, uint32_t& yaw, uint32_t& pitch, uint32_t& x, uint32_t& y, uint32_t& z) {
+    if (!abrams(shooter)) return;
+    const double a = int32_t(yaw) / turn, b = int32_t(pitch) / turn;
+    const double ahead[] = {-std::sin(a) * std::cos(b), std::sin(b), -std::cos(a) * std::cos(b)};
+    int32_t at[3];
+    eye(shooter, at);
+    uint32_t* out[] = {&x, &y, &z};
+    for (int i = 0; i < 3; ++i) *out[i] = mem<uint32_t>(shooter + 0x40 + 4 * i) + uint32_t(at[i] + int32_t((ahead[i] * barrel - (i == 1 ? belowEye : 0)) * 256));
+    // The commander's own error already spreads his bursts. With this on top he hit a quarter less often.
+    if (!inCommand() || mem<uint32_t>(shooter) != mem<uint32_t>(addr::g_PlayerVehicleId)) return;
+    yaw += uint32_t(int32_t(spread() * scatter * degree));
+    pitch += uint32_t(int32_t(spread() * scatter * degree));
+}
 void handle(bool held) { grip.held = held; }
 tc_spotter::Watch watch() {
     using tc_spotter::Watch;
@@ -485,12 +514,12 @@ void frame() {
         toldDown = false;
     }
     speak(now);
-    if (td) traverseTurret(me, td, now, dt, view, able && grip.held && commanding(view));
+    if (td) traverseTurret(me, td, now, dt, view, able && grip.held && steers());
     const bool aims = out && (view == 6 || gun.target);
     const int32_t slow = int32_t(.3 * degree * dt), fast = int32_t(.8 * degree * dt);
     if (td) {
         auto& turned = rings[id];
-        if (commanding(view) || gun.target) turned = int32_t(mem<uint32_t>(td + kYaw) - mem<uint32_t>(me + 0x78));
+        if (commanding(view) || view == 5 || gun.target) turned = int32_t(mem<uint32_t>(td + kYaw) - mem<uint32_t>(me + 0x78));
         else {
             if (out) turned -= std::clamp(turned, -slow, slow); // back to the front when there is nothing left to shoot at
             mem<uint32_t>(td + kYaw) = mem<uint32_t>(me + 0x78) + uint32_t(turned);
@@ -522,7 +551,10 @@ void frame() {
 
     auto speed = [](uint32_t p) { return V{mem<int>(p + 0x58) / 256.f, 0, mem<int>(p + 0x60) / 256.f}; };
     V to = gap(me, target);
-    to.y += (mem<int>(target + 0x38) == 9 ? 0.f : mem<int>(target + 0x38) == 13 ? .8f : 1.3f) - 1.83f; // the gun is 1.83 m up
+    to.y += (mem<int>(target + 0x38) == 9 ? 0.f : mem<int>(target + 0x38) == 13 ? .8f : 1.3f);
+    int32_t from[3];
+    eye(me, from);
+    to = {to.x - from[0] / 256.f, to.y - from[1] / 256.f + belowEye, to.z - from[2] / 256.f}; // from the gun
     const V own = speed(me), aim = lead(to, speed(target), own, 1200);
     gun.dist = int(length(aim) * 256);
     if (now >= gun.jitterAt) {

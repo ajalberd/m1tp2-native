@@ -106,6 +106,7 @@ GLuint g_lfbTex    = 0;
 
 // M1IP / M1A2 TIS thermal post-process resolve FBO & shader
 GLuint g_tisProg   = 0;
+GLuint g_gogglesProg = 0;
 GLuint g_postFbo   = 0;
 GLuint g_postTex   = 0;
 int    g_postW     = 0;
@@ -401,6 +402,50 @@ void main() {
 }
 )GLSL";
 
+// The commander's night vision goggles. The game's own version only paints the picture in flat greens: here the tube
+// gives it depth, glows around lights, and adds its grain.
+static const char* kGogglesFS = R"GLSL(
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uSceneTex;
+uniform vec2  uUvSize;
+uniform vec2  uViewPx;
+uniform float uTimeSec;
+uniform float uGain; // the tube turns itself down in daylight
+out vec4 FragColor;
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+float light(vec2 at) { // fires and tracers keep their own colours in the game's picture
+    vec3 c = texture(uSceneTex, clamp(at, vec2(0.001), vec2(0.999)) * uUvSize).rgb;
+    return max(c.r, c.g) * uGain;
+}
+void main() {
+    float unit = 1.0 / 480.0; // one line of the original screen
+    vec2 px = vec2(unit * uViewPx.y / uViewPx.x, unit);
+    float v = 0.6 * light(vUV) + 0.1 * (light(vUV + px * vec2(0.6, 0.0)) + light(vUV - px * vec2(0.6, 0.0)) +
+                                         light(vUV + px * vec2(0.0, 0.6)) + light(vUV - px * vec2(0.0, 0.6)));
+    float glow = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        float a = float(i) * 2.39996, r = 1.5 + 17.0 * sqrt(float(i) / 24.0) * float(i) / 24.0;
+        glow += max(0.0, light(vUV + px * r * vec2(cos(a), sin(a))) - 0.72) * (1.0 - 0.7 * float(i) / 24.0);
+    }
+    float t = clamp((v - 0.16) / 0.50, 0.0, 1.0);
+    float tone = 0.035 + 0.42 * pow(t, 1.9) + 2.2 * max(0.0, v - 0.68) + 0.16 * glow;
+    vec2 cell = floor(vUV * uViewPx / max(1.0, uViewPx.y / 620.0));
+    float n = hash12(cell + fract(uTimeSec * 7.13) * 431.0) + hash12(cell.yx + fract(uTimeSec * 5.31) * 733.0) - 1.0;
+    tone += n * (0.032 + 0.045 * sqrt(max(tone, 0.0)));
+    tone += step(0.9994, hash12(cell + fract(uTimeSec * 3.7) * 997.0)) * 0.35;
+    vec2 p = (vUV - 0.5) * vec2(uViewPx.x / uViewPx.y, 1.0);
+    tone *= 1.0 - 0.8 * smoothstep(0.42, 1.0, length(p * vec2(0.78, 1.0)));
+    tone = max(tone, 0.0);
+    vec3 col = mix(vec3(0.010, 0.040, 0.014), vec3(0.30, 0.95, 0.38), smoothstep(0.0, 0.85, tone));
+    FragColor = vec4(mix(col, vec3(0.86, 1.0, 0.84), smoothstep(0.75, 1.5, tone)), 1.0);
+}
+)GLSL";
+
 static void UploadExpandedTexture(TexSlot& slot) {
     if (!slot.glTex || slot.rawIdx.empty() || slot.width <= 0 || slot.height <= 0) return;
     if (slot.roadPending) {
@@ -562,6 +607,7 @@ static void EnsureGlideGLInit() {
     g_uSightSoft = gl::GetUniformLocation(g_sightProg, "uSoft");
     g_uSightShade  = gl::GetUniformLocation(g_sightProg, "uShade");
 
+    g_gogglesProg = gl::BuildProgram(tis::kTisVS, kGogglesFS, "Goggles");
     g_tisProg        = gl::BuildProgram(tis::kTisVS, tis::kTisFS, "ThermalTIS");
     g_uTisSceneTex   = gl::GetUniformLocation(g_tisProg, "uSceneTex");
     g_uTisUvMin      = gl::GetUniformLocation(g_tisProg, "uUvMin");
@@ -1344,7 +1390,8 @@ void __stdcall gl_grBufferClear(GrColor color, FxU8, FxU16) {
     ClearLfbOverlay();
 }
 
-static void PresentGlideFrame();
+static void PresentGlideFrame(bool again = false);
+static void EnsurePostFbo(int needW, int needH);
 static bool g_pausedSwapSeen = false; // a swap happened with the pause flag up: the game is in its pause loop
 
 void __stdcall gl_grBufferSwap(int) {
@@ -1365,10 +1412,40 @@ void __stdcall gl_grBufferSwap(int) {
 // overlay (radio subtitles, F12 menu) stays up and responsive.
 void RepaintPausedImpl() {
     if (!g_glideOpen || !g_pausedSwapSeen || mem<uint32_t>(addr::g_GamePaused) == 0) return;
-    PresentGlideFrame();
+    PresentGlideFrame(true);
 }
 
-static void PresentGlideFrame() {
+static bool GogglesOn() { // T in the hatch view
+    if (!g_gogglesProg || !g_stats.inGlide3D || mem<int32_t>(addr::g_CurrentView) != 6) return false;
+    const auto me = reinterpret_cast<uint32_t(__cdecl*)(int32_t)>(addr::FindObjectById)(mem<int32_t>(addr::g_PlayerVehicleId));
+    const auto td = me >= 0x10000 && me < 0x80000000u ? mem<uint32_t>(me + 0x288) : 0;
+    return td >= 0x10000 && td < 0x80000000u && (mem<uint32_t>(td + 0x104) & 8);
+}
+// The whole picture, with the roof gun in it, on the window.
+static void DrawGoggles(int x, int y, int w, int h) {
+    EnsurePostFbo(w, h);
+    if (!g_postFbo || g_postW < w || g_postH < h) return;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, g_postFbo);
+    gl::BlitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(x, y, w, h);
+    gl::UseProgram(g_gogglesProg);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_postTex);
+    gl::Uniform1i(gl::GetUniformLocation(g_gogglesProg, "uSceneTex"), 0);
+    gl::Uniform2f(gl::GetUniformLocation(g_gogglesProg, "uUvSize"), float(w) / g_postW, float(h) / g_postH);
+    gl::Uniform2f(gl::GetUniformLocation(g_gogglesProg, "uViewPx"), float(w), float(h));
+    gl::Uniform1f(gl::GetUniformLocation(g_gogglesProg, "uGain"), mem<int>(addr::g_WorldNight) ? 1.f : .66f);
+    gl::Uniform1f(gl::GetUniformLocation(g_gogglesProg, "uTimeSec"), float(SDL_GetTicks() % 100000) * .001f);
+    VideoDrawFullscreenQuad();
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+static void PresentGlideFrame(bool again) {
     int vx, vy, vw, vh;
     VideoGetViewport(true, vx, vy, vw, vh);
     g_stats.renderW       = vw;
@@ -1420,7 +1497,10 @@ static void PresentGlideFrame() {
         }
     }
 
-    CompositeLfbOverlay();
+    // A paused picture is shown again. Without the separate buffer it already is what the goggles showed.
+    const bool goggles = GogglesOn(), done = again && goggles && !(g_msaaFbo && g_msaaCur >= 2);
+    if (!done) CompositeLfbOverlay();
+    if (goggles && !done) DrawGoggles(vx, vy, vw, vh);
 
     g_stats.drawCalls = g_frameDrawCalls;
     g_stats.triangles = g_frameTris;
@@ -1628,6 +1708,9 @@ FxBool __stdcall gl_grLfbUnlock(int32_t, int32_t) {
     return 1;
 }
 
+// The star that is being drawn: how far it is from the whole pixel of the 640x480 screen that the game chose.
+static float g_starOffX = 0, g_starOffY = 0;
+
 void __stdcall gl_grDrawPoint(const GrVertex* pt) {
     if (!pt) return;
     if (CheckLfbHasPixels(false)) {
@@ -1640,6 +1723,8 @@ void __stdcall gl_grDrawPoint(const GrVertex* pt) {
     }
     FlushTriBatch();
     GLVert v = ConvertVertex(*pt);
+    v.x += g_starOffX / 320.f * v.w;
+    v.y -= g_starOffY / 240.f * v.w;
     // Only the night-sky star field (0x439550) draws points. Original Glide drew 1 pixel at 480 lines.
     glPointSize(std::max(1.0f, g_stats.renderH / 480.0f * std::clamp(g_cfg.starSize, 0.1f, 4.0f)));
     DrawVerts(GL_POINTS, &v, 1);
@@ -2047,6 +2132,38 @@ static void SetWorldClip(int& x, int& y, int& w, int& h) {
 
 // The game already projects the centre using the same transform as the stars.
 // Its final indexed blit normally goes to the centred 4:3 cockpit overlay.
+// The stock sky put each star on a whole pixel of a 640x480 screen, from directions in steps of a thousandth. On a large
+// screen the stars moved by several pixels at a time, each at its own moment, whenever the view turned.
+extern "C" __attribute__((used)) void __cdecl Impl_DrawStar(const uint32_t* star, void* surface, const M1Vertex3D* v, int colour) {
+    const auto* m = reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(v) + 0x20); // the view, turned with the sky
+    const double perUnit = 6.283185307179586 / 4294967296., yaw = star[0] * perUnit, up = star[1] * perUnit;
+    const double d[] = {-std::cos(up) * std::sin(yaw), std::sin(up), -std::cos(up) * std::cos(yaw)};
+    const auto axis = [&](int k) { return d[0] * m[k] + d[1] * m[3 + k] + d[2] * m[6 + k]; };
+    const double z = axis(2);
+    if (z > 1) {
+        const double x = axis(0) * ComputeHorPlusFocalX() / z + mem<int>(addr::g_CenterX) - mem<int>(addr::g_ViewX);
+        const double y = axis(1) * 512 / z + mem<int>(addr::g_CenterY) - mem<int>(addr::g_ViewY);
+        if (std::fabs(x - v->screenX) < 3 && std::fabs(y - v->screenY) < 3) {
+            g_starOffX = float(x - v->screenX);
+            g_starOffY = float(y - v->screenY);
+        }
+    }
+    reinterpret_cast<void(__cdecl*)(void*, const M1Vertex3D*, int)>(0x44D890)(surface, v, colour);
+    g_starOffX = g_starOffY = 0;
+}
+// The entry of the star table is in ESI.
+__attribute__((naked)) static void Thunk_DrawStar() {
+    asm volatile(
+        "pushl 12(%%esp)\n\t"
+        "pushl 12(%%esp)\n\t"
+        "pushl 12(%%esp)\n\t"
+        "pushl %%esi\n\t"
+        "call _Impl_DrawStar\n\t"
+        "addl $16, %%esp\n\t"
+        "ret\n\t"
+        ::: "memory");
+}
+
 static int __cdecl HookMoon(SurfaceObj* dst, int x, int y, int w, int h, SurfaceObj* src, int sx, int sy, int key) {
     if (!g_glideOpen || !g_lfbProg || !dst || dst->kind != 4 || !src || !src->pixels ||
         (src->bytesPerPx != 1 && src->bytesPerPx != 8) || sx || sy || w <= 0 || h <= 0 ||
@@ -2920,6 +3037,7 @@ void GlideGLInstallHooks() {
     g_hooksReady = views == 6 && walls == 9;
     InstallCallVerified(0x43F70A, 0x43F300, reinterpret_cast<void*>(&HookCanopyHeight));
     InstallCallVerified(0x439809, 0x4503B0, reinterpret_cast<void*>(&HookMoon));
+    InstallCallVerified(0x43967B, 0x44D890, reinterpret_cast<void*>(&Thunk_DrawStar));
     bool muzzleHookOk = InstallCallVerified(addr::CallFireWeaponMuzzle, addr::SpawnSmokeEffect,
                                             reinterpret_cast<void*>(&Hook_FireWeaponMuzzleSmoke));
     InstallCallVerified(0x42DBEC, 0x44EF10, reinterpret_cast<void*>(&Hook_WreckBurstLength));
@@ -2984,6 +3102,7 @@ void GlideGLShutdown() {
     if (g_postTex)   { glDeleteTextures(1, &g_postTex); g_postTex = 0; }
     g_postW = g_postH = 0;
     if (g_tisProg)   { gl::DeleteProgram(g_tisProg); g_tisProg = 0; }
+    if (g_gogglesProg) { gl::DeleteProgram(g_gogglesProg); g_gogglesProg = 0; }
     if (g_msaaFbo)   { gl::DeleteFramebuffers(1, &g_msaaFbo); g_msaaFbo = 0; }
     if (g_msaaRbo)   { gl::DeleteRenderbuffers(1, &g_msaaRbo); g_msaaRbo = 0; }
     if (g_lfbTex)    { glDeleteTextures(1, &g_lfbTex); g_lfbTex = 0; }

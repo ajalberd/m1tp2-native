@@ -19,6 +19,10 @@ struct FullAuto {
 constexpr double kCoaxRate = 800; // M240, 750 to 950 rounds a minute
 constexpr double kRoofRate = 750; // the M2 makes 450 to 600, quickened for the game
 
+// Looking around with the binoculars and through the vision blocks: the picture follows the mouse, as in a first
+// person game. Degrees for one step of the mouse. The binoculars magnify, so they turn less for the same movement.
+constexpr double lookStep(bool binoculars, double sensitivity) { return (binoculars ? .011 : .055) * sensitivity; }
+
 struct GunneryTelemetry {
     bool  sightActive      = false;
     bool  zoom10x          = false;

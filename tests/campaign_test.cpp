@@ -1993,6 +1993,12 @@ void checkSmoothSteps() {
         px=x; py=y;
     }
     assert(still>.2f && still<.6f && fast>still && fast<2.2f && rate<8);
+    assert(m1::lookStep(true,1)<m1::lookStep(false,1)/4 && m1::lookStep(true,2)==2*m1::lookStep(true,1));
+    float dx, dy; // the dial: up is ahead, and what is turned left shows on the left
+    m1::LookDialPoint(0,10,0,dx,dy); assert(std::abs(dx)<.01f && std::abs(dy+10)<.01f);
+    m1::LookDialPoint(0,0,10,dx,dy); assert(std::abs(dx-10)<.01f && std::abs(dy)<.01f);
+    m1::LookDialPoint(1.5707963f,10,0,dx,dy); assert(std::abs(dx+10)<.01f && std::abs(dy)<.01f);
+    m1::LookDialPoint(1.5707963f,0,10,dx,dy); assert(std::abs(dx)<.01f && std::abs(dy+10)<.01f);
     assert(m1::BinocularRadius(427)==400 && m1::BinocularRadius(573)==400 && m1::BinocularRadius(320)<320);
     assert(m1::InBinoculars(0,0,427) && m1::InBinoculars(300,180,427) && !m1::InBinoculars(390,0,427) && !m1::InBinoculars(300,0,320));
 }

@@ -880,7 +880,7 @@ static void DrawSettingsWindow() {
         }
         if (ImGui::BeginTabItem("Controls")) {
             changed |= ImGui::Combo("Gunner mouse", &g_cfg.gunnerMouseMode, "Smooth stick\0Direct\0");
-            tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.");
+            tip("Smooth stick: the turret turns faster the further you push.\nDirect: the sight follows the mouse, up to the real turret speed.\nThe binoculars and the vision blocks always follow the mouse directly.");
             changed |= ImGui::SliderFloat("Sensitivity", &g_cfg.gunnerMouseSens, 0.25f, 3.00f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
             changed |= ImGui::Checkbox("Commander fires the .50 cal", &g_cfg.commanderGun);
             tip("While you are in the gunner's sight (F4, F5), he engages infantry and light vehicles within 1,800 m.\nIn the hatch view (F7) the gun is yours, and J gets you down and up again. He leaves you the last 100 rounds.\nOff: he only keeps watch. J switches between automatic, up and down.");
@@ -888,7 +888,7 @@ static void DrawSettingsWindow() {
                               ImVec2(ImGui::CalcItemWidth(), 0))) g_bindingHandle = !g_bindingHandle;
             ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
             ImGui::TextUnformatted("Commander's turret handle");
-            tip("Hold it in the hatch view (F7) or at the binoculars (Z there) and the turret turns to where you look.\nLet go on an enemy and the gunner engages it. Otherwise the gun stays there until he finds a target.\nClick to choose another key or button. Delete: none.");
+            tip("Hold it in the hatch view (F7) or at the binoculars (Z or wheel up there) and the turret turns to where you look.\nLet go on an enemy and the gunner engages it. Otherwise the gun stays there until he finds a target.\nClick to choose another key or button. Delete: none.");
             changed |= ImGui::Checkbox("(Multi-monitor) Lock mouse to the game while aiming", &g_cfg.lockMouse);
             tip("Click into the gunner's sight to take the turret. The mouse then stays in the game window.\nRight-click lets go of both. So do Alt+Tab, F12, pausing and leaving the sight.\nDirect mouse is always locked while aiming.");
             bool stick = !g_cfg.disableJoystick;
@@ -1483,7 +1483,7 @@ void OverlayRender(int winW, int winH) {
     float shotAlpha = 0;
     const char* shotText = g_stats.inGlide3D ? action_cam::caption(shotAlpha) : nullptr;
     bool showHitFx = g_stats.inGlide3D && HitFeedbackHasVisuals() && !action_cam::on();
-    bool showSight = RealisticSightActive() || BinocularsActive();
+    bool showSight = RealisticSightActive() || BinocularsActive() || (LookDialActive() && !action_cam::on());
     bool showUpdateModal = (g_updateModalState == 1);
     bool showCoopTags = coop::hasLabels() && !action_cam::on();
     bool showCoopStrip = NetLanSessionActive() && !g_stats.inGlide3D && !showMissionModal &&
@@ -1505,6 +1505,7 @@ void OverlayRender(int winW, int winH) {
     if (showSight) {
         RealisticSightDrawOverlay(winW, winH);
         BinocularsDrawOverlay(winW, winH);
+        if (!action_cam::on()) LookDialDraw(winW, winH);
     }
     if (showHitFx) {
         HitFeedbackDrawOverlay(winW, winH);

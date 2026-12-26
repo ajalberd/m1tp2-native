@@ -316,6 +316,39 @@ void BinocularsDrawOverlay(int winW, int winH) {
     }
 }
 
+bool LookDialActive() {
+    const int view = mem<int32_t>(addr::g_CurrentView);
+    return g_stats.inGlide3D && view >= 5 && view <= 7 && !mem<uint32_t>(addr::g_GamePaused) && RealisticSightBlankState() != 1;
+}
+void LookDialDraw(int winW, int winH) {
+    if (!LookDialActive()) return;
+    const uint8_t* player = PlayerObject();
+    const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
+    if (!ValidPtr(td)) return;
+    const float s = winH / 480.f;
+    const ImVec2 at{std::max(46 * s, winW * .035f), winH - 50 * s};
+    const uint32_t look = *reinterpret_cast<const uint32_t*>(td + 0x128);
+    const auto left = [&](int field) { return int32_t(*reinterpret_cast<const uint32_t*>(player + field) - look) * float(6.283185307 / 4294967296.); };
+    const float hull = left(0x4C), turret = left(0x78);
+    const auto spot = [&](float turned, float ahead, float right) {
+        float x = 0, y = 0;
+        LookDialPoint(turned, ahead * s, right * s, x, y);
+        return ImVec2{at.x + x, at.y + y};
+    };
+    auto* dl = ImGui::GetBackgroundDrawList();
+    const auto line = IM_COL32(150, 200, 150, 200), dim = IM_COL32(150, 200, 150, 110), gun = IM_COL32(235, 190, 90, 235);
+    dl->AddCircleFilled(at, 36 * s, IM_COL32(8, 14, 10, 130), 48);
+    dl->PathLineTo(at); // what he sees
+    dl->PathArcTo(at, 35 * s, -1.5708f - .5f, -1.5708f + .5f, 16);
+    dl->PathFillConvex(IM_COL32(150, 200, 150, 60));
+    dl->AddCircle(at, 36 * s, dim, 48, std::max(1.f, .7f * s));
+    const ImVec2 body[] = {spot(hull, 13, -9), spot(hull, 17, -6), spot(hull, 17, 6), spot(hull, 13, 9), spot(hull, -17, 9), spot(hull, -17, -9)};
+    dl->AddPolyline(body, 6, line, ImDrawFlags_Closed, std::max(1.f, 1.1f * s));
+    dl->AddTriangleFilled(spot(hull, 15, 0), spot(hull, 10, -4), spot(hull, 10, 4), line); // the front
+    dl->AddLine(spot(turret, 0, 0), spot(turret, 28, 0), gun, std::max(1.5f, 1.8f * s));
+    dl->AddCircleFilled(at, 5.5f * s, gun, 24);
+}
+
 void RealisticSightDrawOverlay(int winW, int winH) {
     int32_t curView = mem<int32_t>(addr::g_CurrentView);
     if (!RealisticSightActive() || (curView != 3 && curView != 4) || RealisticSightBlankState() == 1) return;
