@@ -248,7 +248,7 @@ def main():
     parser.add_argument("--distance", type=int, default=1200, help="100 to 6000 metres in 100 m increments")
     parser.add_argument("--bearing", type=int, default=0)
     parser.add_argument("--count", type=int, choices=range(1,6), default=1, help="up to 4 including bunkers, or 5 SA-3 launchers")
-    parser.add_argument("--group", action="append", default=[], metavar="ENEMY:COUNT:METRES:BEARING[:move|:COVER]", help="add another enemy group or a friendly flight (%s), up to seven times" % ", ".join(FRIENDLY))
+    parser.add_argument("--group", action="append", default=[], metavar="ENEMY:COUNT:METRES:BEARING[:move|:drill|:COVER]", help="add another enemy group or a friendly flight (%s), up to seven times" % ", ".join(FRIENDLY))
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--seed", type=int, help="initial game RNG state at planner start, incremented per repeat")
     parser.add_argument("--repeat", type=int, default=1)
@@ -309,13 +309,13 @@ def main():
         parser.error(f"--count is limited to {limit(args.enemy)} for {args.enemy}")
     groups = ""
     for text in args.group:
-        match = re.fullmatch(r"([\w-]+):(\d):(\d+):(\d+)(?::(move|" + "|".join(COVERS[1:]) + "))?", text)
+        match = re.fullmatch(r"([\w-]+):(\d):(\d+):(\d+)(?::(move|drill|" + "|".join(COVERS[1:]) + "))?", text)
         enemy, count, metres, bearing = (match[1], *map(int, match.group(2, 3, 4))) if match else ("", 0, 0, 0)
         if (enemy not in UNITS or not 1 <= count <= limit(enemy) or metres not in range(100,6001,100)
                 or bearing not in range(360) or (match[5] == "move" and enemy in STATIC + BUNKERS + AIRCRAFT)
                 or match[5] in COVERS and not can_cover(enemy, match[5])):
             parser.error(f"Invalid --group {text}")
-        groups += f";{UNITS.index(enemy)},{count},{metres//100},{bearing},{int(match[5] == 'move')}"
+        groups += f";{UNITS.index(enemy)},{count},{metres//100},{bearing},{ {'move': 1, 'drill': 2}.get(match[5], 0)}"
         if match[5] in COVERS:
             groups += f",{COVERS.index(match[5])}"
     if len(args.group) > 7 or groups and (args.fire_test or args.battle or args.drive_test):

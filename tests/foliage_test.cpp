@@ -932,7 +932,7 @@ static void checkRange() {
     }
     s.maneuver=true;
     s.enemy=4; s.count=4;
-    assert(copy.decode(s.encode().c_str()) && copy.maneuver && copy.split());
+    assert(copy.decode(s.encode().c_str()) && copy.maneuver && copy.drill());
     auto drill=s.battle();
     auto occurrences=[&](const std::string& needle) {
         int count=0;
@@ -945,6 +945,19 @@ static void checkRange() {
     assert(occurrences("PLATOON: 39 1150 1479 ")==1 && occurrences("PLATOON: 39 1149 1478 ")==1);
     s.count=1;
     assert(s.battle().find("ORDER_TRVL_BYPASS:")==std::string::npos);
+    assert(!s.drill());
+    // Single tanks of different forces work together, one covers and the others move.
+    s.groups={{5,1,14,65,false,0,true},{6,1,14,20,false,0,true}};
+    assert(s.drill(0) && s.drill(2) && s.covering(0) && !s.covering(1) && !s.covering(2));
+    drill=s.battle();
+    assert(occurrences("ORDER_TRVL_BYPASS:")==2 && copy.decode(s.encode().c_str()) && copy.battle()==drill);
+    s.groups[0].maneuver=false; // one that holds covers for the rest
+    drill=s.battle();
+    assert(!s.covering(0) && !s.drill(1) && occurrences("ORDER_TRVL_BYPASS:")==2);
+    s.groups={{4,4,14,65,false,0,true}};
+    drill=s.battle();
+    assert(s.rosters().size()==5 && occurrences("ORDER_TRVL_BYPASS:")==3);
+    s.groups.clear();
     s.enemy=0;
     assert(s.battle().find("ORDER_TRVL_BYPASS:")!=std::string::npos);
     s.maneuver=false;
@@ -970,7 +983,7 @@ static void checkRange() {
             bs.enemy = b;
             bs.count = 1;
             bs.maneuver = m;
-            assert(bs.valid() && !bs.split());
+            assert(bs.valid() && !bs.drill());
             assert(copy.decode(bs.encode().c_str()) && copy.enemy == b && copy.count == 1 && copy.maneuver == m);
             auto btext = bs.battle();
             auto countOccurrences = [&](const std::string& needle) {

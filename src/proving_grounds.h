@@ -42,7 +42,8 @@ inline constexpr int firstAircraft = 31, firstFriendly = 36;
 inline constexpr bool isFlying(int enemy) { return enemy >= firstAircraft; }
 inline constexpr bool isFriendly(int enemy) { return enemy >= firstFriendly; }
 // Tank groups split into support and moving elements, BTR-90s unload and pull back.
-inline constexpr bool hasDrill(int enemy) { return enemy == 0 || (enemy >= 4 && enemy <= 6); }
+inline constexpr bool isTank(int enemy) { return (enemy >= 4 && enemy <= 6) || enemy == 22; }
+inline constexpr bool hasDrill(int enemy) { return enemy == 0 || isTank(enemy); }
 // A stock SA-3 battery has five launchers. Other groups stay at platoon size.
 inline constexpr int maxCount(int enemy) { return isInfantry(enemy) ? 1 : enemy == 17 ? 5 : 4; }
 // Selection list order. Every type appears once.
@@ -73,6 +74,7 @@ struct Group {
     int enemy = 2, count = 2, distance = 12, bearing = 20;
     bool move = false; // patrol back and forth
     int cover = 0;
+    bool maneuver = false; // for types with a drill
     bool valid() const {
         return unsigned(enemy) < sizeof(enemies)/sizeof(*enemies) &&
                count >= 1 && count <= maxCount(enemy) && distance >= 1 && distance <= 60 &&
@@ -89,13 +91,24 @@ struct Setup : Group {
     Setup() { enemy = 0; count = 1; bearing = 0; }
     int site = 0, sky = 0;
     bool protect = true, targets = true, unlimited = true, returnFire = true;
-    bool maneuver = false;
     std::vector<Group> groups;
-    bool drill() const { return maneuver && !move && hasDrill(enemy); }
-    bool split() const { return drill(); }
     int forces() const { return 1+int(groups.size()); }
     Group& force(int i) { return i ? groups[i-1] : *this; }
     const Group& force(int i) const { return i ? groups[i-1] : *this; }
+    bool ordered(int i) const { auto& f=force(i); return f.maneuver && !f.move && hasDrill(f.enemy); }
+    // A single tank moves only when another one covers it. Of several singles the first covers.
+    bool covering(int i) const {
+        if (!isTank(force(i).enemy) || force(i).count>1) return false;
+        for (int k=0;k<forces();++k)
+            if (k!=i && isTank(force(k).enemy) && (k<i || force(k).count>1 || !ordered(k))) return false;
+        return true;
+    }
+    bool drillable(int i) const {
+        int tanks=0;
+        for (int k=0;k<forces();++k) if (isTank(force(k).enemy)) tanks+=force(k).count;
+        return hasDrill(force(i).enemy) && (!isTank(force(i).enemy) || tanks>1);
+    }
+    bool drill(int i = 0) const { return ordered(i) && drillable(i); }
     // The main target must be an enemy. Removing it promotes the next one.
     int heir() const {
         for (int i=0;i<int(groups.size());++i) if (!isFriendly(groups[i].enemy)) return i;
@@ -121,7 +134,7 @@ struct Setup : Group {
         if (cover || drive) text += ","+std::to_string(drive);
         if (cover) text += ","+std::to_string(cover);
         for (auto& g : groups) {
-            std::snprintf(buf, sizeof buf, ";%d,%d,%d,%d,%d",g.enemy,g.count,g.distance,g.bearing,int(g.move));
+            std::snprintf(buf, sizeof buf, ";%d,%d,%d,%d,%d",g.enemy,g.count,g.distance,g.bearing,g.move ? 1 : g.maneuver ? 2 : 0);
             text += buf;
             if (g.cover) text += ","+std::to_string(g.cover);
         }
@@ -137,7 +150,8 @@ struct Setup : Group {
             int move=0;
             if (s.groups.size() == maxGroups ||
                 std::sscanf(p, ";%d,%d,%d,%d,%d,%d",&g.enemy,&g.count,&g.distance,&g.bearing,&move,&g.cover) < 5) return false;
-            g.move = move;
+            g.move = move == 1;
+            g.maneuver = move == 2;
             s.groups.push_back(g);
         }
         s.move = m == 2;
@@ -156,7 +170,7 @@ struct Setup : Group {
         for (int i=0;i<forces();++i) {
             auto& f=force(i);
             // Bunkers and drill elements each have a PLATOON line of their own.
-            const int lines=isBunker(f.enemy) || (!i && split()) ? f.count : 1;
+            const int lines=isBunker(f.enemy) || drill(i) ? f.count : 1;
             for (int n=0;n<lines;++n)
                 out.push_back({enemies[f.enemy].platoon,isInfantry(f.enemy) ? 0 : enemies[f.enemy].unit,f.count/lines,i});
         }
@@ -227,27 +241,33 @@ struct Setup : Group {
                 text+="ORDER_FIRE:\r\n";
             }
         };
-        if (!split()) {
-            post(*this,1);
-        } else for (int i=0;i<count;i++) {
-            // Each element has its own stock order. The first destination
-            // is in PLATOON, subsequent destinations in ADDWAYPT.
-            double c=std::cos(angle),s=std::sin(angle),spread=lateral(i,c,s);
-            int px=x+cell(spread*c),pz=z+cell(spread*s);
-            bool carrier=enemy==0;
-            bool moving=carrier || i>=(count==4?2:1);
-            int side=(i%2 ? 1 : -1)*std::clamp(distance/2,2,6);
-            int depth=carrier ? 2 : -std::min(2,distance/4);
-            int dx=moving?cell(side*c+depth*s):0;
-            int dz=moving?cell(side*s-depth*c):0;
-            std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 1\r\n",
-                          e.platoon,px,pz,(540-bearing)%360,px+dx,pz+dz);
-            text+=buf;
-            text+=moving ? "ORDER_MODE_WAYPT:\r\nORDER_TRVL_BYPASS:\r\nORDER_ADV_MED:\r\n" : "ORDER_HALT:\r\n";
-            text+="ORDER_FIRE:\r\n";
+        auto maneuvers=[&](int f,int slot) {
+            auto& g=force(f);
+            const double turn=g.bearing*.017453292519943295,c=std::cos(turn),s=std::sin(turn);
+            const bool carrier=g.enemy==0,single=g.count==1 && !carrier;
+            // Singles move away from the main target's bearing, groups outward from their middle.
+            const int off=(g.bearing-bearing+540)%360-180;
+            for (int i=0;i<g.count;i++) {
+                // Each element has its own stock order. The first destination
+                // is in PLATOON, subsequent destinations in ADDWAYPT.
+                const double spread=lateral(i,c,s);
+                const int px=map.x+cell(g.distance*s)+cell(spread*c),pz=map.z-cell(g.distance*c)+cell(spread*s);
+                const bool moving=carrier || (single ? !covering(f) : i>=(g.count==4?2:1));
+                const int side=((single ? off>0 : i%2) ? 1 : -1)*std::clamp(g.distance/2,2,6);
+                const int depth=carrier ? 2 : -std::min(2,g.distance/4);
+                const int dx=moving?cell(side*c+depth*s):0,dz=moving?cell(side*s-depth*c):0;
+                std::snprintf(buf,sizeof buf,"PLATOON: %d %d %d %d 6 %d %d 1 %d\r\n",
+                              enemies[g.enemy].platoon,px,pz,(540-g.bearing)%360,px+dx,pz+dz,slot);
+                text+=buf;
+                text+=moving ? "ORDER_MODE_WAYPT:\r\nORDER_TRVL_BYPASS:\r\nORDER_ADV_MED:\r\n" : "ORDER_HALT:\r\n";
+                text+="ORDER_FIRE:\r\n";
+            }
+        };
+        int slot=0,friendly=2; // the player's platoon is friendly slot 2
+        for (int i=0;i<forces();++i) {
+            const int at=isFriendly(force(i).enemy)?++friendly:++slot;
+            if (drill(i)) maneuvers(i,at); else post(force(i),at);
         }
-        int slot=1,friendly=2; // the player's platoon is friendly slot 2
-        for (auto& g : groups) post(g,isFriendly(g.enemy)?++friendly:++slot);
         std::snprintf(buf,sizeof buf,
             "BRIEFING:\r\nProving Grounds - %s\r\n%d x %s at about %d m, bearing %03d degrees.\r\n"
             "F12 opens range controls and the impact log.\r\n",light.name,count,e.name,distance*100,bearing);
@@ -279,6 +299,7 @@ inline const Preset presets[] = {
 inline void apply(const Preset& p,Setup& s) {
     s.enemy=p.enemy; s.count=p.count; s.distance=p.distance; s.bearing=p.bearing;
     s.groups=p.groups; s.cover=0; s.move=false;
+    for (int i=0;i<s.forces();++i) s.force(i).maneuver=!s.force(i).move && !s.force(i).cover;
 }
 
 // ApplyHit computes a dimensionless armor score before it changes the vehicle.

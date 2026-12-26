@@ -798,8 +798,9 @@ void onFrame() {
         startTick = now;
         coverPlaced = false;
         started = true;
-        if (runsTargets && running.enemy==0 && running.drill()) vehicles([](unsigned p,unsigned td) {
-            if (forceOf(p) || mem<int>(p+0x74)!=34 || (mem<unsigned>(td+0x30)&0xc000)!=0x4000) return;
+        if (runsTargets) vehicles([](unsigned p,unsigned td) {
+            const int force=forceOf(p);
+            if (force<0 || running.force(force).enemy || !running.drill(force) || mem<int>(p+0x74)!=34 || (mem<unsigned>(td+0x30)&0xc000)!=0x4000) return;
             // Native dismount command 0x42bd73 sends the carried groups
             // out and prevents automatic re-embarkation during the bypass.
             using Order=void(__cdecl*)(unsigned,int,int,int,int,int,int,int);
@@ -832,7 +833,7 @@ void onFrame() {
     // At zero speed stock 0x41c563 steers to +98, initially north even
     // when the scenario sets a different facing. Keep halted red tanks
     // oriented on their assigned sector until a new movement order.
-    if (!testCampaign && !testBattle && running.any([](int e){ return e>=4 && e<=6; })) {
+    if (!testCampaign && !testBattle && running.any(isTank)) {
         vehicles([](unsigned p,unsigned td) {
             if (mem<int>(p+0x74)<27 || mem<int>(p+0x74)>30 || (mem<unsigned>(td+0x30)&0xc000)!=0x4000 || !mem<uint8_t>(td+0x30) ||
                 mem<int>(p+0x70) || mem<int>(p+0x40)!=mem<int>(p+0x8c) ||

@@ -83,7 +83,7 @@ inline void map(Setup& s,int& selected,float size) {
 inline const char* movement(const Setup& s,int i) {
     auto& g = s.force(i);
     return isFlying(g.enemy) ? "In flight" : isStatic(g.enemy) ? "Emplaced" : g.move || g.enemy==1 ? "Patrol" :
-           !i && s.drill() ? "Maneuver drill" : "Hold position";
+           s.drill(i) ? "Maneuver drill" : "Hold position";
 }
 
 inline bool typeCombo(int& type,bool friendly) {
@@ -192,7 +192,7 @@ inline void controls(Setup& s) {
     }
     ImGui::BeginDisabled(s.groups.size()>=maxGroups);
     const float each = (ImGui::GetContentRegionAvail().x-gap)*.5f;
-    if (ImGui::Button("+ Vehicles",{each,0})) selected = ui::add(s,{4,2,s.distance,s.bearing});
+    if (ImGui::Button("+ Vehicles",{each,0})) selected = ui::add(s,{4,2,s.distance,s.bearing,false,0,true});
     ImGui::SameLine();
     if (ImGui::Button("+ Bunker",{each,0})) selected = ui::add(s,{14,1,std::min(s.distance,bunkerReach(14)),s.bearing});
     if (ImGui::Button("+ Enemy air",{each,0})) selected = ui::add(s,{firstAircraft,2,std::min(60,s.distance+15),s.bearing});
@@ -227,17 +227,16 @@ inline void controls(Setup& s) {
     ImGui::BeginDisabled(coverCount(g.enemy)==1);
     if (choice("##cover",g.cover,covers,coverCount(g.enemy)) && g.cover) {
         // Units ordered to move would drive straight out of it.
-        g.move = false;
-        if (!selected) s.maneuver = false;
+        g.move = g.maneuver = false;
     }
     ImGui::EndDisabled();
     field("Movement",1);
     ImGui::BeginDisabled(isFlying(g.enemy) || isStatic(g.enemy) || g.enemy==1);
     if (ImGui::BeginCombo("##move",ui::movement(s,selected))) {
-        const bool drill = !selected && s.drill();
-        if (ImGui::Selectable("Hold position",!g.move && !drill)) { g.move = false; if (!selected) s.maneuver = false; }
-        if (ImGui::Selectable("Patrol",g.move)) { g.move = true; g.cover = 0; }
-        if (!selected && hasDrill(g.enemy) && ImGui::Selectable("Maneuver drill",drill)) { g.move = false; g.cover = 0; s.maneuver = true; }
+        const bool drill = s.drill(selected);
+        if (ImGui::Selectable("Hold position",!g.move && !drill)) g.move = g.maneuver = false;
+        if (ImGui::Selectable("Patrol",g.move)) { g.move = true; g.maneuver = false; g.cover = 0; }
+        if (s.drillable(selected) && ImGui::Selectable("Maneuver drill",drill)) { g.move = false; g.cover = 0; g.maneuver = true; }
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
@@ -248,8 +247,9 @@ inline void controls(Setup& s) {
     else if (g.enemy==15) ImGui::TextDisabled("AT4 team in concrete. Two HEAT/MPAT hits destroy it.");
     else if (g.enemy==17) ImGui::TextDisabled("SA-3 launchers only engage aircraft.");
     else if (isFlying(g.enemy)) ImGui::TextDisabled("Starts in flight and picks its own targets.");
-    else if (!selected && s.drill()) ImGui::TextDisabled(g.enemy==0 ? "Carriers unload infantry and pull back to the sides." :
-                                                                    "A lone tank holds. Groups split into support and moving tanks.");
+    else if (s.drill(selected)) ImGui::TextDisabled(g.enemy==0 ? "Carriers unload infantry and pull back to the sides." :
+                                                                    s.covering(selected) ? "This tank holds and covers while the others move." :
+                                               g.count==1 ? "Moves while another tank covers." : "Splits into support and moving tanks.");
     else if (g.cover==1) ImGui::TextDisabled("Nets hide it from AI past 800 m until it fires.");
     else if (g.cover==4) ImGui::TextDisabled("Hidden from AI past 800 m. Banks stop HEAT and MPAT, not sabot.");
     else if (g.cover) ImGui::TextDisabled("Banks stop HEAT, MPAT and coax. Sabot goes through.");
