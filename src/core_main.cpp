@@ -33,6 +33,7 @@
 #include "build_info.h"
 #include <windows.h>
 #include <algorithm>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -118,7 +119,7 @@ static void WriteCrashReport(FILE* out, EXCEPTION_POINTERS* ep) {
 
     std::fprintf(out, "  Stack Code Pointers (ESP scan):\n");
     int found = 0;
-    for (int i = 0; i < 64 && found < 12; ++i) {
+    for (int i = 0; i < 400 && found < 40; ++i) {
         uintptr_t slot = static_cast<uintptr_t>(ctx->Esp) + static_cast<uintptr_t>(i) * 4u;
         if (!IsReadableRange(slot, 4)) break;
         uintptr_t val = *reinterpret_cast<const uint32_t*>(slot);
@@ -152,6 +153,25 @@ LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
         std::fclose(cf);
     }
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// abort() ends the process without an exception that the handler above could see.
+void AbortHandler(int) {
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    RtlCaptureContext(&ctx);
+    EXCEPTION_RECORD rec{};
+    rec.ExceptionCode = 0xC0000409;
+    EXCEPTION_POINTERS ep{&rec, &ctx};
+    CrashHandler(&ep);
+}
+// Without a handler the C library ends the process on a bad argument, with no report.
+// With one that returns, the call fails with an error code and the game goes on.
+void InvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+    static volatile LONG seen = 0;
+    if (InterlockedIncrement(&seen) > 3) return;
+    m1::LogPrintf("[CRT] Bad argument to a C library function, carrying on\n");
+    AbortHandler(0);
 }
 
 } // namespace
@@ -288,6 +308,8 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::LogPrintf("[BUILD] m1tp2-native %s %s\n", M1TP2_BUILD_TAG, M1TP2_TEST_LABEL);
     m1::LoadConfig();
     AddVectoredExceptionHandler(1, m1::CrashHandler);
+    std::signal(SIGABRT, m1::AbortHandler);
+    if (!_get_invalid_parameter_handler()) _set_invalid_parameter_handler(m1::InvalidParameter);
     m1::HeapGuardInit();
     m1::VfsModInit();
     m1::CampaignInstallHooks();

@@ -128,6 +128,19 @@ int airDefense(uint32_t p, Point (&guns)[24]) {
     }
     return found;
 }
+// Nothing on the line can reach up here.
+bool bold(uint32_t p) {
+    if (!objectives::planned.push || !CampaignIsActive()) return false;
+    static int looked = -1000;
+    static bool open = false;
+    if (const int t = now(); t < looked || t - looked >= 200) {
+        Point guns[24];
+        const bool was = std::exchange(open, !airDefense(p, guns));
+        if (t < looked || looked < 0 || was != open) LogPrintf("[GUNSHIP] t=%d The line has %s\n", t, open ? "no air defense, crews press on" : "air defense");
+        looked = t;
+    }
+    return open;
+}
 // Where to attack from next.
 void choose(uint32_t p, uint32_t id, Crew& c, uint32_t prey, const Rack& r, bool shotAt) {
     const Point me = at(p), him = at(prey);
@@ -589,7 +602,7 @@ void fly(uint32_t p) {
         if (todo < kThere) {
             bool mateBusy = false;
             mates(id, c.prey, [&](uint32_t, const Crew& m) { mateBusy |= m.phase == Phase::Attack || m.phase == Phase::Run; });
-            c.until = t + (c.masked ? 250 + roll(500) : 20 + roll(120)) + (mateBusy ? 150 : 0);
+            c.until = t + (c.masked ? (bold(p) ? 100 + roll(200) : 250 + roll(500)) : 20 + roll(120)) + (mateBusy ? 150 : 0);
             enter(id, c, Phase::Wait);
             break;
         }
@@ -716,7 +729,7 @@ void fly(uint32_t p) {
         const double off = std::remainder(radians(mem<uint32_t>(p + 0x98)) - radians(mem<uint32_t>(p + 0x4c)), 6.283185307179586);
         if (std::abs(off) < .2 && t - c.since > 180 && nextShot > t + 40) nextShot = t + 40;
         if (r.total < c.ammo || guiding(p)) {
-            c.missileAt = t + kMissileGap;
+            c.missileAt = t + (bold(p) ? kBoldGap : kMissileGap);
             mem<int>(p + 0x144) = std::min(mem<int>(p + 0x144), t + 150); // the rack is busy, the gun and the rockets are not
             const int guidance = r.missile >= 0 ? mem<int>(row(r.missile) + 40) : 1;
             if (guidance == 4 || guidance == 5) breakOff(false); // the missile finds its own way
@@ -724,7 +737,7 @@ void fly(uint32_t p) {
             break;
         }
         // Shot at before the launch: it is not worth staying for.
-        if (shotAt || t - c.since > kAttackLimit) breakOff(shotAt);
+        if (givesWay(shotAt, bold(p), c.alarms) || t - c.since > kAttackLimit) breakOff(shotAt);
         break;
     }
     case Phase::Guide: {
@@ -746,7 +759,7 @@ void fly(uint32_t p) {
         push(p, me, aim, 48, dt);
         steer(p, td, hurry(me, {aim.x + left.x * off, aim.z + left.z * off}, 900), std::clamp(range * .016f, 18.f, 45.f));
         if (range < kRocket && nextShot > t + 15) nextShot = t + 15;
-        const bool drawsFire = shotAt && range < 2300;
+        const bool drawsFire = givesWay(shotAt, bold(p), c.alarms) && range < 2300;
         if (range < kPassEnds || apart(me, aim) < kPassEnds * .8f || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);
         break;
     }

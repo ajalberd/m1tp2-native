@@ -24,11 +24,14 @@ struct Situation {
     bool advancing = false;  // the platoon has somewhere to go
     bool dugIn = false;      // in prepared cover, or a halt that was ordered for ambush
     bool cover = false;      // there is some close by
+    bool rush = false;       // an attack in the dark without a thermal sight: the only way to see is to get close
     bool distant = false;        // the player's driver: all of them are where the front armor holds
 };
 constexpr int kNerve = 1500;      // ticks a crew keeps evading after the last round
+constexpr float kRushFrom = 3500, kRushEnds = 1000; // metres to the nearest of ours
 constexpr int kQuiet = 2500;      // and stays in cover
 inline Act decide(const Situation& s) {
+    if (s.rush && s.advancing) return Act::Weave;
     if (s.dugIn || s.shots <= 0 || s.sinceShot > kNerve) return Act::None;
     if (s.advancing) return s.answers ? (s.sinceShot < 600 ? Act::Weave : Act::None) : s.cover && s.shots > 1 ? Act::Cover : Act::Weave;
     if (s.answers) return s.sinceShot < 500 && (s.hit || s.shots > 1) ? Act::Shift : Act::None; // a new place, then it shoots again

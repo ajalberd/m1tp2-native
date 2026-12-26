@@ -91,7 +91,7 @@ def bail_report(log, native):
     return out
 
 
-def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None, sight=False, sabot=False, facing=None, bail_test=False):
+def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damage=None, fire_test=False, interior=False, crew=None, hold_blue=False, drive_test=False, ally=None, campaign_ai=False, battle=None, sight=False, sabot=False, facing=None, bail_test=False, thermal=False):
     output = output.resolve()
     assets = ("Art", "BATTLES", "Campaign", "Cockpits", "Game", "World", "mods", "SOUND", "Napalm", "foliage")
     if any((game / name).resolve() in (output, *output.parents) for name in assets):
@@ -145,6 +145,8 @@ def run(game, setup, seconds, output, binaries, snapshot=False, seed=None, damag
         env.pop("M1TP2_RANGE_SIGHT", None)
         if sight:
             env["M1TP2_RANGE_SIGHT"] = str(sight)
+        if thermal:
+            env["M1TP2_RANGE_THERMAL"] = "1"
         if interior:
             env["M1TP2_RANGE_INTERIOR"] = "1"
         if fire_test:
@@ -266,6 +268,7 @@ def main():
     view = parser.add_mutually_exclusive_group()
     view.add_argument("--interior", action="store_true", help="request the gunner pit instead of exterior")
     view.add_argument("--sight", nargs="?", type=int, const=1, choices=(1, 10), help="request the gunner primary sight, at 3x or with 10 at 10x")
+    parser.add_argument("--thermal", action="store_true", help="with --sight: thermal picture, gun laid on the nearest target, no labels")
     parser.add_argument("--snapshot", type=int, nargs="?", const=3, metavar="SECONDS", help="save a BMP, at three seconds by default")
     parser.add_argument("--drive-test", action="store_true", help="send speed, stop, reverse and stop with overlapping ammo keys")
     parser.add_argument("--hold-blue", action="store_true", help="keep the Abrams AI gunner on hold fire")
@@ -341,7 +344,7 @@ def main():
         parser.error("Seed must be a 32-bit unsigned integer")
     for i in range(args.repeat):
         seed = None if args.seed is None else (args.seed + i) & 0xffffffff
-        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle, args.sight, args.bunker_sabot, args.bunker_facing, args.bail_test)
+        report = run(args.game, setup, args.seconds, args.output, args.binaries, args.snapshot, seed, args.damage, args.fire_test, args.interior, args.crew, args.hold_blue, args.drive_test, args.ally, args.campaign_ai, args.battle, args.sight, args.bunker_sabot, args.bunker_facing, args.bail_test, args.thermal)
         if args.damage and report["enhanced_damage"] != (args.damage=="enhanced"):
             raise RuntimeError("Damage model override failed")
         if args.fire_test:

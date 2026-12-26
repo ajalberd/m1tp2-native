@@ -784,6 +784,27 @@ void onFrame() {
         auto p=object(mem<unsigned>(addr::g_PlayerVehicleId));
         if (p && valid(mem<unsigned>(p+0x288))) mem<int>(mem<unsigned>(p+0x288)+0x100)=1;
     }
+    // A picture of the nearest target through the thermal sight, without labels.
+    if (automated() && GetEnvironmentVariableA("M1TP2_RANGE_THERMAL",nullptr,0)) {
+
+        const auto p=object(mem<unsigned>(addr::g_PlayerVehicleId));
+        unsigned best=0;
+        double nearest=1e18;
+        for (int i=0;p && i<std::clamp(mem<int>(addr::g_ObjectCount),0,512);++i) {
+            const auto o=mem<unsigned>(addr::g_ObjectSlots+4u*unsigned(i));
+            if (!valid(o) || mem<int>(o+0x38)!=1 || !valid(mem<unsigned>(o+0x288)) || (mem<unsigned>(mem<unsigned>(o+0x288)+0x30)&0xc000)!=0x4000) continue;
+            const double d=std::hypot(double(mem<int>(o+0x40))-mem<int>(p+0x40),double(mem<int>(o+0x48))-mem<int>(p+0x48));
+            if (d<nearest) nearest=d,best=o;
+        }
+        if (p && best && valid(mem<unsigned>(p+0x288))) {
+            mem<int>(mem<unsigned>(p+0x288)+0x104)|=1;
+            int dir=0,up=0,far_=0;
+            reinterpret_cast<void(__cdecl*)(int,int,int,int,int,int,int*,int*,int*)>(0x4064f0)(mem<int>(best+0x40),mem<int>(best+0x44)+0x186,mem<int>(best+0x48),
+                mem<int>(p+0x40),mem<int>(p+0x44)+0x250,mem<int>(p+0x48),&dir,&up,&far_);
+            mem<int>(p+0x78)=dir;
+            mem<int>(p+0x7c)=up;
+        }
+    }
     const bool runsTargets = !lanOn || lanHost;
     if (runsTargets) updateBunkers(); // a wingman's come from the host
     if (setup.unlimited) rearm();
@@ -1225,7 +1246,7 @@ bool endHit(Hit& h, bool dead, uint32_t newBits) {
 }
 
 namespace {
-bool showLabels = true;
+bool showLabels = !GetEnvironmentVariableA("M1TP2_RANGE_THERMAL",nullptr,0);
 struct Tag { Anchor at; bool blue; char text[80]; };
 Tag tags[64]; // player, main target and additional groups
 unsigned tagCount;

@@ -1,6 +1,8 @@
 #include "evasion.h"
 #include "combat_ai.h"
+#include "campaign_hud.h"
 #include "common.h"
+#include "objectives.h"
 #include "overlay_ui.h"
 #include "proving_grounds.h"
 #include "strongpoint.h"
@@ -15,8 +17,8 @@ struct Crew {
     Point spot, post;        // where it goes, and where it stood
     Point from, foe;         // the player's driver: where this leg began, and the middle of those who fire
     bool back = false;       // the player's driver: reversing
-    bool hasSpot = false, hasPost = false, answers = false, there = false;
-    int looks = 0, think = 0, arrived = 0, flip = 0, seenShot = 0, rest = 0, restAfter = 0, smokeAfter = 0;
+    bool rush = false, hasSpot = false, hasPost = false, answers = false, there = false;
+    int looks = 0, think = 0, arrived = 0, flip = 0, seenShot = 0, rest = 0, restAfter = 0, smokeAfter = 0, screenAfter = 0;
     float side = 1, angle = 30;
 };
 std::unordered_map<uint32_t, Crew> crews;
@@ -37,8 +39,8 @@ int roll(int n) { dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5; ret
 uint32_t data(uint32_t p) { const auto td = mem<uint32_t>(p + 0x288); return valid(td) ? td : 0; }
 Point at(uint32_t p) { return {mem<int>(p + 0x40) / 256.f, mem<int>(p + 0x48) / 256.f}; }
 
-// Enemy tanks, BMPs and BTRs.
-bool armored(int unit) { return (unit >= 27 && unit <= 35) || (unit >= 80 && unit <= 87) || unit == 41; }
+// Enemy tanks, BMPs, BTRs and BRDMs.
+bool armored(int unit) { return unit == 38 || unit == 39 || (unit >= 27 && unit <= 35) || (unit >= 80 && unit <= 87) || unit == 41; }
 
 // The stock driver finds his way around a hut, not through a wood or a river.
 bool open(Point a, Point b) {
@@ -150,6 +152,21 @@ void go(uint32_t p, uint32_t td, Point to, int gear) {
     auto& mode = mem<int>(td + 0x14);
     mode = (mode & ~0xff) | gear;
 }
+// On a push in the dark a crew that cannot see far closes in as fast as it can instead of halting to shoot.
+bool blindPush(uint32_t p) {
+    return objectives::planned.push && CampaignIsActive() && CombatAIDark() && combat_ai::ThermalReachM(mem<int>(p + 0x74)) <= 0;
+}
+bool rushes(uint32_t p) {
+    float nearest = 1e9f;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || mem<int>(o + 0x38) != 1) continue;
+        const auto d = data(o);
+        if (d && mem<uint8_t>(d + 0x30) && (mem<uint32_t>(d + 0x30) & 0xc000) == 0x8000) nearest = std::min(nearest, apart(at(p), at(o)));
+    }
+    return nearest > kRushEnds && nearest < kRushFrom;
+}
 } // namespace
 
 bool active() { return g_cfg.realisticCombatAI && !(range::active() && range::protectsTargets()); }
@@ -207,7 +224,8 @@ bool begin(uint32_t p) {
     const auto td = data(p);
     if (mine && td) lookFar(p, td);
     const bool holds = mine && farOff.holds;
-    if (!alarm && !holds && it == crews.end()) return false;
+    const bool push = !mine && blindPush(p);
+    if (!alarm && !holds && !push && it == crews.end()) return false;
     if (mine && strongpoint::held(id)) { // the revetment is the best place until it no longer covers him
         const bool fire = alarm && t - alarm->last < kQuiet;
         if ((routed(p) && !holds) || (fire && ((alarm->hit && !holds) || !strongpoint::dugIn(id) || strongpoint::flankedFrom(id, alarm->x, alarm->z))) ||
@@ -246,12 +264,20 @@ bool begin(uint32_t p) {
         s.hit = alarm && alarm->hit;
         s.advancing = advancing;
         s.distant = holds;
+        s.rush = c.rush = push && advancing && rushes(p);
+        if (c.rush) { // whoever has grenades fires them on the way in, a few seconds apart, and one in four trails smoke for the rest
+            if (t >= c.screenAfter) {
+                if (c.screenAfter) CombatAISmoke(p);
+                c.screenAfter = t + (c.screenAfter ? 2500 : 0) + 200 + roll(2500);
+            }
+            if ((id & 3) == 0) CombatAITrailSmoke(p);
+        }
         const auto shooter = alarm ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(alarm->shooter) : 0;
         // A glimpse is not a fight: it has to see the shooter for three looks before it settles down to answer.
         c.looks = valid(shooter) && CombatAICanAnswer(p, shooter) ? c.looks + 1 : 0;
         s.answers = c.answers = c.looks >= (c.act == Act::None ? 1 : 3) || (c.answers && c.looks > 0);
         // His own driver leaves good cover only when a round finds them there.
-        const bool keeps = !holds && c.act == Act::Cover && c.hasSpot && since < kQuiet &&
+        const bool keeps = !holds && !s.rush && c.act == Act::Cover && c.hasSpot && since < kQuiet &&
                            (mine ? !c.there || alarm->last < c.arrived + 100 : !c.answers || !c.there);
         Act next = keeps ? Act::Cover : Act::None;
         if (holds) next = decideAuto(s);
@@ -264,6 +290,7 @@ bool begin(uint32_t p) {
             next = mine ? decideAuto(s) : decide(s);
             if (next == Act::Cover) { c.hasSpot = true; c.there = false; c.rest = 0; }
         }
+        if (s.rush) next = Act::Weave;
         if (next == Act::Shift && c.act != Act::Shift) c.hasSpot = false;
         if ((next == Act::Cover || next == Act::Shift) && !advancing && !c.hasPost) { c.post = me; c.hasPost = true; }
         if (next != c.act)
@@ -284,7 +311,7 @@ bool begin(uint32_t p) {
     };
     // A crew that can answer keeps its halts to fire.
     const bool firing = !mine && (mem<int>(td + 0x14) & 0x80) || mem<int>(td + 0xe4) > t;
-    if (mine && c.act != Act::None) mem<int>(td + 0xe4) = std::min(orders.pause, t); // no stop at a waypoint now
+    if ((mine && c.act != Act::None) || c.rush) mem<int>(td + 0xe4) = std::min(orders.pause, t); // no stop at a waypoint now
     switch (c.act) {
     case Act::None:
         if (mine && c.hasPost && !advancing) { // quiet again: this is where he stands now, not where they had the range
@@ -303,11 +330,11 @@ bool begin(uint32_t p) {
         if (advancing) c.hasPost = false;
         return false;
     case Act::Weave: {
-        if (firing && c.answers) return false;
+        if (firing && c.answers && !c.rush) return false;
         if (t >= c.flip) {
             c.flip = t + 220 + roll(230);
             c.side = -c.side;
-            c.angle = (c.answers ? 14.f : 26.f) + float(roll(14));
+            c.angle = (c.answers || (c.rush && since > kNerve) ? 12.f : 26.f) + float(roll(14));
         }
         Point to = leg(me, goal, c.side * c.angle, std::min(70.f, left));
         if (!open(me, to)) {

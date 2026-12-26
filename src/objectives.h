@@ -30,6 +30,7 @@ struct Plan {
     Goal goals[maxGoals]{};
     int count = 0; // zero when the battle has only its stock objective
     bool hold = false; // the main objective is NATO's own ground
+    bool push = false; // a hold against a full attack: it takes more to win, and the line can break
     int main() const {
         for (int i = 0; i < count; ++i) if (goals[i].kind == Kind::Main) return i;
         return -1;
@@ -194,6 +195,24 @@ inline int gained(const Plan& p, const Progress& done) {
 // The main objective is taken when no enemy vehicle is left in the circle and half of the main
 // force is destroyed. Extra garrisons don't count, or a second objective would delay the win.
 inline bool mainTaken(int inside, int dead, int total) { return total > 0 && !inside && dead * 2 >= total; }
+// A full attack comes in waves, and half of it is dead before the second one arrives. It is beaten
+// at 70%, or at half once it has had time to get here: a few stragglers must not hold up the win.
+inline constexpr int beatenShare = 70, spentAfter = 900; // percent, seconds
+inline bool attackBeaten(int inside, int dead, int total, int seconds) {
+    return mainTaken(inside, dead, total) && (dead * 100 >= total * beatenShare || seconds >= spentAfter);
+}
+// The line breaks when enemy vehicles stay in the circle and half of our side is gone.
+struct Line {
+    enum State { Holds, Breaking, Broken };
+    static constexpr int breach = 3, seconds = 30;
+    int since = -1, ours = 0; // when it began to break, and the most vehicles we had
+    State update(int second, int inside, int alive) {
+        ours = std::max(ours, alive);
+        if (inside < breach || alive * 2 > ours) { since = -1; return Holds; }
+        if (since < 0) since = second;
+        return second - since >= seconds ? Broken : Breaking;
+    }
+};
 
 // Runtime, objectives.cpp.
 inline Plan planned;

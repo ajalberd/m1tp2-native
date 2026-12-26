@@ -100,6 +100,10 @@ inline float weave(int now, uint32_t id, float size) {
 // With a missile ready it mostly uses that. While the crew readies the next one, or a mate guides his, it goes in with
 // rockets and the gun.
 constexpr int kMissileGap = 1600; // ticks from one launch to the next
+// In a big attack on a line without anti-aircraft vehicles the crews press on: the next missile comes sooner, and it
+// takes more than a few shots from tank guns to turn them away.
+constexpr int kBoldGap = 900, kBoldNerve = 3;
+inline bool givesWay(bool shotAt, bool bold, int alarms) { return shotAt && (!bold || alarms > kBoldNerve); }
 // At night a Mi-24 has no use for a missile it cannot steer onto anything. It puts rockets on the last flash.
 inline bool runsIn(bool missile, bool guns, bool armored, bool mateGuides, int roll) {
     if (!guns) return false;

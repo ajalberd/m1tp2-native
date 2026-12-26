@@ -967,6 +967,12 @@ static bool Defending(const DirectorOpOffer& sel, const dynamic::ActiveMission* 
     return sel.opKind == 6 || sel.opKind == 9;
 }
 
+// Platoons beside the player's own. On a hold from Medium up the line is thinner, or the enemy
+// never gets near it.
+static int MaxAttached(const DirectorOpOffer& sel, const dynamic::ActiveMission* dynM) {
+    return dynM && dynM->gx > 0 && dynM->opKind == 2 && sel.difficulty >= OP_DIFF_MEDIUM ? 2 : 3;
+}
+
 // Battle file headings: zero faces north (-Z) and positive turns west.
 static int HeadingTo(double dx, double dz) {
     return (360 + int(std::lround(std::atan2(-dx, -dz) * 57.29577951))) % 360;
@@ -1524,6 +1530,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     air.fuelShort = enemyFuelShort;
     air.runwayShort = air.natoPatrols = hasAirbaseCtrl;
     air.stockPid = g_parsed.firstRedAirPid;
+    air.dark = g_parsed.wx >= 8 && g_parsed.wx <= 10;
     if (g_parsed.wx == 11) air.weather = FlightWeather::Storm;
     else if ((g_parsed.wx == 4 || g_parsed.wx == 5) && !IsDesertWorld(g_parsed.world))
         air.weather = FlightWeather::Overcast;
@@ -1596,7 +1603,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         std::snprintf(o.posture, sizeof o.posture, "SEAD");
         std::snprintf(o.title, sizeof o.title, "Destroy the SA-3 battery");
         std::snprintf(o.landmark, sizeof o.landmark, "SA-3 site");
-        std::snprintf(o.hvts, sizeof o.hvts, "5 SA-3 launchers, P-15 radar, ZPU-23, BMP-2s, %s reserve", resTankName);
+        std::snprintf(o.hvts, sizeof o.hvts, "SA-3 launchers, P-15 radar, ZPU-23, BMP-2s, %s reserve", resTankName);
         std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Assigned fire support" : "M109A6 artillery");
         std::snprintf(o.supportNote, sizeof o.supportNote, "Assigned fire support and M109A6 artillery");
         std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to clear the skies for %d battles. 60%% of targets lets helicopters in", shapeDur);
@@ -1622,7 +1629,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         std::snprintf(o.posture, sizeof o.posture, "DEEP RAID");
         std::snprintf(o.title, sizeof o.title, "Destroy the missile depot");
         std::snprintf(o.landmark, sizeof o.landmark, "Missile depot");
-        std::snprintf(o.hvts, sizeof o.hvts, "4 missile launchers, 5 %s, BMP-2s, ZPU-23, infantry", mlrsName);
+        std::snprintf(o.hvts, sizeof o.hvts, "Missile launchers, %s, BMP-2s, ZPU-23, infantry", mlrsName);
         std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Assigned fire support" : "M270 MLRS");
         std::snprintf(o.supportNote, sizeof o.supportNote, "Assigned fire support and M270 MLRS");
         std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to silence enemy artillery and delay reserves for %d battles", shapeDur);
@@ -1648,7 +1655,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
         std::snprintf(o.posture, sizeof o.posture, "INTERDICTION");
         std::snprintf(o.title, sizeof o.title, "Destroy the fuel depot");
         std::snprintf(o.landmark, sizeof o.landmark, "Fuel complex");
-        std::snprintf(o.hvts, sizeof o.hvts, "5 fuel trucks, 5 supply trucks, ZPU-23, infantry");
+        std::snprintf(o.hvts, sizeof o.hvts, "Fuel and supply trucks, ZPU-23, infantry");
         std::snprintf(o.allies, sizeof o.allies, "%s", g_parsed.hasBlueArty ? "Assigned fire support" : "M109A6 artillery");
         std::snprintf(o.supportNote, sizeof o.supportNote, "Assigned fire support and DPICM artillery");
         std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win for weaker enemy armor and fewer flights for %d battles", shapeDur);
@@ -1696,7 +1703,7 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
             std::snprintf(o.posture, sizeof o.posture, "COALITION");
             std::snprintf(o.title, sizeof o.title, "Coalition breakthrough");
             std::snprintf(o.landmark, sizeof o.landmark, "Fortified line");
-            std::snprintf(o.hvts, sizeof o.hvts, "Enemy tanks, 5 SA-3 launchers, P-15 radar, %s reserve", resTankName);
+            std::snprintf(o.hvts, sizeof o.hvts, "Enemy tanks, SA-3 launchers, P-15 radar, %s reserve", resTankName);
             std::snprintf(o.allies, sizeof o.allies, "%s",
                           o.useGermanCoalition ? "Leopard 2A5 and Marder II" : "Challenger II and Warrior II");
             std::snprintf(o.rewardNote, sizeof o.rewardNote, "Win to advance the front and suppress the SAMs for 2 battles");
@@ -2493,7 +2500,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         injectLines.push_back(buf);
     };
 
-    const int delaySec = artyDisrupted ? 420 : (sel.difficulty == OP_DIFF_HARD ? 150 : 210);
+    // On a hold the second wave comes right behind the first, unless its tanks wait for fuel.
+    const int delaySec = defending ? (sel.difficulty == OP_DIFF_HARD ? 45 : sel.difficulty == OP_DIFF_MEDIUM ? 60 : 210) + (fuelDegraded ? 120 : 0)
+                                   : artyDisrupted ? 420 : (sel.difficulty == OP_DIFF_HARD ? 150 : 210);
     char delayCmd[64];
     std::snprintf(delayCmd, sizeof delayCmd, "ORDER_WPT_SETDELAYTIME: %d", delaySec);
     // Native delay applies on arrival at the selected waypoint. Give the
@@ -2617,7 +2626,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         }
         int ax,az;
         if (approach(43,5,ax,az))
-            addReserve(reserveTankPid,ax,az,2,20,delaySec+90);
+            addReserve(reserveTankPid,ax,az,2,20,delaySec+(hasDynMission ? 30 : 90));
         if (!artyDisrupted && approach(48,-6,ax,az))
             addPlt(mlrsPid,ax,az,attackHeading,9,ax,az,2,21);
         if (!battle.hasBlueArty) addOffMapSupport(85, 2);
@@ -2627,6 +2636,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     // The other objectives. Each has its own garrison, and from Medium a platoon that comes
     // to its aid later, so a quick push meets fewer defenders.
     objectives::planned = layout.goals;
+    objectives::planned.push = layout.goals.hold && hasDynMission && sel.difficulty >= OP_DIFF_MEDIUM;
     std::vector<std::pair<int, int>> placedInf;
     int siteCount = 0;
     for (int i = 0; i < layout.goals.count; ++i) {
@@ -2754,17 +2764,20 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     };
     int flankers = 0;
     if (defending && hasDynMission) {
-        const int extra = strongpoint::echelon(sel.difficulty);
+        int extra = strongpoint::echelon(sel.difficulty);
+        if (char text[16]; campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_EXTRA",text,sizeof text))
+            extra = std::clamp(std::atoi(text),0,6);
+        static constexpr int kSlots[] = {16, 17, 18, 19, 11, 10};
         for (int i = 0; i < extra; ++i) {
             const int pid = i == 2 ? 51 : reserveTankPid; // BTR-90s: wheels, missiles and a squad each
             int ax, az;
             if (i < 2) {
                 if (approach(holdAttack + 1, i * openFlank * 13, ax, az))
-                    addPlt(pid, ax, az, attackHeading, 6, finalBlueX, finalBlueZ, 2, 16 + i, "LOGIC: LOGIC_TANK_ASSAULT");
+                    addPlt(pid, ax, az, attackHeading, 6, finalBlueX, finalBlueZ, 2, kSlots[i], "LOGIC: LOGIC_TANK_ASSAULT");
             } else if (flank(flankers, ax, az)) {
                 if (i == 2) {
                     // No staging. They race wide of the line and turn in from its side.
-                    addPlt(pid, ax, az, attackHeading, 0, ax, az, 2, 16 + i,
+                    addPlt(pid, ax, az, attackHeading, 0, ax, az, 2, kSlots[i],
                            "ORDER_MODE_WAYPT:", "ORDER_ADV_FAST:", "ORDER_TRVL_ENGAGE:");
                     const float side = (ax - finalBlueX) * dirZ - (az - finalBlueZ) * dirX > 0 ? 1.f : -1.f;
                     const int wx = ClampGrid(finalBlueX + int(std::lround(dirX * 5 + dirZ * side * 19)));
@@ -2774,10 +2787,16 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                     injectLines.push_back("ADDWAYPT: " + std::to_string(finalBlueX) + " " + std::to_string(finalBlueZ));
                     injectLines.push_back("ORDER_WPT_CURRENT: 1");
                 } else {
-                    addReserve(pid, ax, az, 2, 16 + i, delaySec / 2 + i * 45);
+                    addReserve(pid, ax, az, 2, kSlots[i], delaySec + (i - 3) * 30);
                 }
                 ++flankers;
             }
+        }
+        // Scouts in BRDMs race ahead of the tanks, straight at the line.
+        if (int ax, az; sel.difficulty > OP_DIFF_EASY && approach(holdAttack, -openFlank * 7, ax, az)) {
+            addPlt(60, ax, az, attackHeading, 6, ax, az, 2, 22, "ORDER_MODE_WAYPT:", "ORDER_ADV_FAST:", "ORDER_TRVL_ENGAGE:");
+            injectLines.push_back("ADDWAYPT: " + std::to_string(finalBlueX) + " " + std::to_string(finalBlueZ));
+            injectLines.push_back("ORDER_WPT_CURRENT: 1");
         }
         LogPrintf("[DIRECTOR] Hold: %d extra platoon(s), %d on a flank\n", extra, flankers);
     }
@@ -2848,7 +2867,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (useCustomRequisition && g_board.reqCount > 0) {
         static constexpr int kFlankOff[3][2] = {{4, -2}, {-4, -2}, {0, -4}};
         int form = defending ? 6 : 0; // line/defense vs column/wedge
-        for (int ri = 0; ri < g_board.reqCount && ri < 3; ++ri) {
+        for (int ri = 0; ri < g_board.reqCount && ri < MaxAttached(sel, hasDynMission ? &dynMission : nullptr); ++ri) {
             int pid = g_board.reqPids[ri];
             if (pid <= 0) continue;
             int ax = clampInMapX(finalBlueX + kFlankOff[ri][0]);
@@ -2876,7 +2895,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (adds == 1) addAirSupport(ServiceHeliPid(snap.serviceBranch, hasAirbaseCtrl), 1);
         if (adds == 2) addAirSupport(ServiceFixedWingPid(snap.serviceBranch), 2);
     }
-    if (flight.pid) addRedAirSupport(flight.pid);
+    if (flight.pid) for (int i = 0; i < flight.flights; ++i) addRedAirSupport(flight.pid);
     const bool reconBought = hasDynMission && dynMission.intel >= dynamic::spending::kReconIntel;
     if ((hasReconIntel || reconBought) && !battle.hasBlueUav) {
         addOffMapSupport(91, 2); // Friendly Recon UAV
@@ -2946,6 +2965,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     const int fuelTrimQuota = (fuelDegraded && sel.difficulty == OP_DIFF_HARD) ? 1 : 0;
     int reconTrimQuota = hasReconIntel ? 1 : 0;
     bool skippingOrderLines = false;
+    int stockAllies = 0;
 
     for (const auto& origLine : battle.lines) {
         if ((g_board.isDefense || defending) && origLine.rfind("OBJECTIVE: RED",0)==0) continue;
@@ -3015,6 +3035,12 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             if (nRead >= 1 && IsBluePlatoonId(pid)) {
                 // Keep player's own platoon (pid==0 or slot==0); strip stock random attached Blue platoons
                 if (useCustomRequisition && pid != 0 && pslot != 0) {
+                    skippingOrderLines = true;
+                    continue;
+                }
+                // The tank platoon added on a hold counts as one of the attached ones.
+                if (pid != 0 && pslot != 0 && defending && effectiveOpKind == 6 &&
+                    ++stockAllies >= MaxAttached(sel, hasDynMission ? &dynMission : nullptr)) {
                     skippingOrderLines = true;
                     continue;
                 }
@@ -3168,8 +3194,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     g_activeFlight = flight;
     g_airLosses = {};
     g_seenAircraft = 0;
-    LogPrintf("[DIRECTOR] Air assignment: enemy=%s pid=%d NATO policy=%d weather=%d fuelShort=%d runwayShort=%d patrols=%d wing=%d/%d\n",
-              flight.name(), flight.pid, sel.airPolicy, int(g_board.air.weather), g_board.air.fuelShort,
+    LogPrintf("[DIRECTOR] Air assignment: enemy=%s pid=%d x%d NATO policy=%d weather=%d fuelShort=%d runwayShort=%d patrols=%d wing=%d/%d\n",
+              flight.name(), flight.pid, flight.flights, sel.airPolicy, int(g_board.air.weather), g_board.air.fuelShort,
               g_board.air.runwayShort, g_board.air.natoPatrols, ts.wing.helicopters, ts.wing.jets);
     g_activeDefenseBoard = g_board.isDefense;
 
@@ -3602,10 +3628,12 @@ void CampaignDirectorTick3D() {
     LeaveCriticalSection(&g_dirLock);
 }
 
+static void LimitRequisitionLocked();
 void CampaignDirectorGetBoard(DirectorBoardState& out) {
     EnsureLock();
     EnterCriticalSection(&g_dirLock);
     if (g_board.ready) UpdateAirfields(g_board.air); // Control may change during rest.
+    LimitRequisitionLocked();
     out = g_board;
     LeaveCriticalSection(&g_dirLock);
 }
@@ -3794,6 +3822,19 @@ static int DynamicCityReqBonus() {
            int(slot.ledger.isShort(dynamic::Side::Blue));
 }
 
+// The limit follows the mission on the map, so a list made for another mission may have to shrink.
+static void LimitRequisitionLocked() {
+    if (!g_board.ready || g_board.offerCount <= 0) return;
+    dynamic::ActiveMission mission{};
+    const bool has = g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::activeMission(mission);
+    g_board.reqMax = MaxAttached(g_board.offers[std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1)], has ? &mission : nullptr);
+    if (g_board.reqCount <= g_board.reqMax) return;
+    while (g_board.reqCount > g_board.reqMax)
+        g_board.reqSpent = std::max(0, g_board.reqSpent - RequisitionUnitCost(g_board.reqPids[--g_board.reqCount]));
+    g_battleDirty = true;
+    SyncRequisitionSummaryLocked();
+}
+
 static void RefreshRequisitionBudgetLocked() {
     const DirectorOpOffer& sel = g_board.offers[std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1)];
     g_board.reqBudget = ((sel.opKind == 5) ? 8
@@ -3806,6 +3847,7 @@ static void ApplyRequisitionPresetLocked(int presetIdx) {
     int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
     const DirectorOpOffer& sel = g_board.offers[idx];
     RefreshRequisitionBudgetLocked();
+    LimitRequisitionLocked();
     g_board.reqPresetIdx = presetIdx;
     g_board.reqCount = 0;
     g_board.reqSpent = 0;
@@ -3820,7 +3862,7 @@ static void ApplyRequisitionPresetLocked(int presetIdx) {
 
     auto addUnit = [&](int pid) {
         int c = RequisitionUnitCost(pid);
-        if (g_board.reqCount < 3 && g_board.reqSpent + c <= g_board.reqBudget) {
+        if (g_board.reqCount < g_board.reqMax && g_board.reqSpent + c <= g_board.reqBudget) {
             g_board.reqPids[g_board.reqCount++] = pid;
             g_board.reqSpent += c;
         }
@@ -3891,7 +3933,7 @@ void CampaignDirectorAdjustRequisitionUnit(int pid, int delta) {
             if (g_cfg.campaignMode == CAMPAIGN_DYNAMIC && dynamic::current(slot) && slot.worldInitialized)
                 limit += dynamic::spending::extraBudget(slot.economy.commandPoints -
                                                          dynamic::spending::supportCost(g_board.support));
-            if (g_board.reqCount < 3 && g_board.reqSpent + cost <= limit) {
+            if (g_board.reqCount < g_board.reqMax && g_board.reqSpent + cost <= limit) {
                 g_board.reqPids[g_board.reqCount++] = pid;
                 g_board.reqSpent += cost;
                 g_battleDirty = true;
@@ -4217,7 +4259,8 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
         alliesClean.c_str(), reconStatus,
         supClean.c_str(),
         sumClean.c_str(), goalLines.c_str(),
-        flight.pid ? "Expect enemy aircraft. Keep air defense close."
+        flight.pid && !flight.jets() && dynHold ? "Expect attack helicopters. Without air defense on the line they will press their attack."
+            : flight.pid ? "Expect enemy aircraft. Keep air defense close."
             : isDefenseOrder ? (th.artyDisruptedTurns > 0 || sel.difficulty == OP_DIFF_EASY
                 ? "Keep the enemy out of the objective. A second wave will follow."
                 : "Expect shelling and smoke, fast BTRs on a flank and then a second wave. Fire, then move before the shells land.")

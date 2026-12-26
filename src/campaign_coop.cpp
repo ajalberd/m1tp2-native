@@ -393,7 +393,7 @@ bool planSelected() {
             CampaignDirectorGetBoard(board);
         }
         std::sort(units,units+count,[](const auto& a,const auto& b) { return a.cost>b.cost; });
-        for (int i=0;i<count*3 && board.reqCount<3;++i) {
+        for (int i=0;i<count*3 && board.reqCount<board.reqMax;++i) {
             CampaignDirectorAdjustRequisitionUnit(units[i/3].pid,1);
             CampaignDirectorGetBoard(board);
             if (!slot.lastBattles && board.reqSpent>board.reqBudget+1) { // leave the CP for the ammunition truck

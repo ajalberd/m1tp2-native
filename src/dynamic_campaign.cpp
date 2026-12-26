@@ -195,8 +195,8 @@ void drawStrategicMapCanvas(const DynamicCampaignSlot& s, float height) {
                     sectorOwnerName(sec.owner), sec.control, sec.fortified, sec.damage);
         if (bi >= 0) ImGui::TextColored({0.55f, 0.80f, 1.0f, 1.0f}, "NATO: %s (%d/%d)",
                                         s.formations[bi].name, s.formations[bi].totalAlive(), s.formations[bi].totalMax());
-        if (ri >= 0) ImGui::TextColored({1.0f, 0.55f, 0.50f, 1.0f}, "OPFOR: %s (%d/%d)",
-                                        s.formations[ri].name, s.formations[ri].totalAlive(), s.formations[ri].totalMax());
+        if (ri >= 0) ImGui::TextColored({1.0f, 0.55f, 0.50f, 1.0f}, "OPFOR: %s (%s)",
+                                        s.formations[ri].name, strengthWord(s.formations[ri].totalAlive(), s.formations[ri].totalMax()));
         ImGui::EndTooltip();
     }
 }
@@ -842,9 +842,9 @@ void draw() {
             if (!m.valid) continue;
             int hoursLeft = isFinale(m) ? 0 : std::max(0, int(m.expiresAtTick) * StrategicClock::kTickHours - s.clock.totalHours());
             char label[128];
-            std::snprintf(label, sizeof label, "[%s] %s  (~%d veh, %d%% intel, %dh left)##dm%d",
+            std::snprintf(label, sizeof label, "[%s] %s  (%d%% intel, %dh left)##dm%d",
                           m.priority == 2 ? "CRIT" : m.priority == 1 ? "OPS" : "LOW",
-                          m.title, m.estimatedEnemy, m.intelConfidence, hoursLeft, i);
+                          m.title, m.intelConfidence, hoursLeft, i);
             if (ImGui::Selectable(label, s.selectedMission == i)) selectMission(i);
             ImGui::TextDisabled("   Reward: +%d CP  |  %s", m.rewardCp, m.consequence);
         }

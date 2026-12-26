@@ -977,7 +977,7 @@ int Map::overlay(bool hovered, bool click) {
         char metaL[64], metaR[64];
         const char* kindText =
             (sec.kind == int(SectorKind::City) && sec.value >= 3) ? "Major City" : sectorKindName(sec.kind);
-        if (sec.fortified) std::snprintf(metaL, sizeof metaL, "%s  ·  Dug in %d/3", kindText, sec.fortified);
+        if (sec.fortified) std::snprintf(metaL, sizeof metaL, "%s  ·  %s", kindText, fortWord(sec.fortified));
         else std::snprintf(metaL, sizeof metaL, "%s", kindText);
         if (sec.damage > 0)
             std::snprintf(metaR, sizeof metaR, "Grid %04d %04d  ·  Dmg %d%%", sec.gx, sec.gz, sec.damage);
@@ -1565,7 +1565,7 @@ static void drawStrongpoints(ImDrawList* dl, const BattleLayoutPreview& L, Proje
             if (k < d.nets) for (int h = -1; h <= 1; ++h) dl->AddLine(at(-55, h * 40.f - 15), at(55, h * 40.f + 15), alpha(enemy, 190), 1.2f);
         }
         char label[48];
-        std::snprintf(label, sizeof label, "%d %s%s", d.bays, d.tanks ? "TANKS" : "IFV", d.nets ? " NETTED" : " DUG IN");
+        std::snprintf(label, sizeof label, "%s%s", d.tanks ? "TANKS" : "IFV", d.nets ? " NETTED" : " DUG IN");
         place(toPx(d.x * .001f, d.z * .001f), pxPerKm * (.09f * d.bays + .06f) + 6, label, enemy, paleRed);
     }
 }
@@ -1769,8 +1769,8 @@ void drawTactical(const Input& in, const BattleLayoutPreview& L, int theme, View
             std::snprintf(redLbl, sizeof redLbl, "%s: %s (%d%%)",
                           L.enemyFormation, estBuf, L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
         else
-            std::snprintf(redLbl, sizeof redLbl, "%s  ~%d veh (%d%%)",
-                          L.enemyFormation, L.estEnemyVehicles > 0 ? L.estEnemyVehicles : 20,
+            std::snprintf(redLbl, sizeof redLbl, "%s (%d%%)",
+                          L.enemyFormation,
                           L.intelConfidencePct > 0 ? L.intelConfidencePct : 75);
     } else
         std::snprintf(redLbl, sizeof redLbl, "OPFOR EST. ZONE");

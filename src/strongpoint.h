@@ -7,9 +7,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <utility>
 
 namespace m1::strongpoint {
+// Only a recon flight brings back exact numbers.
+inline constexpr int exactIntel = 95;
+inline std::string dugInText(int n,const char* what,int intel) {
+    return (intel>=exactIntel ? std::to_string(n) : n<=3 ? "A few" : "Several")+" "+what+" dug in";
+}
 // A manned trench with a bunker at one or both ends, facing the attacker.
 struct Post {
     float x = 0, z = 0;     // world metres, middle of the trench
@@ -120,10 +126,10 @@ struct Plan {
         if (!bays && !held) return;
         if (intel<knownIntel) { std::snprintf(out,cap,bays ? friendly ? "Dug-in armor suspected ahead of your line" : "Dug-in armor suspected near the objective" : "Trenches may be manned"); return; }
         int n = 0;
-        if (bays) n = std::snprintf(out,cap,"%d %s dug in",bays,tanks ? "tanks" : "vehicles");
-        if (nets) n += std::snprintf(out+n,cap-n,nets==bays ? " under nets" : ", %d under nets",nets);
+        if (bays) n = std::snprintf(out,cap,"%s",dugInText(bays,tanks ? "tanks" : "vehicles",intel).c_str());
+        if (nets) n += std::snprintf(out+n,cap-n,nets==bays ? " under nets" : ", some under nets");
         if (bays && friendly) n += std::snprintf(out+n,cap-n," ahead of your line");
-        if (held) std::snprintf(out+n,cap-n,"%s%d manned trench%s",n ? ", " : "",held,held==1 ? "" : "es");
+        if (held) std::snprintf(out+n,cap-n,n ? ", manned trenches" : "Manned trenches");
     }
     // Text for the briefing and the overview. Weak intel hides the weapons.
     void describe(char* out,size_t cap,int intel) const {
@@ -137,7 +143,8 @@ struct Plan {
         int at = 0;
         for (int i=0;i<count;i++) at += posts[i].at;
         const char* s = count==1 ? "" : "s";
-        if (intel<knownIntel) std::snprintf(out,cap,"%d suspected strongpoint%s on the approach",count,s);
+        if (intel<knownIntel) std::snprintf(out,cap,"Suspected strongpoint%s on the approach",s);
+        else if (intel<exactIntel) std::snprintf(out,cap,"%s with MG%s bunkers",count==1 ? "A strongpoint" : "A few strongpoints",at ? " and AT" : "");
         else if (!at) std::snprintf(out,cap,"%d strongpoint%s: trench, %d MG bunker%s",count,s,count,s);
         else std::snprintf(out,cap,"%d strongpoint%s: trench%s, %d MG and %d AT bunker%s",count,s,
                            count==1?"":"es",count,at,at==1?"":"s");

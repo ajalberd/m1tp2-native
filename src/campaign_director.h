@@ -107,6 +107,7 @@ struct DirectorBoardState {
     int  reqSpent = 0;
     int  reqCount = 0;
     int  reqPids[3] = {};
+    int  reqMax = 3;        // platoons, 2 on a hold from Medium up
 };
 
 struct DirectorOpInfo {

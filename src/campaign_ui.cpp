@@ -371,8 +371,8 @@ void Screen::header(Box b, int& style, int& zoom) {
                 statsInHeader = true;
                 statsInHeader = face.body->CalcTextSizeA(.86f * e * (theme == Terminal || theme == Classic1998 ? 1 : 1.08f),
                                                          FLT_MAX, 0, resources().c_str()).x <= stW;
-                std::string airWing = fmt(stW >= 13.f * e ? "Enemy air   %d helos, %d jets" : "%d helos, %d jets",
-                                          board.air.wing.helicopters, board.air.wing.jets);
+                std::string airWing = fmt(stW >= 13.f * e ? "Enemy air   %s helos, %s jets" : "%s helos, %s jets",
+                                          countWord(board.air.wing.helicopters), countWord(board.air.wing.jets));
                 if (board.air.runwayShort && stW >= 19.f * e) airWing += " (delayed)";
                 if (board.air.natoPatrols && stW >= 19.f * e) airWing += "   ·   NATO patrols up";
                 if (statsInHeader) resourceLine({statStart, b.y + .44f * e, stW, 1.55f * e}, p.ink, .92f, 1);
@@ -506,13 +506,14 @@ void Screen::map(Box b) {
         if (hover) {
             std::string tip = fmt("%s   /   %s\n%s    NATO control %d%%", sec.name, sectorKindName(sec.kind),
                                   sectorOwnerName(sec.owner), sec.control);
-            if (sec.fortified) tip += fmt("\nDug in %d/3", sec.fortified);
+            if (sec.fortified) tip += fmt("\n%s", fortWord(sec.fortified));
             if (sec.damage) tip += fmt("\nInfrastructure damage %d%%", sec.damage);
             for (Side side : {Side::Blue, Side::Red}) {
                 int f = pickMissionFormation(s->formations, side, sec.front);
                 if (f >= 0) {
                     const auto& unit = s->formations[f];
-                    tip += fmt("\n%s   %d/%d", unit.name, unit.totalAlive(), unit.totalMax());
+                    if (side == Side::Blue || s->economy.intelAccuracy >= kExactIntel) tip += fmt("\n%s   %d/%d", unit.name, unit.totalAlive(), unit.totalMax());
+                    else tip += fmt("\n%s   %s", unit.name, strengthWord(unit.totalAlive(), unit.totalMax()));
                 }
             }
             if (corridor >= 0) tip += fmt("\nSelect %s", s->missions[corridor].title);
@@ -638,7 +639,7 @@ void Screen::missions(Box b) {
                               ? int(s->sectors[s->missions[i].sectorIdx].fortified) : 0;
         label({x, top, w * .62f, row},
               fmt("%02d   %s  /  %s%s", i + 1, priority, missionPostureLabel(s->missions[i].opKind),
-                  dugIn ? fmt("  /  DUG IN %d/3", dugIn).c_str() : ""),
+                  dugIn ? dugIn >= 3 ? "  /  HEAVILY DUG IN" : dugIn == 2 ? "  /  WELL DUG IN" : "  /  LIGHTLY DUG IN" : ""),
               tint, .92f, true);
         const auto& m = s->missions[i];
         int remaining = std::max(0, m.expiresAtTick * StrategicClock::kTickHours - s->clock.totalHours());
@@ -655,7 +656,7 @@ void Screen::missions(Box b) {
             formatForceEstimate(s->formations[m.redFormation], m.intelConfidence, estBuf, sizeof estBuf, true);
         label({x, top + row * 2.14f, titleW, row},
               estBuf[0] ? showUnits ? std::string(estBuf) : fmt("%s  /  %d%% NATO", estBuf, secCtrl)
-                        : fmt("Est. %d veh  /  %d%% NATO  /  %d%% intel", m.estimatedEnemy, secCtrl, m.intelConfidence),
+                        : fmt("%d%% NATO  /  %d%% intel", secCtrl, m.intelConfidence),
               p.muted);
         if (showUnits) {
             label({x + w * .58f, top + row, w * .42f, row * 1.14f}, s->formations[m.blueFormation].name, p.blue,
@@ -864,8 +865,8 @@ void Screen::details(Box b) {
         const int used = std::max(0, board.reqSpent - board.reqBudget);
         if (board.useStockAllies) text(p.accent, "Random attachments");
         else
-            text(p.accent, fmt("Task force   %d / %d pts (%d free)   %d / 3 platoons",
-                               board.reqSpent, board.reqBudget + extra, board.reqBudget, board.reqCount));
+            text(p.accent, fmt("Task force   %d / %d pts (%d free)   %d / %d platoons",
+                               board.reqSpent, board.reqBudget + extra, board.reqBudget, board.reqCount, board.reqMax));
         const char* presets[] = {"Balanced", "Armor", "AA / AT", "Random"};
         for (int i = 0; i < 4; ++i) {
             if (i && ImGui::GetContentRegionAvail().x > 0 &&
@@ -893,7 +894,7 @@ void Screen::details(Box b) {
                     int n = std::count(board.reqPids, board.reqPids + board.reqCount, unit.pid);
                     const int over = std::max(0, board.reqSpent + unit.cost - board.reqBudget);
                     const int cp = (over - used) * spending::kCpPerPoint;
-                    bool add = board.reqCount < 3 && over <= extra;
+                    bool add = board.reqCount < board.reqMax && over <= extra;
                     ImGui::TableNextColumn();
                     ImGui::PushID(unit.pid);
                     ImGui::PushStyleColor(ImGuiCol_Text, add && cp ? p.gold : n ? p.accent : add ? p.ink : p.muted);
@@ -916,7 +917,7 @@ void Screen::details(Box b) {
                     }
                     auto tip = fmt("%s   /   %s\n%d %s, %d attached", unit.label, unit.role, unit.cost,
                                    unit.cost == 1 ? "point" : "points", n);
-                    if (board.reqCount < 3 && cp)
+                    if (board.reqCount < board.reqMax && cp)
                         tip += over > spending::kMaxExtra ? "\nExceeds the extra budget limit."
                              : fmt("\nAdding costs %d CP (%d CP total).", cp, over * spending::kCpPerPoint);
                     tooltip(tip);
@@ -955,6 +956,7 @@ void Screen::details(Box b) {
             const int adds = board.coverAdds(o.difficulty);
             const auto threat = board.air.plan(o.difficulty, m.sectorIdx, m.opKind == 2);
             std::string cover = threat.pid ? fmt("Keeps %s away", threat.name()) : "";
+            if (threat.pid) cover[6] = char(std::tolower(cover[6]));
             if (adds) cover += fmt(threat.pid ? ", %s join you" : "Attack %s join you", adds == 1 ? "helicopters" : "jets");
             if (offer("Air cover", spending::kAirCoverCp, board.support & spending::AirCover,
                       cover.empty() ? board.air.weather == FlightWeather::Storm ? "Storm. Nothing can fly"
@@ -1283,7 +1285,7 @@ void Screen::details(Box b) {
                 plan->line.describeCover(line, sizeof line, plan->intel());
                 if (line[0]) add(Enemy, p.red, line);
             } else if (attack) {
-                if (sec.fortified) add(Enemy, p.red, fmt("Dug in %d/3", sec.fortified));
+                if (sec.fortified) add(Enemy, p.red, fortWord(sec.fortified));
             } else {
                 const auto* goals = plan && plan->goals.count ? &plan->goals : nullptr;
                 add(Goals, p.gold, goals ? fmt("Objective 1: Hold %s", sec.name) : fmt("Hold %s", sec.name));
@@ -1301,11 +1303,11 @@ void Screen::details(Box b) {
                     bool tanks;
                     plan->line.armor(bays, nets, tanks);
                     add(Enemy, p.red, fmt("%s is hostile", goals->goals[1].name), plan->intel() < strongpoint::Plan::knownIntel ? "strength unknown" :
-                        fmt("%d %s dug in", bays, tanks ? "tanks" : "IFVs"));
+                        strongpoint::dugInText(bays, tanks ? "tanks" : "IFVs", plan->intel()));
                 }
                 if (o.difficulty > OP_DIFF_EASY) {
                     if (!t.artyDisruptedTurns) add(Enemy, p.red, "Artillery on your line. Shoot and move");
-                    add(Enemy, p.red, "BTRs on a flank, then a second wave");
+                    add(Enemy, p.red, "BRDMs ahead, BTRs on a flank, then a second wave");
                 }
             }
             if (sec.damage) add(Situation, p.muted, fmt("Sector damage: %d%%", sec.damage));
@@ -1420,14 +1422,14 @@ void Screen::intel(Box b) {
         const int turns = s->theater.fuelDegradedTurns;
         if (turns) line(p.ink, fmt("Your raid leaves the enemy short of fuel for %d more %s.", turns, turns == 1 ? "battle" : "battles"));
         else if (s->fuelShort(Side::Red)) line(p.ink, "The enemy is short of fuel.");
-        else if (daily <= -3) line(p.ink, fmt("The enemy burns about %d%% a day more than it gets.", (1 - daily) / 3 * 3));
+        else if (daily <= -3) line(p.ink, daily <= -9 ? "The enemy burns far more fuel than it gets." : "The enemy burns more fuel than it gets.");
         else line(p.ink, "The enemy gets the fuel it needs. Take its fuel sites or raid them.");
         if (s->fuelShort(Side::Blue)) line(warn, "NATO is short too.");
         note = "Below the dashed line refits slow down and fewer vehicles and aircraft turn up.";
     } else if (measure == Vehicles) {
         const float ours = value(now, 0), gap = enemy(now).mid - ours;
         const int share = int(std::lround(std::abs(gap) * 20 / std::max(1.f, std::min(ours, ours + gap)))) * 5;
-        line(p.ink, share < 10 ? "The two sides are about even." : fmt("%s has about %d%% more vehicles.", gap > 0 ? "The enemy" : "NATO", share));
+        line(p.ink, share < 10 ? "The two sides are about even." : fmt("%s has %s vehicles.", gap > 0 ? "The enemy" : "NATO", share < 25 ? "slightly more" : share < 60 ? "more" : "far more"));
         note = "Tanks and carriers, reserves included.";
     } else if (measure == Supply) {
         const float ours = value(now, 0), gap = enemy(now).mid - ours;
@@ -1470,7 +1472,8 @@ void Screen::intel(Box b) {
             std::string count = !f.totalAlive() ? "destroyed" : measure == Vehicles ? fmt("%d of %d", n, full) : fmt("%d%%", n);
             if (red && f.totalAlive()) {
                 n = std::max(1, int(std::lround(estimate(float(n), float(full), s->economy.intelAccuracy, key + 97u * uint32_t(i + 1), now.tick).mid)));
-                count = s->economy.intelAccuracy >= 98 ? count : measure == Vehicles ? fmt("about %d of %d", n, full) : fmt("about %d%%", n);
+                if (s->economy.intelAccuracy < kExactIntel)
+                    count = measure == Vehicles ? strengthWord(n, full) : n >= 55 ? "supplied" : n >= 25 ? "low" : "very low";
             }
             cols[red ? 2 : 0].push_back({f.name, count});
         }
@@ -2241,7 +2244,8 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
             Formation const* unit = nullptr;
             for (const auto& f : st.formations)
                 if (f.valid && f.side == uint8_t(Side::Red) && !std::strcmp(f.name, rep->redName)) unit = &f;
-            std::string text = fmt("%s is down to %d of %d vehicles", enemy, rep->redAlive, rep->redMax);
+            std::string text = fmt("%s lost %d %s and is %s", enemy, rep->redLosses, plural(rep->redLosses, "vehicle", "vehicles"),
+                                   strengthWord(rep->redAlive, rep->redMax));
             if (!rep->redAlive) text = fmt("%s is destroyed", enemy);
             else if (unit && !unit->combatCapable()) text += ", too weak to attack until it refits";
             else if (rep->redAlive * 2 <= rep->redMax) text += ", so expect a weaker enemy here next time";
@@ -2250,8 +2254,8 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
         if (rep->blueLosses > 0 && rep->blueName[0])
             point(bad, fmt("%s lost %d and has %d of %d left.", rep->blueName, rep->blueLosses, rep->blueAlive, rep->blueMax));
         if (rep->fortBefore > rep->fortAfter)
-            point(good, fmt("You broke %d %s. The enemy is less dug in here, %d of 3.", rep->strongpoints,
-                            plural(rep->strongpoints, "strongpoint", "strongpoints"), rep->fortAfter));
+            point(good, fmt("You broke %d %s. The enemy is %s here.", rep->strongpoints,
+                            plural(rep->strongpoints, "strongpoint", "strongpoints"), rep->fortAfter ? "less dug in" : "no longer dug in"));
         if (rep->platoonLost)
             point(bad, fmt("Your whole platoon was lost. The win stands, but nobody is left to hold %s%s.", place,
                            rep->finale ? ", so the war goes on" : ""));
@@ -2333,7 +2337,7 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
     cell(0, p.muted, "Front");
     cell(1, p.muted, "Fighting over");
     cell(2, p.muted, "NATO holds");
-    cell(3, p.muted, "Vehicles");
+    cell(3, p.muted, "Stronger side");
     for (int f = 0; f < 4; ++f) {
         const int secIdx = activeSectorForFront(st.sectors, f);
         if (secIdx < 0 || !st.sectors[secIdx].valid) continue;
@@ -2347,7 +2351,9 @@ bool drawUpdate(const UpdateInput& in, int& style, int& zoom) {
         cell(0, here ? p.accent : p.ink, kCorr[f]);
         cell(1, p.ink, sec.name);
         cell(2, sec.owner == 0 ? p.blue : sec.owner == 1 ? p.red : p.gold, fmt("%d%%", sec.control));
-        cell(3, p.ink, fmt("%d vs %d", bi >= 0 ? st.formations[bi].totalAlive() : 0, ri >= 0 ? st.formations[ri].totalAlive() : 0));
+        const int ours = bi >= 0 ? st.formations[bi].totalAlive() : 0, theirs = ri >= 0 ? st.formations[ri].totalAlive() : 0;
+        const bool even = std::abs(ours - theirs) * 8 <= std::max(ours, theirs);
+        cell(3, even ? p.ink : ours > theirs ? p.blue : p.red, even ? "Even" : ours > theirs ? "NATO" : "Enemy");
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();

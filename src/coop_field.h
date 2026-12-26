@@ -36,14 +36,14 @@ struct Field {
     Note note = Note::Field;
     uint32_t ground = 0; // checksum of the relief, forests and roads
     uint32_t works = 0, bunkers = 0, goals = 0, banked = 0;
-    uint32_t hold = 0, garrison = 0, hit = 0; // see objectives::Progress
+    uint32_t hold = 0, garrison = 0, hit = 0; // see objectives::Progress, and 2 is a hold against a full attack
     Work work[maxWorks]{};
     Fort fort[maxBunkers]{};
     Goal goal[objectives::maxGoals]{};
 
     bool valid() const {
         if (note != Note::Field || works > maxWorks || bunkers > maxBunkers || goals > uint32_t(objectives::maxGoals) || banked > 1 ||
-            hold > 1 || garrison > 64 || hit > garrison)
+            hold > 2 || garrison > 64 || hit > garrison)
             return false;
         auto coord = [](float v) { return v >= 0 && v <= 192000; };
         auto unit = [](float x, float z) { return std::abs(x * x + z * z - 1) < .02f; };
@@ -162,7 +162,7 @@ inline Field describe(uint32_t ground) {
     const auto& plan = objectives::planned;
     out.goals = uint32_t(plan.count);
     out.banked = objectives::now.banked;
-    out.hold = plan.hold;
+    out.hold = plan.push ? 2 : plan.hold;
     out.garrison = uint32_t(std::clamp(objectives::now.garrison, 0, 64));
     out.hit = uint32_t(std::clamp(objectives::now.hit, 0, int(out.garrison)));
     for (int i = 0; i < plan.count; ++i) {

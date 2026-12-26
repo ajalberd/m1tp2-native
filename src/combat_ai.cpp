@@ -2,6 +2,8 @@
 #include "smoke.h"
 #include "forest_cover.h"
 #include "bunker.h"
+#include "campaign_hud.h"
+#include "campaign_worker.h"
 #include "coop_field.h"
 #include "tc_gun.h"
 #include "proving_grounds.h"
@@ -14,7 +16,9 @@
 #include "common.h"
 #include "patch.h"
 #include "net_lan.h"
+#include "objectives.h"
 #include "radio_chatter.h"
+#include <windows.h>
 #include <utility>
 #include <algorithm>
 #include <unordered_map>
@@ -608,6 +612,40 @@ static int32_t SpotAndReport(void* targetObj, void* observerObj, int32_t forceSp
     return seen;
 }
 
+// Smoke that crews on our side cannot look through. The game's own sight test ignores it.
+struct SmokeCloud { float x, z, radius; int from, until; };
+static SmokeCloud g_clouds[96];
+static int g_cloudHead = 0;
+static void AddCloud(float x, float z, float radius, int life) {
+    const int now = mem<int32_t>(addr::g_GameTicks);
+    g_clouds[g_cloudHead++ % 96] = {x, z, radius, now, now + life};
+}
+static bool SmokeBetween(float ax, float az, float bx, float bz) {
+    const int now = mem<int32_t>(addr::g_GameTicks);
+    for (const auto& c : g_clouds)
+        if (now >= c.from && now < c.until && combat_ai::LineMeets(ax, az, bx, bz, c.x, c.z, c.radius)) return true;
+    return false;
+}
+// What an AI crew on our side misses: at night it has the same thermal picture as the player, and smoke hides the rest.
+// The player's own gunner sees as far as his sight does.
+static bool AllyBlindAt(const uint8_t* observer, const uint8_t* target, bool tracks) {
+    const uint8_t* own = *reinterpret_cast<const uint8_t* const*>(observer + 0x288);
+    if (!ValidPtr(own) || (*reinterpret_cast<const uint32_t*>(own + 0x30) & 0xC000u) != 0x8000u || IsAir(observer) || IsAir(target) ||
+        *reinterpret_cast<const uint32_t*>(observer) == mem<uint32_t>(addr::g_PlayerVehicleId)) return false;
+    const auto at = [](const uint8_t* o, int k) { return float(*reinterpret_cast<const int32_t*>(o + k) / 256.0); };
+    const float ax = at(observer, 0x40), az = at(observer, 0x48), bx = at(target, 0x40), bz = at(target, 0x48);
+    const float metres = std::hypot(ax - bx, az - bz);
+    if (metres > 600 && SmokeBetween(ax, az, bx, bz)) return true;
+    static const bool limited = [] {
+        char text[16];
+        return !(campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_NIGHTSPOT", text, sizeof text) && !std::atoi(text));
+    }();
+    if (!limited || !CombatAIDark()) return false;
+    const int32_t reload = *reinterpret_cast<const int32_t*>(target + 0x144) - mem<int32_t>(addr::g_GameTicks);
+    const float chance = combat_ai::AllyNightSpotChance(metres, reload > 0 && reload < 1200, tracks);
+    return chance < 1 && NightRandUnit() > chance;
+}
+
 static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, int32_t forceSpot) {
     using Dist3DFn = int32_t(__cdecl*)(int32_t, int32_t, int32_t);
 
@@ -630,6 +668,8 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
             if (!fort->covers({at[0]/256.f,at[1]/256.f+1.2f,at[2]/256.f})) return 0;
         }
     }
+    if (CombatAIActive() && ValidPtr(targetObj) && ValidPtr(observerObj) &&
+        AllyBlindAt(static_cast<const uint8_t*>(observerObj), static_cast<const uint8_t*>(targetObj), forceSpot != 0)) return 0;
     if (lowVis > 0.01f && ValidPtr(targetObj) && ValidPtr(observerObj)) {
         const uint8_t* tgt = static_cast<const uint8_t*>(targetObj);
         const uint8_t* obs = static_cast<const uint8_t*>(observerObj);
@@ -758,6 +798,15 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
             if (lowVis > .5f && gunship::blind(uint32_t(reinterpret_cast<uintptr_t>(shooterObj)))) fcsYaw *= 1.6f, fcsPitch *= 1.6f;
         }
     }
+    if (applyFcs && !isPlayer && side == 0x8000u && !guidance && !IsAir(shooter)) {
+        static const float share = [] {
+            char text[16];
+            return campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_ALLYAIM", text, sizeof text) ? std::atoi(text) / 100.f : 1.f;
+        }();
+        const float blur = share * combat_ai::ThermalAimError(distM, CombatAIDark());
+        fcsYaw = std::hypot(fcsYaw, blur);
+        fcsPitch = std::hypot(fcsPitch, blur * .7f);
+    }
     combat_ai::Ranging* ranging = nullptr;
     if (applyFcs && combat_ai::TankGun(wid)) {
         ranging = &g_ranging[shooterId];
@@ -775,6 +824,17 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
     }
     j.yawHalfDeg+=.24f*heat;
     j.pitchHalfDeg+=.15f*heat;
+    if (applyFcs && !isPlayer && side == 0x8000u && combat_ai::TankGun(wid) && !guidance && distM > 800 && *reinterpret_cast<const int32_t*>(tgt + 0x38) == 1) {
+        static const bool holds = [] {
+            char text[16];
+            return !(campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_HOLDFIRE", text, sizeof text) && !std::atoi(text));
+        }();
+        const auto* alarm = threat::of(shooterId);
+        const bool underFire = alarm && mem<int32_t>(addr::g_GameTicks) - alarm->last < 1000;
+        // An even spread of +-h is about as wide as a sigma of 0.41 h.
+        const float chance = combat_ai::HitChance(distM, std::hypot(fcsYaw, .41f * j.yawHalfDeg), std::hypot(fcsPitch, .41f * j.pitchHalfDeg));
+        if (holds && !combat_ai::WorthFiring(chance, underFire)) return 0;
+    }
     if (j.yawHalfDeg <= 0.0f && j.pitchHalfDeg <= 0.0f && j.rangeFracErr <= 0.0f &&
         fcsYaw <= 0.0f && fcsPitch <= 0.0f && fcsRng <= 0.0f) {
         return fireFn(shooterObj);
@@ -1277,6 +1337,22 @@ bool CombatAICanAnswer(uint32_t p, uint32_t shooter) {
     if (mem<uint32_t>(p + 0x88) == mem<uint32_t>(shooter)) return true;
     return CoverHasLineOfSight(v, s, mem<int32_t>(shooter), mem<int32_t>(shooter + 0x38)) && NightSight(v, d / 256.) > .12f;
 }
+// A bank of grenades bursts some 40 m out, where the turret points.
+static void ScreenAhead(uint32_t p) {
+    const double a = mem<uint32_t>(p + 0x78) * (6.283185307179586 / 4294967296.);
+    AddCloud(float(mem<int32_t>(p + 0x40) / 256. - std::sin(a) * 40), float(mem<int32_t>(p + 0x48) / 256. - std::cos(a) * 40), 35, 1500);
+}
+void CombatAITrailSmoke(uint32_t p) {
+    const double a = mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.);
+    const int x = mem<int32_t>(p + 0x40) + int(std::sin(a) * 256 * 5), z = mem<int32_t>(p + 0x48) + int(std::cos(a) * 256 * 5), y = mem<int32_t>(p + 0x44) + 256;
+    if (!reinterpret_cast<int32_t(__cdecl*)(void*, int32_t, int32_t, int32_t, int32_t)>(addr::SpawnSmokeEffect)(nullptr, x, y, z, 1)) return;
+    AddCloud(x / 256.f, z / 256.f, 9, 600);
+    for (int i = 0; i < 512; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (o && mem<int32_t>(o + 0x38) == 2 && mem<int32_t>(o + 0x74) == 1 && mem<int32_t>(o + 0x40) == x && mem<int32_t>(o + 0x48) == z &&
+            mem<int32_t>(o + 0x138) == mem<int32_t>(addr::g_GameTicks)) { mem<int32_t>(o + 0x140) = 520; break; }
+    }
+}
 void CombatAISmoke(uint32_t p) {
     const auto td = mem<uint32_t>(p + 0x288);
     const auto now = uint32_t(mem<int32_t>(addr::g_GameTicks));
@@ -1286,6 +1362,7 @@ void CombatAISmoke(uint32_t p) {
     const auto banks = mem<uint32_t>(td + 0x13c);
     reinterpret_cast<void(__cdecl*)(void*, int32_t)>(kPopSmokeFn)(reinterpret_cast<void*>(p), 0);
     if (mem<uint32_t>(td + 0x13c) == banks) return;
+    ScreenAhead(p);
     st.hasSmoke = true;
     st.lastSmokeTick = now;
     LogPrintf("[SMOKE] tick=%u id=%u unit=%d pop=1 reason=near_miss\n", now, mem<uint32_t>(p), mem<int32_t>(p + 0x74));

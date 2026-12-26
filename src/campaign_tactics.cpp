@@ -1,5 +1,7 @@
 #include "campaign_tactics.h"
+#include "combat_ai.h"
 #include "campaign_hud.h"
+#include "campaign_worker.h"
 #include "common.h"
 #include "evasion.h"
 #include "net_lan.h"
@@ -7,6 +9,7 @@
 #include "proving_grounds.h"
 #include "resupply.h"
 #include "strongpoint.h"
+#include <windows.h>
 #include <algorithm>
 #include <cmath>
 
@@ -65,7 +68,14 @@ bool bounding(unsigned p,int now) {
     const auto target=find(mem<unsigned>(p+0x88));
     if (!liveVehicle(target,0x8000)) return false;
     const double distance=std::hypot(double(x(target)-x(p)),double(z(target)-z(p)));
-    return distance>900*metre && distance<2900*metre;
+    static const int press=[] {
+        char text[16];
+        return campaign_worker::wanted() && GetEnvironmentVariableA("M1TP2_CAMPAIGN_PRESS",text,sizeof text) ? std::atoi(text) : 900;
+    }();
+    // Without a thermal sight nobody hits anything from far off in the dark, so they drive on (evasion.cpp).
+    const float thermal=combat_ai::ThermalReachM(mem<int>(p+0x74));
+    if (CombatAIDark() && thermal<=0) return false;
+    return distance>press*metre && distance<(CombatAIDark() ? thermal : 2900.f)*metre;
 }
 
 // A halted platoon turns its hulls to the heading in its orders, in eighths of a circle. The game derives the first one

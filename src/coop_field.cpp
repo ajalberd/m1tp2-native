@@ -182,6 +182,7 @@ void wingman() {
     plan.count = int(received.goals);
     progress.banked = received.banked;
     plan.hold = received.hold;
+    plan.push = received.hold == 2;
     progress.garrison = int(received.garrison);
     progress.hit = int(received.hit);
     for (int i = 0; i < plan.count; ++i) {

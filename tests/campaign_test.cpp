@@ -245,6 +245,17 @@ static void checkBattlefieldLayout() {
         assert(!objectives::plan(r,{}).count); // no place on the map in reach: the stock battle
         assert(!std::strcmp(compass(1,-1),"NE") && !std::strcmp(compass(0,1),"S") && !std::strcmp(compass(-1,0),"W"));
         assert(mainTaken(0,5,10) && !mainTaken(1,9,10) && !mainTaken(0,4,10) && !mainTaken(0,0,0));
+        assert(attackBeaten(0,7,10,100) && !attackBeaten(0,6,10,100) && !attackBeaten(1,9,10,100));
+        assert(attackBeaten(0,5,10,900) && !attackBeaten(0,4,10,5000) && !attackBeaten(1,5,10,900));
+        {
+            Line line;
+            assert(line.update(10,8,14)==Line::Holds && line.update(11,2,5)==Line::Holds); // strong side, then too few of them
+            assert(line.update(12,3,7)==Line::Breaking && line.update(41,3,7)==Line::Breaking);
+            assert(line.update(42,3,7)==Line::Broken);
+            Line saved;
+            saved.update(0,0,14);
+            assert(saved.update(10,4,6)==Line::Breaking && saved.update(30,2,6)==Line::Holds && saved.update(45,3,6)==Line::Breaking);
+        }
         Progress done;
         assert(done.next(p)==0 && !done.all(p));
         done.done[0]=done.banked=true;
@@ -1260,7 +1271,28 @@ static void checkAirOperations() {
     wing.finish({}, {}, false);
     wing.finish({}, {}, false);
     assert(wing.helicopters == 6 && wing.jets == 3);
-    int medium = 0, hard = 0, jets = 0, helos = 0, turned = 0, holdMedium = 0, holdHard = 0, holdTired = 0;
+    {
+        AirLosses six{};
+        for (uint32_t id = 1; id < 9; ++id) six.record(9, 66, 0x4000, id);
+        assert(six.helicopters == 6 && six.confirmed({61}) == 3 && six.confirmed({61, false, 2}) == 6 && six.confirmed({62, false, 2}) == 4);
+        assert(gunship::givesWay(true, false, 1) && !gunship::givesWay(true, true, 3) && gunship::givesWay(true, true, 4) && !gunship::givesWay(false, false, 9));
+    }
+    {
+        AirSituation day{}, night{};
+        night.dark = true;
+        int hinds = 0;
+        for (unsigned seed = 0; seed < 2000; ++seed) {
+            day.seed = night.seed = seed;
+            const auto a = day.plan(OP_DIFF_HARD, 7, true), b = night.plan(OP_DIFF_HARD, 7, true);
+            hinds += a.pid == 61;
+            assert(b.pid != 61 && (b.pid != 0) == (a.pid != 0) && b.jets() == a.jets());
+        }
+        assert(hinds > 100);
+        assert(!std::strcmp(dynamic::countWord(0), "no") && !std::strcmp(dynamic::countWord(3), "few") && !std::strcmp(dynamic::countWord(4), "several") && !std::strcmp(dynamic::countWord(10), "many"));
+        assert(strongpoint::dugInText(3, "tanks", 80) == "A few tanks dug in" && strongpoint::dugInText(6, "tanks", 80) == "Several tanks dug in" &&
+               strongpoint::dugInText(6, "tanks", 100) == "6 tanks dug in");
+    }
+    int seconds = 0, medium = 0, hard = 0, jets = 0, helos = 0, turned = 0, holdMedium = 0, holdHard = 0, holdTired = 0;
     for (unsigned seed = 0; seed < 10000; ++seed) {
         AirSituation a{};
         a.seed = seed;
@@ -1271,6 +1303,9 @@ static void checkAirOperations() {
         assert(!a.plan(OP_DIFF_EASY, 7, true).pid);
         holdMedium += a.plan(OP_DIFF_MEDIUM, 7, true).pid != 0;
         holdHard += a.plan(OP_DIFF_HARD, 7, true).pid != 0;
+        const auto big = a.plan(OP_DIFF_MEDIUM, 7, true);
+        assert(a.plan(OP_DIFF_HARD, 7).flights == 1 && (big.flights == 1 || (!big.jets() && big.size() <= AirWing::maxHelos)));
+        seconds += big.flights == 2;
         assert(!a.plan(OP_DIFF_HARD, 7, true, true).pid && a.plan(OP_DIFF_HARD, 7, true, false).pid == a.plan(OP_DIFF_HARD, 7, true).pid);
         hard += flight.pid != 0;
         jets += flight.jets();
@@ -1298,6 +1333,7 @@ static void checkAirOperations() {
         assert(!a.plan(OP_DIFF_HARD, 7).pid);
     }
     assert(medium > 3000 && medium < 4000 && hard > 6200 && hard < 7500);
+    assert(seconds > 3000 && seconds < 4200);
     assert(turned > 700 && helos > 3500 && jets > 2400);
     // The enemy flies on most holds, unless raids have cut its fuel.
     assert(holdMedium > 7900 && holdHard > 9400 && holdTired < 5500);
@@ -1819,7 +1855,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
         std::filesystem::create_directories(to);
         for (const char* f : {"terrain.dat","height.dat"}) std::filesystem::copy_file(game/"World"/world/f,to/f);
         int inView=0,bmpView=0,exposed=0,crowded=0,ahead=0;
-        int startsInView=0;
+        int startsInView=0,mostAttached=0;
         std::vector<double> start; // km from the line to each attacking platoon
         for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
         g_parsed.world=world;
@@ -1869,11 +1905,13 @@ static void checkHoldSites(const std::filesystem::path& game) {
             struct Red { int pid,x,z,slot; };
             std::vector<Red> reds;
             bool truck=false;
+            int attached=0;
             const double face=L.blueHdgDeg/57.29577951;
             for (size_t at=0;(at=text.find("PLATOON: ",at))!=std::string::npos;++at) {
                 int pid,x,z,h,f,tx,tz,skill,slot;
                 assert(std::sscanf(text.c_str()+at,"PLATOON: %d %d %d %d %d %d %d %d %d",&pid,&x,&z,&h,&f,&tx,&tz,&skill,&slot)==9);
                 truck|=pid==resupply::platoon;
+                attached+=IsBluePlatoonId(pid) && pid && pid!=resupply::platoon && pid!=strongpoint::friendlyRifles;
                 if (!IsBluePlatoonId(pid)) reds.push_back({pid,x,z,slot});
                 else if (std::hypot(x-L.blueGridX,z-L.blueGridZ)<12) // no ally starts out in front of the line
                     ahead+=-(x-L.blueGridX)*std::sin(face)-(z-L.blueGridZ)*std::cos(face)>1.5;
@@ -1888,6 +1926,9 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 if (start.back()<3.5) std::printf("  close: %s %s turn %d, %.1f km\n",world.c_str(),chosen.sectorName,turn,start.back());
             }
             assert(truck==L.goals.hold);
+            assert(attached<=(sel.difficulty==OP_DIFF_EASY ? 3 : 2));
+            assert(objectives::planned.push==(L.goals.hold && sel.difficulty!=OP_DIFF_EASY));
+            mostAttached=std::max(mostAttached,attached);
             if (L.goals.hold) {
                 const auto& g=L.goals.goals[1];
                 const auto& d=L.line.dug[0];
@@ -2266,6 +2307,24 @@ static void checkUnderFire() {
         const auto step=backTo({0,0},{0,100});
         assert(std::abs(step.z-kBackStep)<.01f && backTo({0,0},{0,20}).z==20);
     }
+    {
+        // On a push in the dark it neither halts to answer nor hides.
+        evasion::Situation s;
+        s.rush = s.advancing = true;
+        assert(evasion::decide(s) == evasion::Act::Weave);
+        s.shots = 3; s.sinceShot = 10; s.cover = true;
+        assert(evasion::decide(s) == evasion::Act::Weave);
+        s.rush = false;
+        assert(evasion::decide(s) == evasion::Act::Cover);
+        s.rush = true; s.advancing = false; s.dugIn = true;
+        assert(evasion::decide(s) == evasion::Act::None);
+    }
+    assert(combat_ai::AllyNightSpotChance(2800,false,false)==1 && combat_ai::AllyNightSpotChance(4000,false,false)==0 &&
+           combat_ai::AllyNightSpotChance(3100,false,false)>.4f && combat_ai::AllyNightSpotChance(3100,true,false)==1);
+    assert(combat_ai::HitChance(1200,.025f,.018f)>.98f && combat_ai::HitChance(3000,.072f,.05f)<.2f);
+    assert(combat_ai::WorthFiring(.4f,false) && !combat_ai::WorthFiring(.2f,false) && combat_ai::WorthFiring(.2f,true));
+    assert(combat_ai::ThermalAimError(1200,true)==0 && combat_ai::ThermalAimError(3000,true)>combat_ai::ThermalAimError(3000,false));
+    assert(combat_ai::LineMeets(0,0,1000,0,500,20,35) && !combat_ai::LineMeets(0,0,1000,0,500,50,35) && !combat_ai::LineMeets(0,0,1000,0,1100,0,35));
     // A weave always closes in on the objective.
     evasion::Point at{0,0};
     const evasion::Point goal{800,-1500};
@@ -2598,7 +2657,7 @@ int main(int argc,char** argv) {
                 assert(battle.find("SUPPORT: 106 ") != std::string::npos);
                 assert(battle.find(kind==1 ? "SUPPORT: 85 " : kind==2 ? "SUPPORT: 87 " : "SUPPORT: 86 ") != std::string::npos);
                 auto orders = std::string(CampaignDirectorBuildOpsOrdersText(""));
-                assert(orders.find(wx == 11 ? "Enemy air - none" : "Enemy air - 3 Mi-24F") != std::string::npos);
+                assert(orders.find(wx == 11 ? "Enemy air - none" : "Enemy air - A few Mi-24F") != std::string::npos);
             }
         }
         assert(WriteTextFile("Game/battle.txt", source));

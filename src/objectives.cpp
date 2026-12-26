@@ -17,6 +17,9 @@ constexpr uint32_t kNextCheck = 0x4810f4, kBlueWon = 0x87aa90, kPlayerWon = 0x87
 constexpr float unitsPerGrid = 25600;
 
 unsigned lastLook = 0;
+Line line;
+bool breaking = false, broken = false, halfTold = false;
+unsigned warned = 0;
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 struct Count { int inside = 0, ours = 0; };
@@ -79,8 +82,8 @@ void announce(int i) {
 void announceDamage() {
     for (int i = 0; i < planned.count; ++i) if (planned.goals[i].kind == Kind::Site && !now.done[i]) {
         char text[160];
-        std::snprintf(text, sizeof text, "%s: %d of %d vehicles destroyed, %d CP.\nDestroy the rest and drive there to take it.",
-                      planned.goals[i].name, now.hit, now.garrison, damageCp);
+        std::snprintf(text, sizeof text, "%s: %d destroyed, %d CP.\nDestroy the rest and drive there to take it.",
+                      planned.goals[i].name, now.hit, damageCp);
         OverlayShowToast(text, 8000);
         LogPrintf("[OBJECTIVES] %s: garrison %d/%d destroyed\n", planned.goals[i].name, now.hit, now.garrison);
     }
@@ -104,6 +107,11 @@ void check() {
     });
     // The enemy spawns over the first moments.
     if (!total) return;
+    if (planned.push && !now.banked && !halfTold && dead * 2 >= total) {
+        halfTold = true;
+        LogPrintf("[OBJECTIVES] Half of the attack destroyed, %d/%d\n", dead, total);
+        OverlayShowToast("Half of the attack is destroyed. Hold on, there are more coming.", 6000);
+    }
     const bool half = now.halved();
     if (planned.hold) {
         now.garrison = std::max(now.garrison, guards);
@@ -116,11 +124,38 @@ void check() {
         if (g.kind == Kind::Bunkers) won |= strongpoint::cleared();
         else {
             const auto c = look(g);
-            won |= g.kind == Kind::Main ? mainTaken(c.inside, dead, total) : !c.inside && c.ours && !(planned.hold && guardsLeft);
+            won |= g.kind == Kind::Main ? (planned.push ? attackBeaten(c.inside, dead, total, int(mem<unsigned>(addr::g_GameTicks) / 100))
+                                                       : mainTaken(c.inside, dead, total)) : !c.inside && c.ours && !(planned.hold && guardsLeft);
         }
         if (won) complete(i);
     }
     if (now.halved() && !half) announceDamage();
+}
+// Too many of them on the line and too few of us left: the platoon falls back and the sector is lost.
+void watchLine() {
+    const int main = planned.main();
+    if (!planned.push || now.banked || broken || main < 0) return;
+    const unsigned t = mem<unsigned>(addr::g_GameTicks);
+    int alive = 0;
+    vehicles([&](uint32_t, bool blue, bool living) { alive += blue && living; });
+    const int inside = look(planned.goals[main]).inside;
+    const auto state = line.update(int(t / 100), inside, alive);
+    if (state == Line::Holds) {
+        if (breaking) LogPrintf("[OBJECTIVES] The line holds again: %d enemy vehicles on it, %d/%d of ours left\n", inside, alive, line.ours);
+        breaking = false;
+    } else if (!breaking) {
+        breaking = true;
+        LogPrintf("[OBJECTIVES] The line is breaking at %u s: %d enemy vehicles on it, %d/%d of ours left\n", t / 100, inside, alive, line.ours);
+        if (!warned || t - warned > 1500) {
+            OverlayShowToast("The line is breaking! Throw them back within 30 seconds.", 8000);
+            warned = t;
+        }
+    }
+    if (state != Line::Broken) return;
+    broken = true;
+    LogPrintf("[OBJECTIVES] The line is lost at %u s: %d enemy vehicles on it, %d/%d of ours left\n", t / 100, inside, alive, line.ours);
+    OverlayShowToast("The line is lost. Fall back!", 9000);
+    if (!follower()) reinterpret_cast<void(__cdecl*)()>(0x40f230)(); // the stock end of a battle, ten seconds from now
 }
 void score(bool final) {
     reinterpret_cast<void(__cdecl*)()>(kScore)();
@@ -129,8 +164,12 @@ void score(bool final) {
     if (!follower()) check();
     else if (!now.banked) { mem<int>(kBlueWon) = mem<int>(kPlayerWon) = 0; return; }
     // The stock rule can be met first, when a mission doesn't ask for a clear circle.
-    if (const int i = planned.main(); stock && !follower() && i >= 0 && !now.done[i]) complete(i);
-    if (!now.banked) return;
+    // Not in a full attack, where the stock half is only the first wave.
+    if (const int i = planned.main(); stock && !planned.push && !follower() && i >= 0 && !now.done[i]) complete(i);
+    if (!now.banked) {
+        if (planned.push) mem<int>(kBlueWon) = mem<int>(kPlayerWon) = 0;
+        return;
+    }
     // Hold back the "mission complete" question while there is more to do. Leaving, or losing
     // the platoon, still counts as a win.
     const bool win = final || now.all(planned) || mem<int>(kPlatoonDead);
@@ -184,7 +223,12 @@ void __cdecl drawMapUnits(void* surface, int who) {
 
 bool active() { return planned.count && !range::active() && (CampaignIsActive() || follower()); }
 bool banked() { return planned.count && now.banked; }
-void newBattle() { now = {}; lastLook = 0; }
+void newBattle() {
+    now = {};
+    lastLook = warned = 0;
+    line = {};
+    breaking = broken = halfTold = false;
+}
 
 void follow(const Plan& plan, const Progress& progress) {
     const bool known = planned.count == plan.count;
@@ -196,12 +240,13 @@ void follow(const Plan& plan, const Progress& progress) {
 }
 
 void frame() {
-    if (!active() || follower() || !g_stats.inGlide3D || now.all(planned)) return;
+    if (!active() || !g_stats.inGlide3D || now.all(planned) || (follower() && !planned.push)) return;
     const unsigned t = mem<unsigned>(addr::g_GameTicks);
     if (t < 500) { lastLook = 0; return; }
     if (t < lastLook + 100) return;
     lastLook = t;
-    check();
+    if (!follower() && !broken) check();
+    watchLine();
 }
 
 void installHooks() {

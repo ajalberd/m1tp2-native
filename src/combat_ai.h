@@ -22,6 +22,7 @@ bool CombatAIGuided(int weapon);
 bool CombatAIDark();                                  // night or deep twilight
 bool CombatAISees(uint32_t observer, uint32_t target); // two vehicles, not ids
 bool CombatAICanAnswer(uint32_t vehicle, uint32_t shooter);  // sees it and has a weapon that reaches it
+void CombatAITrailSmoke(uint32_t vehicle);                   // one puff of engine smoke behind it
 void CombatAISmoke(uint32_t vehicle);                        // pops a bank, if it has one left and did not just do so
 
 namespace combat_ai {
@@ -551,6 +552,34 @@ struct Ranging {
         return 1 - (.5f + (modern ? 0.f : .15f) * driving - .25f * lowVis) * learned;
     }
 };
+// At night our crews notice a warm spot out to 2.8 km for certain. Past 4 km there is nothing to see in the thermal picture.
+// A shot gives it away 400 m further. Whether they fire is another matter (WorthFiring).
+inline float AllyNightSpotChance(float distM, bool justFired, bool tracks) {
+    const float t = std::clamp((distM - (justFired ? 400.f : 0.f) - (tracks ? 200.f : 0.f) - 2800.f) / 1200.f, 0.f, 1.f);
+    return (1 - t) * (1 - t);
+}
+// Chance that a round laid with these errors (degrees, one sigma) meets a tank seen from the front.
+inline float HitChance(float distM, float yawDeg, float pitchDeg) {
+    const auto within = [&](float half, float deg) {
+        const float s = deg * .0174532925f * distM;
+        return s <= 0 ? 1.f : std::erf(half / (s * 1.41421356f));
+    };
+    return within(1.8f, yawDeg) * within(1.1f, pitchDeg);
+}
+// Our tanks save their rounds for shots that are likely to hit. Under fire they take poorer ones.
+inline constexpr float kWorthFiring = .35f, kWorthFiringBack = .15f;
+inline bool WorthFiring(float chance, bool underFire) { return chance >= (underFire ? kWorthFiringBack : kWorthFiring); }
+// Whether the line from a to b passes through a circle.
+inline bool LineMeets(float ax, float az, float bx, float bz, float x, float z, float radius) {
+    const float dx = bx - ax, dz = bz - az, n = dx * dx + dz * dz;
+    const float t = n > 0 ? std::clamp(((x - ax) * dx + (z - az) * dz) / n, 0.f, 1.f) : 0.f;
+    return std::hypot(ax + dx * t - x, az + dz * t - z) < radius;
+}
+// Our crews aim through the same coarse thermal picture as the player. Out to 1.2 km a tank fills enough of it, at
+// 2 km they lay about 0.7 m off its middle and at 3 km 2 m, half as much again in the dark. Degrees, one sigma.
+inline float ThermalAimError(float distM, bool dark) {
+    return .025f * std::clamp((distM - 1200.f) / 1000.f, 0.f, 2.f) * (dark ? 1.5f : 1.f);
+}
 inline bool TankGun(int weapon) { return (weapon >= 38 && weapon <= 40) || (weapon >= 22 && weapon <= 27); } // 125 and 120 mm
 
 // One in ten missiles from a tank gun (AT-8, AT-11) loses the beam and passes beside its target. By the missile's
