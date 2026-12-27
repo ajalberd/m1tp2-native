@@ -3,6 +3,7 @@
 #include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
+#include "realistic_sight.h"
 #include "spatial_audio.h"
 #include "strongpoint.h"
 #include <SDL3/SDL.h>
@@ -88,7 +89,9 @@ static void __cdecl Hook_LookMouse(const int32_t* vpRect, int32_t scaleX, int32_
     if (td < 0x10000) return;
     const double step = lookStep(mem<int32_t>(addr::g_CurrentView) == 7, std::clamp(g_cfg.gunnerMouseSens, .25f, 3.f)) * kAngleUnitsPerDeg;
     mem<uint32_t>(td + 0x128) -= uint32_t(int64_t(g_lookDx * step));
-    mem<uint32_t>(td + 0x12c) -= uint32_t(int64_t(std::clamp(g_lookDy * step, -40 * kAngleUnitsPerDeg, 40 * kAngleUnitsPerDeg)));
+    const double up = -std::clamp(g_lookDy * step, -40 * kAngleUnitsPerDeg, 40 * kAngleUnitsPerDeg);
+    if (BinocularsActive()) BinocularsTurn(float(up / kAngleUnitsPerDeg * 3 / 8)); // the share the game passes on, held steady there
+    else mem<uint32_t>(td + 0x12c) += uint32_t(int64_t(up));
     g_lookDx = g_lookDy = 0;
 }
 

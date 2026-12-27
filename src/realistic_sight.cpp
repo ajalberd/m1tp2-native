@@ -12,6 +12,7 @@
 #include "radio_chatter.h"
 #include "vehicle_damage.h"
 #include "video_sdl.h"
+#include <windows.h>
 #include <initializer_list>
 #include <imgui.h>
 #include <SDL3/SDL.h>
@@ -62,6 +63,40 @@ int32_t __cdecl Hook_GpsSetCamera(int32_t a0, int32_t a1, int32_t a2, int32_t a3
     return reinterpret_cast<SetCameraFn>(kSetCamera)(a0, a1, a2, a3, a4, a5, zoom);
 }
 
+constexpr uint32_t kBinocularCameraSite = 0x4373B2, kBinocularSkySite = 0x4373D1, kDrawSky = 0x446EC0;
+SteadyView g_steady;
+float g_steadyTurn = 0;
+uint64_t g_steadyMs = 0;
+
+float AngleDeg(int32_t a) { return static_cast<float>(a) * (360.f / 4294967296.f); }
+int32_t DegAngle(float d) { return static_cast<int32_t>(static_cast<double>(d) * (4294967296. / 360.)); }
+
+int32_t __cdecl Hook_BinocularSetCamera(int32_t x, int32_t y, int32_t z, int32_t yaw, int32_t pitch, int32_t roll, int32_t zoom) {
+    const uint8_t* player = PlayerObject();
+    const uint8_t* td = player ? *reinterpret_cast<const uint8_t* const*>(player + 0x288) : nullptr;
+    if (!BinocularsActive() || !ValidPtr(td)) {
+        g_steady.on = false;
+    } else {
+        const uint64_t now = SDL_GetTicks();
+        const float dt = static_cast<float>(now - g_steadyMs) * .001f;
+        if (dt > .5f && !mem<uint32_t>(addr::g_GamePaused)) g_steady.on = false; // he just took them up
+        g_steadyMs = now;
+        // The game has set pitch = slope + 3/8 (look - slope).
+        const float stock = AngleDeg(pitch), look = AngleDeg(*reinterpret_cast<const int32_t*>(td + 0x12C));
+        g_steady.step(stock, (8 * stock - 3 * look) / 5, AngleDeg(roll), std::exchange(g_steadyTurn, 0.f), std::fmin(dt, .1f));
+        static const bool measure = GetEnvironmentVariableA("M1TP2_RANGE_SWAY", nullptr, 0) != 0;
+        if (measure) LogPrintf("[STEADY] %llu %.4f %.4f %.4f %.4f %.4f\n", static_cast<unsigned long long>(now), stock, g_steady.pitch,
+                               g_steady.ground, AngleDeg(roll), g_steady.lean);
+        pitch = DegAngle(g_steady.pitch);
+        roll = DegAngle(g_steady.lean);
+    }
+    return reinterpret_cast<SetCameraFn>(kSetCamera)(x, y, z, yaw, pitch, roll, zoom);
+}
+void __cdecl Hook_BinocularSky(int32_t surface, int32_t a1, int32_t yaw, int32_t pitch, int32_t roll) {
+    if (g_steady.on) pitch = DegAngle(g_steady.pitch), roll = DegAngle(g_steady.lean);
+    reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t)>(kDrawSky)(surface, a1, yaw, pitch, roll);
+}
+
 // Eye vs exit pupil: a damped spring (the gunner's brow on the pad) driven by hull pitch/roll rates,
 // main-gun recoil and hit jolts.
 struct EyeState {
@@ -75,9 +110,9 @@ EyeState g_eye;
 SightEye g_sightEye;
 SightGeometry g_geom;
 
-float AngleDeg(int32_t a) { return static_cast<float>(a) * (360.f / 4294967296.f); }
-
 } // namespace
+
+void BinocularsTurn(float degrees) { g_steadyTurn += degrees; }
 
 bool RealisticSightActive() {
     int32_t view = mem<int32_t>(addr::g_CurrentView);
@@ -180,6 +215,9 @@ void RealisticSightInstallHooks() {
     LogPrintf("[SIGHT] Realistic GPS/GAS hook %s (GPS %.0f/%.0f deg, GAS %.0f deg -> zoom %d/%d/%d, stock 3072/10240)\n",
               ok ? "OK" : "FAILED", kWideFieldDeg, kNarrowFieldDeg, kGasFieldDeg,
               ZoomForField(kWideFieldDeg), ZoomForField(kNarrowFieldDeg), ZoomForField(kGasFieldDeg));
+    if (!InstallCallVerified(kBinocularCameraSite, kSetCamera, reinterpret_cast<void*>(&Hook_BinocularSetCamera)) ||
+        !InstallCallVerified(kBinocularSkySite, kDrawSky, reinterpret_cast<void*>(&Hook_BinocularSky)))
+        LogPrintf("[SIGHT] Unknown binocular code, the view is not steadied\n");
 }
 
 // GPS data line along the bottom of the field, red LED style: ammo, 4-digit range, ready.

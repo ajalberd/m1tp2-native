@@ -82,7 +82,7 @@ static bool minorTrackEligible(const Vehicle* s, unsigned td) {
     unsigned dmg = mem<unsigned>(td + 0xB4);
     if ((dmg & 1u) == 0 || (dmg & 2u) != 0) return false; // track bit set, engine healthy
     if (s && (s->lost || s->burn.active() || s->wear.heat[0] >= 3)) return false;
-    if (trackRepairsDone >= 1) return false;
+    if (trackRepairsDone >= 1 || mem<int>(td + 0x24) == -1) return false; // nobody left to drive
     return aliveCrewCount(td) >= 2;
 }
 bool valid(uint32_t p) { return p>=0x10000 && p<0x80000000; }
@@ -146,7 +146,7 @@ void share(const Vehicle& s) {
         r.age=now()-s.leftAt;
         for (int j=0;j<4;j++) if (s.crew[j]!=-1) r.spare|=1u<<j; // who got out
     }
-    else if (s.outside) r.spare=16u|15u;
+    else r.spare=uint8_t((s.outside ? 16u|15u : 0u) | bailout::fallen(s.id)<<5); // bits 5 and 6: killed at the track
     std::memcpy(r.spent,s.panels.spent,sizeof r.spent);
     coop::shareDamage(r);
 }
@@ -820,6 +820,10 @@ void requestTrackRepair() {
         return;
     }
     int survivors = aliveCrewCount(td);
+    if (mem<int>(td + 0x24) == -1) {
+        OverlayShowToast("The driver is dead. The tank cannot move", 3000);
+        return;
+    }
     if (survivors < 2) {
         OverlayShowToast("Need at least 2 crew to repair track", 2600);
         return;
@@ -838,6 +842,35 @@ void requestTrackRepair() {
     OverlayShowToast(msg, 3600);
     event(p, "track repair start");
     sendOut(p, td);
+}
+
+void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,uint32_t struck) {
+    if (!enabled() || bailout::repairs.empty()) return;
+    const unsigned self=mem<unsigned>(addr::g_PlayerVehicleId),p=object(self),td=data(p);
+    if (!alive(td) || !ours(self) || range::protectedVehicle(self)) return;
+    const unsigned dead=bailout::hit(self,{x,y,z},{fromX,0,fromZ},weapon,struck==self,[] { return randomRoll(1000)/1000.f; });
+    if (!dead) return;
+    static constexpr const char* names[]={"loader","driver","gunner","commander"};
+    std::string who;
+    int n=0;
+    for (int j=0;j<4;j++) if (dead>>j&1) {
+        mem<int>(td+0x20+4*j)=-1;
+        who+=(n++ ? " and " : "")+std::string(names[j]);
+    }
+    mem<int>(p+0x14c)=0; // the other PCs hear of it now
+    trackRepairActive=false;
+    callBack(self);
+    auto s=state(p);
+    if (s) share(*s);
+    event(p,"repair crew hit");
+    char text[160];
+    std::snprintf(text,sizeof text,"Your %s %s killed at the track",who.c_str(),n>1 ? "were" : "was");
+    if (s && !s->lost && !s->leaveAt && outOfAction(td,true)) {
+        std::snprintf(text+std::strlen(text),sizeof text-std::strlen(text),". Ctrl+B to bail out");
+        s->leaveAt=now()+400+unsigned(randomRoll(501));
+        event(p,"out of action");
+    }
+    OverlayShowToast(text,6000);
 }
 
 static void tickMpatProximity() {
@@ -1052,6 +1085,7 @@ void hear(const Report& r) {
     // Not for a wreck that was there before this player joined.
     if (r.abandoned && !s->abandoned && r.age<300) bailout::leave(r.id,int(r.unit),r.spare&15u,burning);
     const bool outside=!r.lost && !r.abandoned && (r.spare&16u);
+    if (!r.abandoned && r.spare>>5&3) bailout::fall(r.id,r.spare>>5&3u);
     if (outside && !s->outside) bailout::repair(r.id,int(r.unit),r.spare&15u);
     else if (!outside && s->outside) bailout::goHome(r.id);
     s->outside=outside;

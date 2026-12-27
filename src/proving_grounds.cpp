@@ -1050,7 +1050,8 @@ void onFrame() {
         damage::throwTrack(mem<unsigned>(addr::g_PlayerVehicleId));
         damage::requestTrackRepair();
     }
-    if (testDrive && driveStep<4 && elapsed>=200+driveStep*550) {
+    static const bool driveOn=GetEnvironmentVariableA("M1TP2_RANGE_DRIVE",nullptr,0)==3; // a number above 9: he does not stop
+    if (testDrive && driveStep<(driveOn ? 1u : 4u) && elapsed>=200+driveStep*550) {
         // Two presses in the same pump expose overwritten movement orders.
         constexpr SDL_Scancode keys[]={SDL_SCANCODE_B,SDL_SCANCODE_N,SDL_SCANCODE_S,SDL_SCANCODE_N};
         for (auto key : {keys[driveStep],SDL_SCANCODE_2}) {

@@ -28,6 +28,19 @@ inline bool InBinoculars(float x, float y, float halfWidth) { // the clear part.
     return x * x + y * y < r * r;
 }
 constexpr float kBinocularMil    = 512.f * kBinocularZoom * 6.2831853f / 6400.f; // one mil in the same units
+// He holds what he looks at while the tank tilts under him. The stock camera took 5/8 of the slope under the tank and
+// all of its lean straight into the picture, seven times enlarged. Angles in degrees, up is positive.
+struct SteadyView {
+    float pitch = 0, ground = 0, lean = 0;
+    bool on = false;
+    void step(float stock, float slope, float roll, float turned, float dt) {
+        if (!on) { *this = {stock, slope, .15f * roll, true}; return; }
+        ground += (slope - ground) * (1 - std::exp(-dt / .7f));
+        lean += (.15f * roll - lean) * (1 - std::exp(-dt / .7f)); // he keeps the horizon nearly level
+        pitch = std::fmax(ground - 10, std::fmin(ground + 20, pitch + turned)); // as far as he can lean
+    }
+};
+void BinocularsTurn(float degrees);                  // the mouse, up is positive
 bool BinocularsActive();                             // same option, view 7
 void BinocularsDrawOverlay(int winW, int winH);      // mil reticle
 void BinocularsSway(float& x, float& y);             // the hands holding them, 640x480 units

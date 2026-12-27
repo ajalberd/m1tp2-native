@@ -2685,8 +2685,11 @@ void WorldInfraDraw(const FoliageFrame& f, int& draws, int& triangles) {
     const uint32_t clock=mem<uint32_t>(addr::g_GameTicks);
     for (const auto& party:bailout::parties) if (party.set) for (const auto& man:party.men)
         drawMan(bailout::act(man,(clock-party.start)/100.f,ground),party.west);
-    for (const auto& r:bailout::repairs) if (r.party.set) for (const auto& man:r.party.men)
-        drawMan(bailout::repairing(man,(clock-r.party.start)/100.f,r.home ? (clock-r.home)/100.f : -1.f,ground),r.party.west);
+    for (const auto& r:bailout::repairs) if (r.party.set) for (size_t i=0;i<r.party.men.size();++i) {
+        const uint32_t fell=i<2 ? r.fell[i] : 0;
+        drawMan(bailout::shown(r.party.men[i],(clock-r.party.start)/100.f,r.home ? (clock-r.home)/100.f : -1.f,
+                               fell ? (clock-fell)/100.f : -1.f,ground),r.party.west);
+    }
     const GLsizei crewVerts=GLsizei(g_wireBatch.size())-fortVerts;
     int z0 = infra.clampTile(eye.z - radius, infra.z0), z1 = infra.clampTile(eye.z + radius, infra.z0);
     int x0 = infra.clampTile(eye.x - radius, infra.x0), x1 = infra.clampTile(eye.x + radius, infra.x0);

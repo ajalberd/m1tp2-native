@@ -5,7 +5,7 @@
 #include <vector>
 
 // The crew leaves an abandoned vehicle: out of the hatches, over the side, away from the enemy and down flat.
-// They are only seen. Nobody can shoot them and they are not counted twice.
+// They are only seen. Nobody can shoot them and they are not counted twice. The two men who fix a track can be killed.
 namespace m1::bailout {
 using crewman::Vec, crewman::Frame, crewman::Light, crewman::mix, crewman::unit, crewman::dot, crewman::cross;
 using crewman::operator+, crewman::operator-, crewman::operator*;
@@ -33,6 +33,8 @@ inline std::vector<Party> parties;
 struct Repair {
     Party party;
     uint32_t home = 0;  // when they start back, 0 while they work
+    uint32_t fell[2]{}; // when he was killed out there, 0 = alive. In the order of the men in the party
+    bool bodies() const { return fell[0] || fell[1]; }
 };
 inline std::vector<Repair> repairs;
 
@@ -43,6 +45,9 @@ inline int seats(int unit) { // men in the vehicle, without passengers
     default: return 3;
     }
 }
+unsigned hit(uint32_t vehicle, Vec burst, Vec from, int weapon, bool struck, float (*roll)()); // seats of the men it kills
+void fall(uint32_t vehicle, unsigned men); // on the other PCs: bit 0 and 1
+unsigned fallen(uint32_t vehicle);
 inline bool truck(int unit) { return seats(unit) == 2; }
 // The game keeps four men for everything. Russian tanks have no loader, trucks two men in the cab.
 inline unsigned aboard(int unit, unsigned crew) {
@@ -118,6 +123,7 @@ struct Act {
     Vec at{}, ahead{0, 0, -1};
     float stride = 0, run = 0, crouch = 0, air = 0, prone = 0;
     float work = 0, beat = 0;    // hands on the track
+    bool dead = false;
 };
 inline float smooth(float t) { t = std::clamp(t, 0.f, 1.f); return t * t * (3 - 2 * t); }
 constexpr float climbing = 1.f, dropping = .65f;
@@ -291,7 +297,7 @@ inline Body body(const Act& a) {
     if (a.prone > 0) { // flat on his stomach, head up
         const float k = a.prone;
         auto to = [&](Vec& v, float x, float y, float z) { v = mix(v, {x, y, z}, k); };
-        to(b.pelvis, 0, .15f, 0); to(b.chest, 0, .17f, .33f); to(b.neck, 0, .25f, .52f); to(b.head, 0, .34f, .66f);
+        to(b.pelvis, 0, .15f, 0); to(b.chest, 0, .17f, .33f); to(b.neck, 0, a.dead ? .15f : .25f, .52f); to(b.head, 0, a.dead ? .12f : .34f, .66f);
         for (int i : {0, 1}) {
             const float s = i ? 1.f : -1.f;
             to(b.shoulder[i], s * .19f, .20f, .45f); to(b.elbow[i], s * .34f, .06f, .63f); to(b.hand[i], s * .10f, .06f, .78f);
@@ -399,4 +405,41 @@ void leave(uint32_t vehicle, int unit, unsigned crew, bool burning);
 void repair(uint32_t vehicle, int unit, unsigned crew);
 void goHome(uint32_t vehicle);
 constexpr uint32_t homeTicks = 650; // enough for both to be inside again
+// What a man of the repair party looks like now. t: since they set out, back: since they were called in or -1, down: since
+// he was killed or -1.
+template <class Ground>
+Act shown(const Man& m, float t, float back, float down, Ground ground) {
+    if (down < 0) return repairing(m, t, back, ground);
+    Act a = repairing(m, t - down, back < 0 ? -1.f : std::max(0.f, back - down), ground);
+    // From the deck he drops beside the tank.
+    const float k = smooth(down / .6f);
+    const Vec out = unit(Vec{m.land.x - m.edge.x, 0, m.land.z - m.edge.z}), spot{m.land.x, 0, m.land.z};
+    a.at.x += (spot.x - a.at.x) * k; a.at.z += (spot.z - a.at.z) * k;
+    a.at.y += (ground(a.at.x, a.at.z) - a.at.y) * k;
+    a.ahead = unit(Vec{-out.z, 0, out.x} + out * .25f);
+    a.seen = a.dead = true;
+    a.stride = a.run = a.work = a.air = 0;
+    a.crouch *= 1 - k;
+    a.prone = k;
+    return a;
+}
+// The seat of a man in the party. They stand in it in the order of plan().
+inline int seatOf(const Party& p, int man) {
+    for (const int seat : {Commander, Loader, Gunner, Driver}) if (p.crew >> seat & 1 && !man--) return seat;
+    return -1;
+}
+// Chance that a round kills a man at the track. struck: it hit his tank. from: -1 to 1, 1 = it came from his side.
+// dist: metres from the burst to him. The hull stops what comes from the other side.
+enum class Round { Small, Cannon, Solid, Blast, Artillery };
+inline float deadly(Round r, bool struck, float from, float dist) {
+    if (r == Round::Small) return 0;
+    if (struck && r != Round::Artillery) {
+        const float open = from > .2f ? 1.f : from < -.2f ? 0.f : .5f;
+        return r == Round::Cannon ? .35f * open : open;
+    }
+    if (r == Round::Cannon || r == Round::Solid) return 0;
+    const float sure = r == Round::Artillery ? 6.f : 3.f, none = r == Round::Artillery ? 35.f : 15.f;
+    const float close = std::clamp((none - dist) / (none - sure), 0.f, 1.f);
+    return close * close * (from < -.2f ? .2f : 1.f);
+}
 } // namespace m1::bailout

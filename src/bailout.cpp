@@ -2,6 +2,7 @@
 #include "action_cam.h"
 #include "common.h"
 #include "forest_cover.h"
+#include "impacts.h"
 
 namespace m1::bailout {
 namespace {
@@ -46,9 +47,54 @@ void repair(uint32_t vehicle, int type, unsigned crew) {
 void goHome(uint32_t vehicle) {
     for (auto& r : repairs) if (r.party.vehicle == vehicle && !r.home) r.home = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
 }
+void fall(uint32_t vehicle, unsigned men) {
+    const auto now = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
+    for (auto& r : repairs) if (r.party.vehicle == vehicle && r.party.set)
+        for (int i : {0, 1}) if (men >> i & 1 && !r.fell[i]) r.fell[i] = now;
+}
+unsigned fallen(uint32_t vehicle) {
+    for (const auto& r : repairs) if (r.party.vehicle == vehicle) return (r.fell[0] ? 1u : 0u) | (r.fell[1] ? 2u : 0u);
+    return 0;
+}
+unsigned hit(uint32_t vehicle, Vec burst, Vec from, int weapon, bool struck, float (*roll)()) {
+    using impacts::Size;
+    const auto size = impacts::size(weapon);
+    const Round round = size == Size::Shell ? Round::Artillery : size == Size::Burst ? Round::Blast : size == Size::Shot ? Round::Solid :
+                        size == Size::Autocannon ? Round::Cannon : Round::Small;
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    unsigned dead = 0;
+    if (round == Round::Small) return 0;
+    for (auto& r : repairs) {
+        if (r.party.vehicle != vehicle || !r.party.set) continue;
+        for (int i = 0; i < std::min(2, int(r.party.men.size())); ++i) {
+            const Man& m = r.party.men[size_t(i)];
+            const Act a = repairing(m, (now - r.party.start) / 100.f, r.home ? (now - r.home) / 100.f : -1.f, ground);
+            if (!a.seen || r.fell[i]) continue;
+            const Vec side = unit(Vec{m.land.x - m.edge.x, 0, m.land.z - m.edge.z}), hull = place(find(vehicle)), d = burst - a.at;
+            const Vec way = struck ? from : burst - hull;
+            const float len = std::hypot(way.x, way.z);
+            const float open = len > .01f ? (way.x * side.x + way.z * side.z) / len : 0;
+            const float chance = deadly(round, struck, open, std::sqrt(dot(d, d)));
+            if (chance <= 0 || roll() >= chance) {
+                if (chance > 0 || struck) LogPrintf("[REPAIR] tick=%u round %d %s, from %.2f, %.1f m: the man lives (%.0f%%)\n", now, weapon,
+                                                    struck ? "hits the tank" : "bursts near", open, std::sqrt(dot(d, d)), chance * 100);
+                continue;
+            }
+            r.fell[i] = std::max(1u, now);
+            dead |= 1u << seatOf(r.party, i);
+            LogPrintf("[REPAIR] tick=%u round %d %s, from %.2f, %.1f m: seat %d is dead\n", now, weapon,
+                      struck ? "hits the tank" : "bursts near", open, std::sqrt(dot(d, d)), seatOf(r.party, i));
+        }
+    }
+    return dead;
+}
 void frameRepairs(uint32_t now) {
-    std::erase_if(repairs, [&](const Repair& r) {
+    std::erase_if(repairs, [&](Repair& r) {
         const auto td = data(find(r.party.vehicle));
+        if (r.bodies()) { // they stay where they fell. The others are inside, or gone with the tank
+            if (!r.home && (!td || !mem<uint8_t>(td + 0x30))) r.home = now - std::min(now - 1, homeTicks);
+            return false;
+        }
         return !td || !mem<uint8_t>(td + 0x30) || (r.home && (!r.party.set || now - r.home > homeTicks));
     });
     for (auto& r : repairs) if (!r.party.set) {
@@ -67,7 +113,7 @@ void leave(uint32_t vehicle, int type, unsigned crew, bool burning) {
     if (!crew || !shape::of(type)) return;
     if (const auto p = find(vehicle); !p || mem<int>(p + 0x38) != 1) return; // nobody climbs out of an aircraft in flight
     for (const auto& p : parties) if (p.vehicle == vehicle) return;
-    std::erase_if(repairs, [&](const Repair& r) { return r.party.vehicle == vehicle; });
+    std::erase_if(repairs, [&](const Repair& r) { return r.party.vehicle == vehicle && !r.bodies(); });
     if (parties.size() >= most) parties.erase(parties.begin());
     Party p;
     p.vehicle = vehicle; p.unit = type; p.crew = crew; p.burning = burning;

@@ -5,6 +5,7 @@
 #include "diagnostics.h"
 #include "impacts.h"
 #include "tc_gun.h"
+#include "vehicle_damage.h"
 #include "patch.h"
 #include "net_lan.h"
 #include "radio_chatter.h"
@@ -520,6 +521,15 @@ void HitFeedbackShowImpact(const uint8_t* round, int32_t hitVehicleId) {
                           Rd<int32_t>(round, 0x48) / kUnitsPerM}, hitVehicleId > 0);
     tc_gun::burst(Rd<int32_t>(round, 0x74), Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x44) / kUnitsPerM,
                   Rd<int32_t>(round, 0x48) / kUnitsPerM);
+    // Where it came from: against its flight, or from its shooter if another PC reported it.
+    float fromX = -Rd<int32_t>(round, 0x58) / kUnitsPerM, fromZ = -Rd<int32_t>(round, 0x60) / kUnitsPerM;
+    if (std::hypot(fromX, fromZ) < .01f)
+        if (const uint8_t* by = FindObject(ShooterOfRound(Rd<int32_t>(round, 0x00), round)); ValidPtr(by)) {
+            fromX = (Rd<int32_t>(by, 0x40) - Rd<int32_t>(round, 0x40)) / kUnitsPerM;
+            fromZ = (Rd<int32_t>(by, 0x48) - Rd<int32_t>(round, 0x48)) / kUnitsPerM;
+        }
+    damage::repairUnderFire(Rd<int32_t>(round, 0x74), Rd<int32_t>(round, 0x40) / kUnitsPerM, Rd<int32_t>(round, 0x44) / kUnitsPerM,
+                            Rd<int32_t>(round, 0x48) / kUnitsPerM, fromX, fromZ, hitVehicleId > 0 ? uint32_t(hitVehicleId) : 0);
 }
 
 void HitFeedbackOnImpact(const uint8_t* round, int32_t hitVehicleId, bool artillery) {

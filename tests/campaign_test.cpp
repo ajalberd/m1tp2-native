@@ -1703,6 +1703,12 @@ void checkBailout() {
             assert(end.prone==1 && std::hypot(end.at.x-m.goal.x,end.at.z-m.goal.z)<.01f && std::abs(end.at.y-slope(end.at.x,end.at.z))<.01f);
         }
     }
+    // A hit on their side of the tank kills the men at the track. The tank shields them from the other side.
+    assert(deadly(Round::Solid,true,.9f,2)==1 && deadly(Round::Blast,true,.9f,2)==1 && deadly(Round::Blast,true,-.9f,4)==0);
+    assert(deadly(Round::Solid,true,0,2)==.5f && deadly(Round::Cannon,true,1,2)<.5f && deadly(Round::Small,true,1,1)==0);
+    assert(deadly(Round::Artillery,false,1,5)==1 && deadly(Round::Artillery,false,-1,5)<.3f && deadly(Round::Artillery,true,0,3)==1);
+    assert(deadly(Round::Artillery,false,1,40)==0 && deadly(Round::Blast,false,1,20)==0 && deadly(Round::Solid,false,1,3)==0);
+    { Party p; p.crew=1u<<Driver|1u<<Loader; assert(seatOf(p,0)==Loader && seatOf(p,1)==Driver && seatOf(p,2)==-1); }
     // Fixing a track: out, to work beside the hull, and back inside, without jumps, from any moment.
     for (const auto& v : m1::shape::vehicles) for (int turn=0;turn<8;++turn) for (const float recall : {.2f,2.f,3.f,3.6f,4.4f,9.f}) {
         if (v.hull.top>1000 || seats(v.unit)==2 || v.hull.back-v.hull.front<4*256) continue;
@@ -1732,6 +1738,12 @@ void checkBailout() {
             }
             assert(!repairing(m,recall+homeTicks/100.f,homeTicks/100.f,slope).seen);
             if (recall==9.f) assert(repairing(m,8.9f,-1,slope).work==1);
+            for (const float hitAt : {1.8f,3.f,8.f}) if (repairing(m,hitAt,-1,slope).seen) { // killed on the way or at work: he lies beside the tank
+                const auto down=shown(m,hitAt+5,-1,5,slope);
+                const Vec d=down.at-hull.at;
+                assert(down.seen && down.dead && down.prone==1 && std::abs(d.x*hull.right.x+d.z*hull.right.z)>half+.6f &&
+                       std::abs(down.at.y-slope(down.at.x,down.at.z))<.01f);
+            }
         }
     }
     // Solid things all around: they still get clear of the hull.
@@ -2066,6 +2078,13 @@ void checkSmoothSteps() {
         if (i) rate=std::max(rate,std::hypot(x-px,y-py)*100);
         px=x; py=y;
     }
+    m1::SteadyView view; // a tank crossing broken ground: the picture stays put, turns with the mouse and follows a long climb
+    view.step(1,2,10,0,.01f); assert(view.pitch==1);
+    for (int i=0;i<500;++i) view.step(1,i%100<50 ? 6.f : -6.f,8,0,.01f);
+    assert(view.pitch==1 && view.lean<1.6f);
+    view.step(1,0,0,2,.01f); assert(view.pitch==3);
+    for (int i=0;i<500;++i) view.step(1,20,0,0,.01f);
+    assert(view.pitch>9.5f && view.pitch<10.5f);
     assert(still>.2f && still<.6f && fast>still && fast<2.2f && rate<8);
     assert(m1::lookStep(true,1)<m1::lookStep(false,1)/4 && m1::lookStep(true,2)==2*m1::lookStep(true,1));
     float dx, dy; // the dial: up is ahead, and what is turned left shows on the left

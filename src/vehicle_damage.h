@@ -36,6 +36,8 @@ void start();
 void frame();
 void requestBailOut();
 void requestTrackRepair();
+// A round came down here, in metres. It can kill the men who fix the track. from: the way it came from.
+void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,uint32_t struck);
 void noteMpatShell(unsigned shellId, unsigned shooterId);
 void testFire(unsigned vehicle,Fire kind);
 // Practice range: a fire, or with bail the crew gets out, on a vehicle this PC runs. Protection
