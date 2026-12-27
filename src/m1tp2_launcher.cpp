@@ -691,6 +691,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmd, int) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.ConfigDebugHighlightIdConflicts = false; // a message for programmers, the UI test looks for these
 
     // Load crisp TrueType font baked at high res (28px) so maximizing on 1440p/21:9/4K stays razor-sharp
     float baseFontScale = 1.0f;

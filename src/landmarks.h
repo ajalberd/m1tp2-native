@@ -68,6 +68,8 @@ inline std::vector<Landmark> loadFile(const std::string& path) {
         std::snprintf(lm.name, sizeof lm.name, "%s", flds[4].c_str());
         if (count >= 6) {
             trimInPlace(flds[5]);
+            // The game font has no long dash and shows a question mark.
+            for (size_t at; (at = flds[5].find(" \xe2\x80\x94")) != std::string::npos;) flds[5].replace(at, 4, ",");
             std::snprintf(lm.bonus, sizeof lm.bonus, "%s", flds[5].c_str());
         }
         out.push_back(lm);

@@ -60,7 +60,7 @@ The host's strongpoints appear on every PC in LAN co-op. `python tools/run_campa
 
 In Dynamic mode, the Task Force screen keeps the tactical map on the left and shows your forces on the right. It lets you spend 2 CP per extra requisition point (up to three) or 4 salvage for 12 hours of immediate platoon repairs. The screen shows the cost before launch. Presets use only the free allowance.
 
-The same screen sells battle support. An **artillery barrage** (3 CP) fires five missions at the enemy groups that matter most, never closer than 450 m to friendly units. **Air cover** (3 CP) sends NATO aircraft and intercepts the enemy flight. **Recon** (2 CP) is paid at once and raises the mission's intel to 100%, which also puts a drone over the battlefield. Barrage and air cover are paid after the battle.
+The campaign assigns fire support to each battle for free, as in the original game: usually mortars, howitzers, rocket launchers and attack helicopters. You call it from the map. On Hard, active SAMs keep the aircraft away. The same screen sells battle support on top of that. An **artillery barrage** (3 CP) fires five missions at the enemy groups that matter most, never closer than 450 m to friendly units. **Air cover** (3 CP) sends NATO aircraft and intercepts the enemy flight. **Recon** (2 CP) is paid at once and raises the mission's intel to 100%, which also puts a drone over the battlefield. Barrage and air cover are paid after the battle.
 
 ## Air support and enemy reactions
 

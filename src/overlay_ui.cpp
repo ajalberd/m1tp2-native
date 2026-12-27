@@ -1273,6 +1273,7 @@ void OverlayInit(SDL_Window* window, SDL_GLContext glCtx) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
+    io.ConfigDebugHighlightIdConflicts = false; // a message for programmers, the UI test looks for these
     io.IniFilename = nullptr; // Keep clean, don't litter imgui.ini in game root
     ApplyMilitaryTheme();
     campaign_ui::init();

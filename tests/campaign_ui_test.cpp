@@ -119,6 +119,20 @@ int main(int argc, char** argv) {
         assert(ImGui::GetFont()->FontSize == 13.f);
         return a;
     };
+    // Two controls with one name: the library shows the player an error box when the mouse is on either.
+    auto uniqueNames = [&](int w, int h, const char* name) {
+        for (int y = 8; y < h; y += 18) for (int x = 12; x < w; x += 40) {
+            io.AddMousePosEvent(float(x), float(y));
+            frame(); frame();
+            if (GImGui->HoveredIdPreviousFrameItemCount > 1) {
+                std::printf("%s: two controls share a name at %d, %d\n", name, x, y);
+                std::fflush(stdout);
+                assert(false);
+            }
+        }
+        io.AddMousePosEvent(-100, -100);
+        frame();
+    };
     auto render = [&](int w, int h, const char* name) {
         io.DisplaySize = {float(w), float(h)};
         frame();
@@ -140,6 +154,7 @@ int main(int argc, char** argv) {
         std::printf("Campaign UI %s %dx%d OK\n", name, w, h);
     };
     render(1280, 720, "night");
+    uniqueNames(1280, 720, "Night board");
     auto key = [&](ImGuiKey k) {
         io.AddKeyEvent(k, true);
         auto a = frame();
@@ -213,11 +228,13 @@ int main(int argc, char** argv) {
     input.preview = &samplePrev;
     assert(!click(1100, 685).accept); // Map -> Task force
     render(1280, 720, "tactical");
+    uniqueNames(1280, 720, "Task force");
     assert(click(1100, 685).accept);  // Task force -> launch
     assert(!click(80, 685).cancel);   // Back to the map
     assert(click(80, 685).cancel);    // Back from Map -> cancel
     input.preview = nullptr;
     render(1280, 720, "classic98");
+    uniqueNames(1280, 720, "Map");
     zoom = 150;
     for (int i = campaign_ui::FieldMap; i < campaign_ui::StyleCount; ++i) {
         style = i;

@@ -814,6 +814,7 @@ void Screen::details(Box b) {
         for (const auto& p : loadout::presets) words += ImGui::CalcTextSize(p.name).x;
         const float pad = std::clamp((ImGui::GetContentRegionAvail().x - 2 * gap - words) / 3 - 1, 0.f, 2.f * em);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {0, ImGui::GetStyle().FramePadding.y});
+        ImGui::PushID("ammo"); // the task force has a Balanced button too
         for (int i = 0; i < loadout::Presets; ++i) {
             if (i) ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Button, current == i ? fade(p.accent, 65) : p.raised);
@@ -823,6 +824,7 @@ void Screen::details(Box b) {
             }
             ImGui::PopStyleColor();
         }
+        ImGui::PopID();
         ImGui::PopStyleVar();
         const char* why = fit == loadout::TankKiller ? "mostly tanks" : fit == loadout::BunkerBuster ? "bunkers ahead" : "mixed enemy";
         text(current == fit ? p.muted : p.gold, fmt("Suggested: %s, %s", loadout::presets[fit].name, why));
@@ -948,7 +950,7 @@ void Screen::details(Box b) {
                 text(on ? p.ink : p.muted, blocked && !on ? blocked : !can ? "Not enough CP" : note);
                 return hit && can;
             };
-            text(p.accent, "Battle support");
+            text(p.accent, "Battle support   on top of the free guns and aircraft");
             if (offer("Barrage", spending::kBarrageCp, board.support & spending::Barrage, nullptr,
                       board.support & spending::Barrage ? "Guns fire early on. Hold until they lift"
                                                        : "155 mm guns shell the enemy early on"))
