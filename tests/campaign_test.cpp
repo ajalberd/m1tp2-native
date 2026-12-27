@@ -1756,9 +1756,21 @@ void checkBailout() {
         planRepair(p,hull,0,hull.right*side,[](float,float){ return 0.f; });
         for (const auto& m : p.men) assert(dot(m.goal,hull.right)*side>1.5f);
     }
+    // A tank that is pushed and turned takes the living men at its side along. The dead stay.
+    {
+        const auto flat=[](float,float){ return 0.f; };
+        const Frame was{{10,0,20},{1,0,0},{0,1,0},{0,0,1}}, is{{14,0,17},{0,0,1},{0,1,0},{-1,0,0}};
+        Repair r; r.party.vehicle=16777216u; r.party.crew=15; r.hull=was; r.fell[1]=5;
+        planRepair(r.party,was,0,was.right,flat);
+        const auto old=r.party.men;
+        follow(r,is,flat);
+        const Vec a=old[0].goal-was.at, b=r.party.men[0].goal-is.at;
+        assert(std::abs(dot(a,was.right)-dot(b,is.right))<.001f && std::abs(dot(a,was.back)-dot(b,is.back))<.001f);
+        assert(r.party.men[1].goal.x==old[1].goal.x && r.party.men[1].goal.z==old[1].goal.z);
+    }
     // One track turns the hull slowly, both ways, and never past the order.
     assert(m1::driving::pivotStep(1000)==1000 && m1::driving::pivotStep(-0x40000000)==-m1::driving::pivotStep(0x40000000));
-    assert(m1::driving::pivotStep(0x40000000)>95000000 && m1::driving::pivotStep(0x40000000)<96000000);
+    assert(m1::driving::pivotStep(0x40000000)>167000000 && m1::driving::pivotStep(0x40000000)<168000000);
     // Solid things all around: they still get clear of the hull.
     Party walled; walled.vehicle=16777217; walled.unit=29; walled.crew=14;
     plan(walled,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}},0,{1,0,0},[](float,float){ return 0.f; },[](Vec,Vec){ return false; });

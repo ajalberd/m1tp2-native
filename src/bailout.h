@@ -32,6 +32,7 @@ inline std::vector<Party> parties;
 // Two men outside to fix a track. They climb back in when the job is done.
 struct Repair {
     Party party;
+    Frame hull{};       // where the tank stood when their way was last worked out
     int side = 0;       // of the broken track: 1 right, -1 left, 0 away from the enemy
     uint32_t home = 0;  // when they start back, 0 while they work
     uint32_t fell[2]{}; // when he was killed out there, 0 = alive. In the order of the men in the party
@@ -48,6 +49,7 @@ inline int seats(int unit) { // men in the vehicle, without passengers
 }
 unsigned hit(uint32_t vehicle, Vec burst, Vec from, int weapon, bool struck, float (*roll)()); // seats of the men it kills
 struct Target { Vec at{}, side{}; int man = -1; }; // side: outward from the hull
+bool waiting(uint32_t vehicle);                    // told to get out, but the tank still rolls
 std::vector<Target> targets(uint32_t vehicle);     // the men of the repair party who are outside and alive
 unsigned shoot(uint32_t vehicle, int man);         // the seat of the man who falls, as a bit
 void fall(uint32_t vehicle, unsigned men); // on the other PCs: bit 0 and 1
@@ -215,6 +217,23 @@ void planRepair(Party& party, const Frame& hull, float turret, Vec away, Ground 
         man.delay = .5f + 1.3f * i;
         ++i;
     }
+}
+// The tank was pushed or turned after they got out: the places beside it go along. Not those of the dead.
+template <class Ground>
+void follow(Repair& r, const Frame& now, Ground ground) {
+    const Vec moved = now.at - r.hull.at;
+    if (dot(moved, moved) < .02f * .02f && dot(now.back, r.hull.back) > .99995f) return;
+    auto carry = [&](Vec q) {
+        const Vec d = q - r.hull.at;
+        return now.at + now.right * dot(d, r.hull.right) + now.up * dot(d, r.hull.up) + now.back * dot(d, r.hull.back);
+    };
+    for (size_t i = 0; i < r.party.men.size(); ++i) {
+        if (i < 2 && r.fell[i]) continue;
+        Man& m = r.party.men[i];
+        for (Vec* q : {&m.hatch, &m.edge, &m.land, &m.goal}) *q = carry(*q);
+        for (Vec* q : {&m.land, &m.goal}) q->y = ground(q->x, q->z);
+    }
+    r.hull = now;
 }
 // Seconds a man needs for each part of the way.
 struct Way { float walk, fall, step = .8f; };

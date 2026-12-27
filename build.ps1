@@ -104,7 +104,7 @@ if (!(Test-Path $atlasHeader) -or [IO.File]::ReadAllText($atlasHeader) -cne $enc
 $oilAtlas = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'assets\oilfield\oilfield.png'))
 $oilHeader = Join-Path $build 'oilfield_png.inc'
 $oilEncoded = '"' + '\x' + [BitConverter]::ToString($oilAtlas).Replace('-', '\x') + '"'
-if (!(Test-Path $oilHeader) -or [IO.File]::ReadAllText($oilHeader) -cne $encoded) {
+if (!(Test-Path $oilHeader) -or [IO.File]::ReadAllText($oilHeader) -cne $oilEncoded) {
     [IO.File]::WriteAllText($oilHeader, $oilEncoded)
 }
 

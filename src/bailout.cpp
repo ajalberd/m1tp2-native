@@ -48,6 +48,10 @@ void repair(uint32_t vehicle, int type, unsigned crew, int side) {
 void goHome(uint32_t vehicle) {
     for (auto& r : repairs) if (r.party.vehicle == vehicle && !r.home) r.home = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
 }
+bool waiting(uint32_t vehicle) {
+    for (const auto& r : repairs) if (r.party.vehicle == vehicle) return !r.party.set && !r.home;
+    return false;
+}
 std::vector<Target> targets(uint32_t vehicle) {
     std::vector<Target> all;
     const auto now = mem<uint32_t>(addr::g_GameTicks);
@@ -118,9 +122,13 @@ void frameRepairs(uint32_t now) {
         }
         return !td || !mem<uint8_t>(td + 0x30) || (r.home && (!r.party.set || now - r.home > homeTicks));
     });
-    for (auto& r : repairs) if (!r.party.set) {
+    for (auto& r : repairs) {
         const auto p = find(r.party.vehicle);
+        if (!data(p) || (r.home && !r.party.set)) continue;
+        if (!r.party.set && mem<int>(p + 0x70)) continue; // nobody gets out before the tank stands still
         const Frame hull = crewman::hullFrame(p);
+        if (r.party.set) { follow(r, hull, ground); continue; }
+        r.hull = hull;
         r.party.west = (mem<uint32_t>(data(p) + 0x30) & 0xc000) == 0x8000;
         planRepair(r.party, hull, float(int32_t(mem<uint32_t>(p + 0x78) - mem<uint32_t>(p + 0x4c)) * (6.28318530718 / 4294967296.)),
                    r.side ? hull.right * float(r.side) : cover(p, hull), ground);

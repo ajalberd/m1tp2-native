@@ -858,9 +858,9 @@ void requestTrackRepair() {
     trackRepairDmgBefore = dmg;
     trackRepairCrewBefore = survivors;
     trackRepairActive = true;
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "Crew dismounting to repair the %s track (%us) - Ctrl+R cancels",
-                  noteTrack(p), trackRepairDur / 100u);
+    char msg[128];
+    std::snprintf(msg, sizeof msg, "%s to repair the %s track (%us) - Ctrl+R cancels",
+                  mem<int>(p + 0x70) ? "Two men get out when the tank stops," : "Crew dismounting", noteTrack(p), trackRepairDur / 100u);
     OverlayShowToast(msg, 3600);
     event(p, "track repair start");
     sendOut(p, td);
@@ -1024,6 +1024,7 @@ void frame() {
         std::snprintf(text, sizeof text, "The %s track is broken. The arrow keys still turn the hull: keep that side away from the enemy", side);
         if (oneTrack(sp)) OverlayShowToast(text, 7000);
     }
+    if (trackRepairActive && bailout::waiting(self)) trackRepairStart = now(); // the work starts when they are out
     if (trackRepairActive) {
         if (!std_ || self != trackRepairId || !mem<uint8_t>(std_ + 0x30) ||
             (ss && ss->burn.active()) || aliveCrewCount(std_) < trackRepairCrewBefore ||
@@ -1210,7 +1211,8 @@ void draw() {
         float frac = std::clamp(float(now() - trackRepairStart) / float(trackRepairDur), 0.f, 1.f);
         unsigned remSec = (trackRepairDur - std::min(trackRepairDur, now() - trackRepairStart) + 99u) / 100u;
         char buf[96];
-        std::snprintf(buf, sizeof buf, "REPAIRING TRACK  %us   [Ctrl+R Cancel | Ctrl+B Bail Out]", remSec);
+        if (bailout::waiting(trackRepairId)) std::snprintf(buf, sizeof buf, "WAITING FOR THE TANK TO STOP   [Ctrl+R Cancel | Ctrl+B Bail Out]");
+        else std::snprintf(buf, sizeof buf, "REPAIRING TRACK  %us   [Ctrl+R Cancel | Ctrl+B Bail Out]", remSec);
         auto size = ImGui::CalcTextSize(buf);
         float barW = std::max(size.x + 20.f, 260.f);
         ImVec2 at{x0 + (w - size.x) * .5f, y0 + .15f * h};

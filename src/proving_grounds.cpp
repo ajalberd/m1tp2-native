@@ -7,6 +7,7 @@
 #include "fieldworks.h"
 #include "spatial_audio.h"
 #include "range_controls.h"
+#include "bailout.h"
 #include "common.h"
 #include "campaign_tactics.h"
 #include "combat_ai.h"
@@ -1052,6 +1053,7 @@ void onFrame() {
     }
     // M1TP2_RANGE_TURN: 1 a track breaks, he turns right with the arrow key, sends the men out and tries to turn left.
     // 2 the same keys with both tracks, 3 a track breaks again every quarter second, to log the side.
+    // 4 he drives off, the track breaks at speed and he sends the men out at once. The tank is then shoved and turned.
     static int turnStep=0;
     if (elapsed<20) turnStep=0;
     char turns[4]{};
@@ -1069,7 +1071,18 @@ void onFrame() {
             e.type=SDL_EVENT_KEY_DOWN; e.key.scancode=key; e.key.down=true; SDL_PushEvent(&e);
             e.type=SDL_EVENT_KEY_UP; e.key.down=false; SDL_PushEvent(&e);
         };
-        if (std::atoi(turns)==3) {
+        if (std::atoi(turns)==4 && me) {
+            if (elapsed>=20+30u*turnStep && turnStep<5) { ++turnStep; press(SDL_SCANCODE_UP); }
+            if (turnStep==5 && elapsed>=1000) { ++turnStep; damage::throwTrack(mem<unsigned>(me)); damage::requestTrackRepair(); }
+            if (turnStep==6 && elapsed>=2700) { ++turnStep; mem<int>(me+0x40)+=768; mem<unsigned>(me+0x4c)+=0x10000000; }
+            if (elapsed%100<3) for (const auto& m : bailout::targets(mem<unsigned>(me))) {
+                const auto hull=crewman::hullFrame(me);
+                const auto d=crewman::operator-(m.at,hull.at);
+                LogPrintf("[RANGE] Man %d at %u: %.2f m right, %.2f m back of the middle\n",m.man,elapsed,
+                          crewman::dot(d,hull.right),crewman::dot(d,hull.back));
+            }
+        }
+        else if (std::atoi(turns)==3) {
             if (me) mem<unsigned>(me+0x4c)=mem<unsigned>(me+0x98)=0; // north, whoever fires
             if (me && elapsed>=200 && elapsed%25==0) mem<unsigned>(tankData(me)+0xb4)&=~1u;
             else if (me && elapsed>=200 && elapsed%25==3) damage::throwTrack(mem<unsigned>(me));
