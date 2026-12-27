@@ -16,6 +16,14 @@ inline int brokenTrackBrake(int speed, int dt) {
 }
 // A tank with one track left turns on the spot, slowly: degrees a second.
 constexpr int pivotRate = 14;
+// Which tanks turn the front to whoever shoots at them when a track is gone. Lighter vehicles gain nothing by it.
+inline bool turnsFront(int unit) { return unit == 0 || (unit >= 27 && unit <= 30) || unit == 51 || unit == 53; }
+// Off by more than 12 degrees he starts to turn, and stops within 3.
+inline bool keepsTurning(int off, bool turning) {
+    constexpr double degree = 4294967296. / 360.;
+    const double a = off < 0 ? -double(off) : double(off);
+    return a > (turning ? 3 : 12) * degree;
+}
 inline int pivotStep(int turn) {
     constexpr int most = int(pivotRate * (4294967296. / 360.));
     return turn > most ? most : turn < -most ? -most : turn;

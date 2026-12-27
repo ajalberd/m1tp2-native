@@ -5,6 +5,7 @@
 #include "net_lan.h"
 #include "patch.h"
 #include "strongpoint.h"
+#include "threat.h"
 #include "vehicle_damage.h"
 #include <unordered_map>
 #include <algorithm>
@@ -820,8 +821,40 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
 }
 
 // A tank with a broken track cannot move: 0x41c17a sets its speed to 0 and its ordered heading to the present one.
-// The other track still drives, so the player can turn the hull on the spot with his usual orders.
+// The other track still drives, so the player can turn the hull on the spot with his usual orders. The other tank
+// crews turn the front to whoever shoots at them, or else to their target.
 struct { uint32_t id, tick; } pivot;
+struct Turner { uint32_t tick = 0, look = 0; float x = 0, z = 0; bool foe = false, turning = false; };
+std::unordered_map<uint32_t, Turner> turners;
+bool faceFoe(uint32_t self, uint32_t heading, uint32_t now) {
+    const uint32_t id = mem<uint32_t>(self);
+    if (id == mem<uint32_t>(addr::g_PlayerVehicleId) || !turnsFront(mem<int>(self + 0x74)) || !damage::oneTrack(self) ||
+        strongpoint::held(id)) return false;
+    if (NetLanSessionActive() && id >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xFF)) return false; // its owner turns it
+    auto& t = turners[id];
+    if (now < t.tick || now - t.tick > 50) t = {}; // new to this, or another battle
+    t.tick = now;
+    if (!t.look || now - t.look >= 300) { // he does not swing between two of them
+        t.look = now;
+        const auto* alarm = threat::of(id);
+        const uint32_t aim = mem<uint32_t>(self + 0x88);
+        const uint32_t target = aim && aim != ~0u ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(aim) : 0;
+        if (alarm && alarm->within(2000, int(now))) { t.foe = true; t.x = alarm->x; t.z = alarm->z; }
+        else if (target && mem<int>(target + 0x38) == 1) { t.foe = true; t.x = mem<int>(target + 0x40) / units; t.z = mem<int>(target + 0x48) / units; }
+        else t.foe = false;
+    }
+    if (!t.foe || mem<int>(self + 0x70)) return false;
+    const double dx = mem<int>(self + 0x40) / units - t.x, dz = mem<int>(self + 0x48) / units - t.z;
+    if (dx * dx + dz * dz < 25) return false;
+    const uint32_t want = uint32_t(int64_t(std::atan2(dx, dz) * (4294967296. / 6.28318530718)));
+    const bool was = t.turning;
+    t.turning = keepsTurning(int32_t(want - heading), was);
+    if (t.turning && !was) LogPrintf("[DRIVING] t=%u %08X turns its front to the enemy on one track, %.0f degrees\n", now, id,
+                                     int32_t(want - heading) / 11930464.7);
+    if (!t.turning) return false;
+    mem<uint32_t>(self + 0x98) = want;
+    return true;
+}
 extern "C" void __cdecl Impl_Immobile(uint32_t self, uint32_t heading) {
     const uint32_t id = mem<uint32_t>(self), now = mem<uint32_t>(addr::g_GameTicks), td = mem<uint32_t>(self + 0x288);
     if (damage::enabled() && mem<int>(self + 0x38) == 1 && td && mem<uint8_t>(td + 0x30) && (mem<uint32_t>(td + 0xb4) & 1))
@@ -831,12 +864,16 @@ extern "C" void __cdecl Impl_Immobile(uint32_t self, uint32_t heading) {
         pivot = {id, now};
         if (going) return;
     }
+    if (faceFoe(self, heading, now)) return;
     mem<uint32_t>(self + 0x98) = heading;
 }
 extern "C" int __cdecl Impl_HullTurn(int turn, int low, int high, uint32_t self) {
     turn = std::clamp(turn, low, high);
     const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
-    if (pivot.id != mem<uint32_t>(self) || pivot.tick != now) return turn;
+    if (pivot.id != mem<uint32_t>(self) || pivot.tick != now) {
+        const auto t = turners.empty() ? turners.end() : turners.find(mem<uint32_t>(self));
+        if (t == turners.end() || t->second.tick != now || !t->second.turning) return turn;
+    }
     turn = pivotStep(turn);
     if (std::abs(turn) > 0x100000 && now % 25 == 0) mem<int>(self + 0x14c) = 0; // the other PCs hear of it now
     return turn;

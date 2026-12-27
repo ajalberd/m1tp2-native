@@ -1771,6 +1771,13 @@ void checkBailout() {
     // A broken track stops the tank, from either direction and without rolling back.
     assert(m1::driving::brokenTrackBrake(2745,1)==2738 && m1::driving::brokenTrackBrake(-2745,1)==-2738);
     assert(m1::driving::brokenTrackBrake(5,1)==0 && m1::driving::brokenTrackBrake(-5,1)==0 && m1::driving::brokenTrackBrake(900,0)==900);
+    {
+        using namespace m1::driving;
+        constexpr int degree=11930465;
+        assert(turnsFront(0) && turnsFront(29) && !turnsFront(32) && !turnsFront(34) && !turnsFront(88));
+        assert(!keepsTurning(10*degree,false) && keepsTurning(-13*degree,false) && keepsTurning(5*degree,true) && !keepsTurning(-2*degree,true));
+        assert(keepsTurning(INT32_MIN,false));
+    }
     // One track turns the hull slowly, both ways, and never past the order.
     assert(m1::driving::pivotStep(1000)==1000 && m1::driving::pivotStep(-0x40000000)==-m1::driving::pivotStep(0x40000000));
     assert(m1::driving::pivotStep(0x40000000)>167000000 && m1::driving::pivotStep(0x40000000)<168000000);

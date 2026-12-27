@@ -1054,6 +1054,7 @@ void onFrame() {
     // M1TP2_RANGE_TURN: 1 a track breaks, he turns right with the arrow key, sends the men out and tries to turn left.
     // 2 the same keys with both tracks, 3 a track breaks again every quarter second, to log the side.
     // 4 he drives off, the track breaks at speed and he sends the men out at once. The tank is then shoved and turned.
+    // 5 every tank but his loses a track and stands with its side to him.
     static int turnStep=0;
     if (elapsed<20) turnStep=0;
     char turns[4]{};
@@ -1081,6 +1082,21 @@ void onFrame() {
                 LogPrintf("[RANGE] Man %d at %u: %.2f m right, %.2f m back of the middle\n",m.man,elapsed,
                           crewman::dot(d,hull.right),crewman::dot(d,hull.back));
             }
+        }
+        else if (std::atoi(turns)==5) {
+            if (elapsed>=300 && !turnStep) {
+                turnStep=1;
+                vehicles([&](uint32_t p,uint32_t) {
+                    if (p==me || !damage::canDrill(mem<unsigned>(p))) return;
+                    mem<unsigned>(p+0x4c)+=0x40000000;
+                    damage::throwTrack(mem<unsigned>(p));
+                });
+            }
+            if (elapsed%100==0) vehicles([&](uint32_t p,uint32_t td) {
+                if (p!=me && (mem<unsigned>(td+0xb4)&1))
+                    LogPrintf("[RANGE] Unit %d %08X side %x at %u: hull %.1f, alive %d, target %08X\n",mem<int>(p+0x74),mem<unsigned>(p),
+                              mem<unsigned>(td+0x30)&0xc000,elapsed,mem<unsigned>(p+0x4c)/11930464.7,mem<uint8_t>(td+0x30),mem<unsigned>(p+0x88));
+            });
         }
         else if (std::atoi(turns)==3) {
             if (me) mem<unsigned>(me+0x4c)=mem<unsigned>(me+0x98)=0; // north, whoever fires

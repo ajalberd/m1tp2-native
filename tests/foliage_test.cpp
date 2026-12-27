@@ -106,6 +106,8 @@ bool WriteBytes(uint32_t, const void*, size_t) { return false; }
 std::string m1::VfsFieldworksPath() { return {}; }
 #include "../src/foliage_3d.cpp"
 #include "../src/glide_gl.cpp"
+#include "../src/threat.h"
+namespace m1::threat { const Alarm* of(uint32_t) { return nullptr; } }
 namespace m1::damage { bool oneTrack(uint32_t) { return false; } bool enabled() { return false; } }
 #include "../src/vehicle_driving.cpp"
 #include "../src/forest_cover.cpp"
