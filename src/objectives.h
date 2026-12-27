@@ -196,10 +196,14 @@ inline int gained(const Plan& p, const Progress& done) {
 // force is destroyed. Extra garrisons don't count, or a second objective would delay the win.
 inline bool mainTaken(int inside, int dead, int total) { return total > 0 && !inside && dead * 2 >= total; }
 // A full attack comes in waves, and half of it is dead before the second one arrives. It is beaten
-// at 70%, or at half once it has had time to get here: a few stragglers must not hold up the win.
-inline constexpr int beatenShare = 70, spentAfter = 900; // percent, seconds
-inline bool attackBeaten(int inside, int dead, int total, int seconds) {
-    return mainTaken(inside, dead, total) && (dead * 100 >= total * beatenShare || seconds >= spentAfter);
+// at 70% with nobody left on the way. After 15 minutes 70% is enough, or half with nobody on the way, and after
+// 20 minutes half: a few stragglers must not hold up the win.
+inline constexpr int beatenShare = 70, spentAfter = 900, overAfter = 1200; // percent, seconds
+inline constexpr float comingM = 3500; // one this near to the line is still coming, even when it stands to shoot
+inline bool attackBeaten(int inside, int dead, int total, int seconds, bool coming) {
+    if (!mainTaken(inside, dead, total)) return false;
+    const bool most = dead * 100 >= total * beatenShare, spent = seconds >= spentAfter;
+    return coming ? (most && spent) || seconds >= overAfter : most || spent;
 }
 // The line breaks when enemy vehicles stay in the circle and half of our side is gone.
 struct Line {

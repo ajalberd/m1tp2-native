@@ -305,17 +305,20 @@ struct NightSpotContext {
 // night sight of a T-72 does.
 inline float ThermalReachM(int unit) { return unit == 67 || unit == 68 ? 3000.f : unit == 27 ? 1800.f : 0.f; }
 
+inline constexpr int kFlashSeen = 1500; // ticks a crew remembers where a flash was. It looks about every four seconds, and laying the gun takes a few more.
+
 inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     float lv = std::clamp(ctx.lowVisFactor, 0.0f, 1.0f);
     if (lv <= 0.01f || !ctx.observerIsOpfor || ctx.targetIsAir) return 1.0f;
 
     // Interpolate optical ceilings smoothly between daylight (3400-4200m) and full night (950-1800m):
-    //   Full night (1.00): 950m stationary, 1350m moving, 1800m muzzle flash; falloff starts @ 400m
-    //   Twilight   (0.55): ~1680m stationary, ~2180m moving, ~2650m flash;   falloff starts @ 690m
-    //   Dawn/Haze  (0.25): ~2550m stationary, ~3050m moving, ~3500m flash;   falloff starts @ 1050m
+    //   Full night (1.00): 950m stationary, 1350m moving, 2300m muzzle flash; falloff starts @ 400m
+    //   Twilight   (0.55): ~1800m stationary, ~2200m moving, ~2950m flash;   falloff starts @ 740m
+    //   Dawn/Haze  (0.25): ~2500m stationary, ~2900m moving, ~3500m flash;   falloff starts @ 960m
+    // A flash in the dark is hard to miss, so most crews notice it at their next look, and shoot at the place.
     float baseStat = 3400.0f - (3400.0f -  950.0f) * std::pow(lv, 0.72f);
     float baseMov  = 3800.0f - (3800.0f - 1350.0f) * std::pow(lv, 0.72f);
-    float baseFire = 4200.0f - (4200.0f - 1800.0f) * std::pow(lv, 0.72f);
+    float baseFire = 4200.0f - (4200.0f - 2300.0f) * std::pow(lv, 0.72f);
 
     float maxRangeM = baseStat;
     if (ctx.targetMoving)    maxRangeM = baseMov;
@@ -335,9 +338,9 @@ inline float OpforNightSpotChance(const NightSpotContext& ctx) {
     float t = (ctx.distM - nearRangeM) / std::max(100.0f, maxRangeM - nearRangeM);
     float inv = 1.0f - t;
     if (ctx.forceSpot) {
-        return 0.45f + 0.55f * inv;
+        return std::max(ctx.targetJustFired ? 0.9f : 0.0f, 0.45f + 0.55f * inv);
     }
-    return 0.05f + 0.95f * inv * inv * inv;
+    return std::max(ctx.targetJustFired ? 0.6f : 0.0f, 0.05f + 0.95f * inv * inv * inv);
 }
 
 // How far off a gunner aims in the dark, against one who has only the T-72's active infrared sight. The T-80U's sight

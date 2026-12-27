@@ -969,8 +969,8 @@ static bool Defending(const DirectorOpOffer& sel, const dynamic::ActiveMission* 
 
 // Platoons beside the player's own. On a hold from Medium up the line is thinner, or the enemy
 // never gets near it.
-static int MaxAttached(const DirectorOpOffer& sel, const dynamic::ActiveMission* dynM) {
-    return dynM && dynM->gx > 0 && dynM->opKind == 2 && sel.difficulty >= OP_DIFF_MEDIUM ? 2 : 3;
+static int MaxAttached(const DirectorOpOffer& sel, const dynamic::ActiveMission* dynM, bool random = false) {
+    return dynM && dynM->gx > 0 && dynM->opKind == 2 && sel.difficulty >= OP_DIFF_MEDIUM ? (random ? 1 : 2) : 3;
 }
 
 // Battle file headings: zero faces north (-Z) and positive turns west.
@@ -3040,7 +3040,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
                 }
                 // The tank platoon added on a hold counts as one of the attached ones.
                 if (pid != 0 && pslot != 0 && defending && effectiveOpKind == 6 &&
-                    ++stockAllies >= MaxAttached(sel, hasDynMission ? &dynMission : nullptr)) {
+                    ++stockAllies >= MaxAttached(sel, hasDynMission ? &dynMission : nullptr, true)) {
                     skippingOrderLines = true;
                     continue;
                 }

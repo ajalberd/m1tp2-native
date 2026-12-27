@@ -245,8 +245,10 @@ static void checkBattlefieldLayout() {
         assert(!objectives::plan(r,{}).count); // no place on the map in reach: the stock battle
         assert(!std::strcmp(compass(1,-1),"NE") && !std::strcmp(compass(0,1),"S") && !std::strcmp(compass(-1,0),"W"));
         assert(mainTaken(0,5,10) && !mainTaken(1,9,10) && !mainTaken(0,4,10) && !mainTaken(0,0,0));
-        assert(attackBeaten(0,7,10,100) && !attackBeaten(0,6,10,100) && !attackBeaten(1,9,10,100));
-        assert(attackBeaten(0,5,10,900) && !attackBeaten(0,4,10,5000) && !attackBeaten(1,5,10,900));
+        assert(attackBeaten(0,7,10,100,false) && !attackBeaten(0,6,10,100,false) && !attackBeaten(1,9,10,100,false));
+        assert(attackBeaten(0,5,10,900,false) && !attackBeaten(0,4,10,5000,false) && !attackBeaten(1,5,10,900,false));
+        assert(!attackBeaten(0,29,41,538,true) && attackBeaten(0,29,41,900,true)); // 12 of them were still on the way
+        assert(!attackBeaten(0,5,10,1100,true) && attackBeaten(0,5,10,1200,true) && !attackBeaten(1,9,10,1200,true));
         {
             Line line;
             assert(line.update(10,8,14)==Line::Holds && line.update(11,2,5)==Line::Holds); // strong side, then too few of them
@@ -1902,7 +1904,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
         std::filesystem::create_directories(to);
         for (const char* f : {"terrain.dat","height.dat"}) std::filesystem::copy_file(game/"World"/world/f,to/f);
         int inView=0,bmpView=0,exposed=0,crowded=0,ahead=0;
-        int startsInView=0,mostAttached=0;
+        int startsInView=0,mostAttached=0,randomHolds=0,randomAllies=0;
         std::vector<double> start; // km from the line to each attacking platoon
         for (const char* f : {"objects.txt","landmarks.txt"}) std::filesystem::copy_file(mods/world/f,to/f);
         g_parsed.world=world;
@@ -1945,6 +1947,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
             chosen.axisX=int16_t(ax*std::cos(a)-az*std::sin(a)); chosen.axisZ=int16_t(ax*std::sin(a)+az*std::cos(a));
             CampaignDirectorSelectOffer(i);
             const auto& sel=g_board.offers[g_board.selectedIdx];
+            ApplyRequisitionPresetLocked(holds%2 ? 3 : 0); // every other one leaves the allies to chance
             BattleLayoutPreview L{};
             assert(ComputeBattleLayout(AimBattle(g_parsed,sel,&chosen,"sweep"),sel,g_board.isDefense,&chosen,"sweep",L) && L.defending);
             assert(GenerateEnhancedBattleLocked("Game/battle.txt","sweep"));
@@ -1973,9 +1976,10 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 if (start.back()<3.5) std::printf("  close: %s %s turn %d, %.1f km\n",world.c_str(),chosen.sectorName,turn,start.back());
             }
             assert(truck==L.goals.hold);
-            assert(attached<=(sel.difficulty==OP_DIFF_EASY ? 3 : 2));
+            assert(attached<=(sel.difficulty==OP_DIFF_EASY ? 3 : g_board.useStockAllies ? 1 : 2));
             assert(objectives::planned.push==(L.goals.hold && sel.difficulty!=OP_DIFF_EASY));
             mostAttached=std::max(mostAttached,attached);
+            if (g_board.useStockAllies) ++randomHolds, randomAllies+=attached;
             if (L.goals.hold) {
                 const auto& g=L.goals.goals[1];
                 const auto& d=L.line.dug[0];
@@ -2014,6 +2018,7 @@ static void checkHoldSites(const std::filesystem::path& game) {
                 if (!held) std::printf("  empty: %s %s, difficulty %d, type %d at %d,%d\n",world.c_str(),chosen.sectorName,sel.difficulty,t.type,t.gx,t.gz);
             }
         }
+        std::printf("%s: %d holds with random allies, %d allied platoons\n",world.c_str(),randomHolds,randomAllies);
         std::printf("%s: BMPs at %d of %d\n",world.c_str(),armored,wanted);
         std::printf("%s: %d garrisons in view within 2.4 km, %d attackers in the circle, %d allies ahead\n",world.c_str(),exposed,crowded,ahead);
         std::printf("%s: garrison tanks in view from the line at any range: %d of %d, BMPs %d of %d\n",world.c_str(),inView,goals,bmpView,armored);

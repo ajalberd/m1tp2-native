@@ -887,7 +887,8 @@ void Screen::details(Box b) {
             text(p.muted, fmt("%dh of repairs for all tanks. No time passes.", spending::kRepairHours));
         }
         if (board.useStockAllies)
-            text(p.muted, "The game assigns up to two supporting platoons from your service branch.");
+            text(p.muted, board.reqMax < 3 ? "The game assigns one supporting platoon. Pick your own to bring two."
+                                          : "The game assigns up to two supporting platoons from your service branch.");
         else {
             int cols = std::max(1, int(ImGui::GetContentRegionAvail().x / (15.5f * em)));
             if (ImGui::BeginTable("catalog", cols, ImGuiTableFlags_SizingStretchSame)) {

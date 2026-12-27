@@ -3040,7 +3040,7 @@ static void checkCombatAI() {
         c.lowVisFactor = 1.0f; c.observerIsOpfor = true; c.distM = 1100.f;
         // Stationary dark target at 1100m at full night: OPFOR cannot spot (> 950m ceiling)
         assert(OpforNightSpotChance(c) == 0.0f);
-        // Moving target at 1100m: low spot chance (< 1350m ceiling); muzzle flash extends to 1800m
+        // Moving target at 1100m: low spot chance (< 1350m ceiling); muzzle flash extends to 2300m
         c.targetMoving = true;
         float pMov = OpforNightSpotChance(c);
         assert(pMov > 0.04f && pMov < 0.25f);
@@ -3055,6 +3055,8 @@ static void checkCombatAI() {
         c.distM = 3200.f; assert(OpforNightSpotChance(c) == 0.0f);
         c.targetJustFired = true; assert(OpforNightSpotChance(c) > 0.2f);
         c.thermalM = 0; assert(OpforNightSpotChance(c) == 0.0f);
+        c.distM = 2100.f; assert(OpforNightSpotChance(c) >= 0.6f); // the flash of a tank 2 km off gives it away
+        c.distM = 2400.f; assert(OpforNightSpotChance(c) == 0.0f);
         // Deep twilight (0.55): stationary target at 1100m IS spottable, but 1900m stationary is not
         c.lowVisFactor = 0.55f; c.targetMoving = false; c.targetJustFired = false;
         c.distM = 1100.f; assert(OpforNightSpotChance(c) > 0.10f);

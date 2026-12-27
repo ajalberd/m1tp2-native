@@ -18,8 +18,8 @@ constexpr float unitsPerGrid = 25600;
 
 unsigned lastLook = 0;
 Line line;
-bool breaking = false, broken = false, halfTold = false;
-unsigned warned = 0;
+bool breaking = false, broken = false, halfTold = false, mostTold = false;
+unsigned warned = 0, lastComing = 0;
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 struct Count { int inside = 0, ours = 0; };
@@ -96,7 +96,9 @@ void complete(int i) {
 // The host scores a co-op battle.
 bool follower() { return NetLanSessionActive() && !NetLanIsHost(); }
 void check() {
-    int dead = 0, total = 0, enemies = 0, guards = 0, guardsLeft = 0;
+    int dead = 0, total = 0, enemies = 0, guards = 0, guardsLeft = 0, onWay = 0;
+    const int post = planned.main();
+    const unsigned t = mem<unsigned>(addr::g_GameTicks);
     vehicles([&](uint32_t p, bool blue, bool alive) {
         if (blue) return;
         enemies += alive;
@@ -104,6 +106,11 @@ void check() {
         if (slot >= callsign && slot < callsign + perSite * maxGoals) { ++guards; guardsLeft += alive; return; }
         ++total;
         dead += !alive;
+        // Whoever drives, or stands within reach of the line. Not one that can't move any more.
+        if (alive && post >= 0 && !(mem<unsigned>(mem<unsigned>(p + 0x288) + 0xb4) & 3))
+            onWay += std::abs(mem<int>(p + 0x70)) >= 512 ||
+                    std::hypot(mem<int>(p + 0x40) - planned.goals[post].gx * unitsPerGrid,
+                               mem<int>(p + 0x48) - planned.goals[post].gz * unitsPerGrid) < comingM * 256;
     });
     // The enemy spawns over the first moments.
     if (!total) return;
@@ -111,6 +118,13 @@ void check() {
         halfTold = true;
         LogPrintf("[OBJECTIVES] Half of the attack destroyed, %d/%d\n", dead, total);
         OverlayShowToast("Half of the attack is destroyed. Hold on, there are more coming.", 6000);
+    }
+    if (onWay) lastComing = t;
+    const bool coming = onWay || (lastComing && t - lastComing < 1000); // a moment's halt is not the end of it
+    if (planned.push && !now.banked && !mostTold && coming && dead * 100 >= total * beatenShare) {
+        mostTold = true;
+        LogPrintf("[OBJECTIVES] Most of the attack destroyed, %d/%d, %d still coming\n", dead, total, onWay);
+        OverlayShowToast("Most of the attack is destroyed. Stop the last of them.", 6000);
     }
     const bool half = now.halved();
     if (planned.hold) {
@@ -124,7 +138,7 @@ void check() {
         if (g.kind == Kind::Bunkers) won |= strongpoint::cleared();
         else {
             const auto c = look(g);
-            won |= g.kind == Kind::Main ? (planned.push ? attackBeaten(c.inside, dead, total, int(mem<unsigned>(addr::g_GameTicks) / 100))
+            won |= g.kind == Kind::Main ? (planned.push ? attackBeaten(c.inside, dead, total, int(t / 100), coming)
                                                        : mainTaken(c.inside, dead, total)) : !c.inside && c.ours && !(planned.hold && guardsLeft);
         }
         if (won) complete(i);
@@ -225,9 +239,9 @@ bool active() { return planned.count && !range::active() && (CampaignIsActive() 
 bool banked() { return planned.count && now.banked; }
 void newBattle() {
     now = {};
-    lastLook = warned = 0;
+    lastLook = warned = lastComing = 0;
     line = {};
-    breaking = broken = halfTold = false;
+    breaking = broken = halfTold = mostTold = false;
 }
 
 void follow(const Plan& plan, const Progress& progress) {

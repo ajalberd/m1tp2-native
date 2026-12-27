@@ -730,15 +730,14 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
 
                 int32_t tgtType   = *reinterpret_cast<const int32_t*>(tgt + 0x38);
                 int32_t tgtSpd    = *reinterpret_cast<const int32_t*>(tgt + 0x70);
-                int32_t reloadEnd = *reinterpret_cast<const int32_t*>(tgt + 0x144);
-                int32_t nowTick   = mem<int32_t>(addr::g_GameTicks);
+                const int* fired  = threat::fired(*reinterpret_cast<const uint32_t*>(tgt));
 
                 combat_ai::NightSpotContext ctx{};
                 ctx.lowVisFactor    = lowVis;
                 ctx.observerIsOpfor = true;
                 ctx.targetIsAir     = (tgtType == 9 || tgtType == 0xE);
                 ctx.targetMoving    = (tgtSpd >= 512 || tgtSpd <= -512);
-                ctx.targetJustFired = (reloadEnd > nowTick && (reloadEnd - nowTick) < 1200);
+                ctx.targetJustFired = fired && mem<int32_t>(addr::g_GameTicks) - *fired < combat_ai::kFlashSeen;
                 ctx.forceSpot       = (forceSpot != 0);
                 const int32_t obsUnit = *reinterpret_cast<const int32_t*>(obs + 0x74);
                 ctx.thermalM        = combat_ai::ThermalReachM(obsUnit);
