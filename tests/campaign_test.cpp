@@ -1768,6 +1768,9 @@ void checkBailout() {
         assert(std::abs(dot(a,was.right)-dot(b,is.right))<.001f && std::abs(dot(a,was.back)-dot(b,is.back))<.001f);
         assert(r.party.men[1].goal.x==old[1].goal.x && r.party.men[1].goal.z==old[1].goal.z);
     }
+    // A broken track stops the tank, from either direction and without rolling back.
+    assert(m1::driving::brokenTrackBrake(2745,1)==2738 && m1::driving::brokenTrackBrake(-2745,1)==-2738);
+    assert(m1::driving::brokenTrackBrake(5,1)==0 && m1::driving::brokenTrackBrake(-5,1)==0 && m1::driving::brokenTrackBrake(900,0)==900);
     // One track turns the hull slowly, both ways, and never past the order.
     assert(m1::driving::pivotStep(1000)==1000 && m1::driving::pivotStep(-0x40000000)==-m1::driving::pivotStep(0x40000000));
     assert(m1::driving::pivotStep(0x40000000)>167000000 && m1::driving::pivotStep(0x40000000)<168000000);

@@ -9,6 +9,11 @@ inline int wholeStep(int speed, int dt, int& left) {
     left = int(total % 100);
     return int(total / 100);
 }
+// A broken track digs in. With the 1.2 m/s2 at which the game lets a halted vehicle roll out, this makes about 4.
+inline int brokenTrackBrake(int speed, int dt) {
+    const int loss = 725 * (dt < 0 ? 0 : dt > 20 ? 20 : dt) / 100;
+    return speed > loss ? speed - loss : speed < -loss ? speed + loss : 0;
+}
 // A tank with one track left turns on the spot, slowly: degrees a second.
 constexpr int pivotRate = 14;
 inline int pivotStep(int turn) {

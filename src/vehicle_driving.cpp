@@ -823,7 +823,9 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
 // The other track still drives, so the player can turn the hull on the spot with his usual orders.
 struct { uint32_t id, tick; } pivot;
 extern "C" void __cdecl Impl_Immobile(uint32_t self, uint32_t heading) {
-    const uint32_t id = mem<uint32_t>(self), now = mem<uint32_t>(addr::g_GameTicks);
+    const uint32_t id = mem<uint32_t>(self), now = mem<uint32_t>(addr::g_GameTicks), td = mem<uint32_t>(self + 0x288);
+    if (damage::enabled() && mem<int>(self + 0x38) == 1 && td && mem<uint8_t>(td + 0x30) && (mem<uint32_t>(td + 0xb4) & 1))
+        mem<int>(self + 0x70) = brokenTrackBrake(mem<int>(self + 0x70), mem<int>(0x4810cc));
     if (id == mem<uint32_t>(addr::g_PlayerVehicleId) && mem<int>(self + 0x294) == 0x22 && damage::oneTrack(self)) {
         const bool going = pivot.id == id && now - pivot.tick < 50; // an order from before the hit is over
         pivot = {id, now};
