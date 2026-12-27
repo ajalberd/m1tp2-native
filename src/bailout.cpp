@@ -47,6 +47,26 @@ void repair(uint32_t vehicle, int type, unsigned crew) {
 void goHome(uint32_t vehicle) {
     for (auto& r : repairs) if (r.party.vehicle == vehicle && !r.home) r.home = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
 }
+std::vector<Target> targets(uint32_t vehicle) {
+    std::vector<Target> all;
+    const auto now = mem<uint32_t>(addr::g_GameTicks);
+    for (const auto& r : repairs) {
+        if (r.party.vehicle != vehicle || !r.party.set) continue;
+        for (int i = 0; i < std::min(2, int(r.party.men.size())); ++i) {
+            const Man& m = r.party.men[size_t(i)];
+            const Act a = repairing(m, (now - r.party.start) / 100.f, r.home ? (now - r.home) / 100.f : -1.f, ground);
+            if (a.seen && !r.fell[i]) all.push_back({a.at, unit(Vec{m.land.x - m.edge.x, 0, m.land.z - m.edge.z}), i});
+        }
+    }
+    return all;
+}
+unsigned shoot(uint32_t vehicle, int man) {
+    for (auto& r : repairs) if (r.party.vehicle == vehicle && r.party.set && man >= 0 && man < 2 && !r.fell[man]) {
+        r.fell[man] = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
+        return 1u << seatOf(r.party, man);
+    }
+    return 0;
+}
 void fall(uint32_t vehicle, unsigned men) {
     const auto now = std::max(1u, mem<uint32_t>(addr::g_GameTicks));
     for (auto& r : repairs) if (r.party.vehicle == vehicle && r.party.set)

@@ -844,12 +844,9 @@ void requestTrackRepair() {
     sendOut(p, td);
 }
 
-void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,uint32_t struck) {
-    if (!enabled() || bailout::repairs.empty()) return;
+void repairCrewKilled(uint32_t dead) {
     const unsigned self=mem<unsigned>(addr::g_PlayerVehicleId),p=object(self),td=data(p);
-    if (!alive(td) || !ours(self) || range::protectedVehicle(self)) return;
-    const unsigned dead=bailout::hit(self,{x,y,z},{fromX,0,fromZ},weapon,struck==self,[] { return randomRoll(1000)/1000.f; });
-    if (!dead) return;
+    if (!dead || !alive(td)) return;
     static constexpr const char* names[]={"loader","driver","gunner","commander"};
     std::string who;
     int n=0;
@@ -871,6 +868,12 @@ void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,
         event(p,"out of action");
     }
     OverlayShowToast(text,6000);
+}
+void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,uint32_t struck) {
+    if (!enabled() || bailout::repairs.empty()) return;
+    const unsigned self=mem<unsigned>(addr::g_PlayerVehicleId),p=object(self),td=data(p);
+    if (!alive(td) || !ours(self) || range::protectedVehicle(self)) return;
+    repairCrewKilled(bailout::hit(self,{x,y,z},{fromX,0,fromZ},weapon,struck==self,[] { return randomRoll(1000)/1000.f; }));
 }
 
 static void tickMpatProximity() {

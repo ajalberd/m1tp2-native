@@ -46,6 +46,9 @@ inline int seats(int unit) { // men in the vehicle, without passengers
     }
 }
 unsigned hit(uint32_t vehicle, Vec burst, Vec from, int weapon, bool struck, float (*roll)()); // seats of the men it kills
+struct Target { Vec at{}, side{}; int man = -1; }; // side: outward from the hull
+std::vector<Target> targets(uint32_t vehicle);     // the men of the repair party who are outside and alive
+unsigned shoot(uint32_t vehicle, int man);         // the seat of the man who falls, as a bit
 void fall(uint32_t vehicle, unsigned men); // on the other PCs: bit 0 and 1
 unsigned fallen(uint32_t vehicle);
 inline bool truck(int unit) { return seats(unit) == 2; }
@@ -430,6 +433,13 @@ inline int seatOf(const Party& p, int man) {
 }
 // Chance that a round kills a man at the track. struck: it hit his tank. from: -1 to 1, 1 = it came from his side.
 // dist: metres from the burst to him. The hull stops what comes from the other side.
+// Chance that one burst of a machine gun or rifle kills a man at the track. They kneel in the open and do not move.
+constexpr float covered = -.12f; // from: further round than this, the hull hides them
+inline float burstRisk(int weapon, float dist, float from) {
+    if (from < covered) return 0;
+    const float base = weapon == 62 || weapon == 66 ? .08f : weapon == 63 || weapon == 67 ? .14f : .20f; // rifles, light machine guns, mounted guns
+    return base * std::clamp(200 / std::max(dist, 1.f), .2f, 2.f);
+}
 enum class Round { Small, Cannon, Solid, Blast, Artillery };
 inline float deadly(Round r, bool struck, float from, float dist) {
     if (r == Round::Small) return 0;

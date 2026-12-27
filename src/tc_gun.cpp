@@ -1,4 +1,5 @@
 #include "tc_gun.h"
+#include "bailout.h"
 #include "bunker.h"
 #include "combat_ai.h"
 #include "common.h"
@@ -14,6 +15,7 @@
 #include "proving_grounds.h"
 #include "radio_chatter.h"
 #include "spatial_audio.h"
+#include "vehicle_damage.h"
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -76,6 +78,8 @@ void follow(uint32_t id, float up, bool aims, uint32_t now, uint32_t dt) {
 }
 struct Shooter { uint32_t id, next, shotAt; int left; const Rifle* rifle; };
 std::vector<Shooter> shooters;
+struct Hunter { uint32_t id, next, shotAt; int left, weapon; V at; bool sees; };
+std::vector<Hunter> hunters; // those who fire at the men at a broken track
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
 uint32_t data(uint32_t p) { const auto td = mem<uint32_t>(p + 0x288); return valid(td) ? td : 0; }
@@ -232,6 +236,98 @@ void underFire(uint32_t me, uint32_t now, const Rifle& r, float dist, float spee
     else duck(now);
     rifleAt = now;
 }
+bool hunting(uint32_t id) {
+    for (const auto& h : hunters) if (h.id == id) return h.sees;
+    return false;
+}
+// The men who fix the track are out in the open. Infantry, the machine guns of vehicles that have their turret this
+// way and bunkers fire at them. The hull hides them from the other side.
+void menUnderFire(uint32_t me, uint32_t now, float lowVis) {
+    static uint32_t told = 0, tank = 0, bunkers = 0;
+    const auto id = mem<uint32_t>(me);
+    const auto men = bailout::targets(id);
+    if (men.empty()) { hunters.clear(); told = 0; return; }
+    if (tank != id) { tank = id; told = 0; hunters.clear(); }
+    auto from = [&](V to) { // to: from the tank to the shooter
+        const float len = std::max(.01f, std::hypot(to.x, to.z));
+        return (to.x * men[0].side.x + to.z * men[0].side.z) / len;
+    };
+    auto burst = [&](int weapon, float dist, float open, uint32_t by) {
+        if (!told) {
+            told = 1;
+            OverlayShowToast("Your men at the track are under fire! Ctrl+R calls them in", 5000);
+        }
+        const auto alive = bailout::targets(id);
+        if (alive.empty()) return;
+        const auto& man = alive[random() % alive.size()];
+        const float risk = bailout::burstRisk(weapon, dist, open);
+        const bool dead = random() % 100000 < unsigned(100000 * risk) && !range::protectedVehicle(id);
+        LogPrintf("[REPAIR] tick=%u %08X fires weapon %d at the men, %.0f m, from %.2f, %.0f%%%s\n", now, by, weapon, dist, open, risk * 100,
+                  dead ? ": one is dead" : "");
+        if (dead) damage::repairCrewKilled(bailout::shoot(id, man.man));
+    };
+    const float dim = 1 - .4f * lowVis;
+    objects([&](uint32_t p, int type) {
+        if ((type != 13 && type != 1) || side(p) == side(me) || hunters.size() >= 24) return;
+        const auto who = mem<uint32_t>(p);
+        for (const auto& h : hunters) if (h.id == who) return;
+        if (length(gap(me, p)) > 1000 || (!bunker::sites.empty() && bunker::find(who))) return;
+        hunters.push_back({who, now + 150 + random() % 300, 0, 0, 0, {}, false}); // he has to notice them
+    });
+    for (auto& h : hunters) {
+        const auto p = find(h.id);
+        if (!p || !alive(p)) { h.id = 0; continue; }
+        const bool foot = mem<int>(p + 0x38) == 13;
+        const V to = gap(p, me);
+        const float dist = length(to), open = from({-to.x, -to.y, -to.z});
+        if (!h.left) {
+            if (int32_t(now - h.next) < 0) continue;
+            h.next = now + 250 + random() % 300;
+            h.sees = false;
+            float reach = 0;
+            if (foot) {
+                if (const auto* r = armed(p)) h.weapon = r->weapon, reach = r->reach;
+            } else for (int i = 0; i < 6; ++i) { // a coax or a machine gun on the roof
+                const int w = mem<int>(data(p) + 0x34 + 4 * i);
+                if (w == -1) break;
+                if ((w == 48 || w == 65 || w == 67) && mem<int>(data(p) + 0x4c + 4 * i) > 0) { h.weapon = 65; reach = 1000; break; }
+            }
+            if (!reach || dist > reach * dim || open < bailout::covered || range::holdFire(reinterpret_cast<const void*>(p), false)) continue;
+            if (!foot && std::abs(int32_t(yaw(to) - mem<uint32_t>(p + kTurretYaw))) > int32_t(10 * degree)) continue;
+            if (!sight(me, p)) continue;
+            const auto& man = men[random() % men.size()];
+            h.at = {man.at.x, man.at.y + .7f, man.at.z};
+            h.sees = true;
+            h.left = h.weapon == 62 || h.weapon == 66 ? 3 : 6;
+            h.shotAt = now;
+            const int sound = mem<int>(0x46ae38 + h.weapon * 0x70 + 26 * 4);
+            const int at[] = {mem<int>(p + 0x40), mem<int>(p + 0x44) + 256, mem<int>(p + 0x48)};
+            SpatialAudioPlayOneShot(sound, at[0], at[1], at[2]);
+            reinterpret_cast<void(__cdecl*)(int, int, int, int)>(0x458900)(sound, at[0], at[1], at[2]);
+            burst(h.weapon, dist, open, h.id);
+        }
+        if (int32_t(now - h.shotAt) < 0) continue;
+        h.shotAt = now + (h.left > 3 ? 9 : 11);
+        --h.left;
+        const float up = foot ? 1.f : 2.f;
+        const V aim{h.at.x - mem<int>(p + 0x40) / 256.f, h.at.y - mem<int>(p + 0x44) / 256.f - up, h.at.z - mem<int>(p + 0x48) / 256.f};
+        const double wide = .3 * degree;
+        RadioSpawnShell(yaw(aim) + uint32_t(int(spread() * wide)), pitch(aim) + uint32_t(int(spread() * wide)),
+                        mem<uint32_t>(p + 0x40), mem<uint32_t>(p + 0x44) + uint32_t(up * 256), mem<uint32_t>(p + 0x48),
+                        uint32_t(int(dist * 256)), p, uint32_t(h.weapon), 0);
+    }
+    std::erase_if(hunters, [](const Hunter& h) { return !h.id; });
+    if (int32_t(now - bunkers) >= 100 || now < bunkers) { // each second of a belt is one burst
+        bunkers = now;
+        for (const auto& s : bunker::sites) {
+            if (s.firingAt != id || s.destroyed() || s.suppressed(now)) continue;
+            const auto p = find(s.id);
+            if (!p || !alive(p)) continue;
+            const V to = gap(me, p);
+            if (from(to) >= bailout::covered) burst(67, length(to), from(to), s.id);
+        }
+    }
+}
 // Infantry has no use for rifles against a tank, but a man in the hatch is worth shooting at. The tank's own PC
 // fires these rounds, and the game sends them to the others.
 void smallArms(uint32_t me, uint32_t now, float lowVis) {
@@ -255,6 +351,7 @@ void smallArms(uint32_t me, uint32_t now, float lowVis) {
     for (auto& s : shooters) {
         const auto p = find(s.id);
         if (!p || !alive(p)) { s.id = 0; continue; }
+        if (!s.left && hunting(s.id)) continue; // he has easier targets
         const V to = gap(p, me);
         const float dist = length(to);
         if (!s.left) {
@@ -535,6 +632,7 @@ void frame() {
         if (const auto p = find(other)) if (const auto d = data(p)) mem<uint32_t>(d + kYaw) = mem<uint32_t>(p + 0x78) + uint32_t(r);
     });
     std::erase_if(shown, [](const Body& b) { return b.rise <= 0; });
+    if (td && alive(me)) menUnderFire(me, now, lowVis);
     if (able) smallArms(me, now, lowVis);
     // A tank without a commander has nobody to fire the gun.
     if (!able || !inSight || hatch == Hatch::Down || !g_cfg.commanderGun || mem<int>(td + kRounds) <= keep) {

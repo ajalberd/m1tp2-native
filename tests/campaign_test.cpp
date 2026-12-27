@@ -1708,6 +1708,8 @@ void checkBailout() {
     assert(deadly(Round::Solid,true,0,2)==.5f && deadly(Round::Cannon,true,1,2)<.5f && deadly(Round::Small,true,1,1)==0);
     assert(deadly(Round::Artillery,false,1,5)==1 && deadly(Round::Artillery,false,-1,5)<.3f && deadly(Round::Artillery,true,0,3)==1);
     assert(deadly(Round::Artillery,false,1,40)==0 && deadly(Round::Blast,false,1,20)==0 && deadly(Round::Solid,false,1,3)==0);
+    assert(burstRisk(65,300,1)>burstRisk(67,300,1) && burstRisk(67,300,1)>burstRisk(66,300,1) && burstRisk(65,900,1)<burstRisk(65,300,1));
+    assert(burstRisk(65,100,-.5f)==0 && burstRisk(66,300,0)>0 && burstRisk(65,1,1)<=.4f);
     { Party p; p.crew=1u<<Driver|1u<<Loader; assert(seatOf(p,0)==Loader && seatOf(p,1)==Driver && seatOf(p,2)==-1); }
     // Fixing a track: out, to work beside the hull, and back inside, without jumps, from any moment.
     for (const auto& v : m1::shape::vehicles) for (int turn=0;turn<8;++turn) for (const float recall : {.2f,2.f,3.f,3.6f,4.4f,9.f}) {
