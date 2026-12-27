@@ -1748,6 +1748,17 @@ void checkBailout() {
             }
         }
     }
+    // They work at the broken track, whatever way the tank points.
+    for (int turn=0;turn<8;++turn) for (const float side : {-1.f,1.f}) {
+        const float a=turn*.785398f, c=std::cos(a), s=std::sin(a);
+        const Frame hull{{0,0,0},{c,0,s},{0,1,0},{-s,0,c}};
+        Party p; p.vehicle=16777216u; p.unit=0; p.crew=15;
+        planRepair(p,hull,0,hull.right*side,[](float,float){ return 0.f; });
+        for (const auto& m : p.men) assert(dot(m.goal,hull.right)*side>1.5f);
+    }
+    // One track turns the hull slowly, both ways, and never past the order.
+    assert(m1::driving::pivotStep(1000)==1000 && m1::driving::pivotStep(-0x40000000)==-m1::driving::pivotStep(0x40000000));
+    assert(m1::driving::pivotStep(0x40000000)>95000000 && m1::driving::pivotStep(0x40000000)<96000000);
     // Solid things all around: they still get clear of the hull.
     Party walled; walled.vehicle=16777217; walled.unit=29; walled.crew=14;
     plan(walled,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}},0,{1,0,0},[](float,float){ return 0.f; },[](Vec,Vec){ return false; });

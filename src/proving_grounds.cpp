@@ -1050,6 +1050,35 @@ void onFrame() {
         damage::throwTrack(mem<unsigned>(addr::g_PlayerVehicleId));
         damage::requestTrackRepair();
     }
+    // M1TP2_RANGE_TURN: 1 a track breaks, he turns right with the arrow key, sends the men out and tries to turn left.
+    // 2 the same keys with both tracks, 3 a track breaks again every quarter second, to log the side.
+    static int turnStep=0;
+    if (elapsed<20) turnStep=0;
+    char turns[4]{};
+    if (automated() && GetEnvironmentVariableA("M1TP2_RANGE_TURN",turns,sizeof turns)) {
+        const auto me=object(mem<unsigned>(addr::g_PlayerVehicleId));
+        static unsigned told=0;
+        if (elapsed<20) told=0;
+        if (me && elapsed>=told+100) {
+            told=elapsed;
+            LogPrintf("[RANGE] Turn %u: hull %.1f, ordered %.1f, speed %d, at %.2f %.2f\n",elapsed,mem<unsigned>(me+0x4c)/11930464.7,
+                      mem<unsigned>(me+0x98)/11930464.7,mem<int>(me+0x70),mem<int>(me+0x40)/256.f,mem<int>(me+0x48)/256.f);
+        }
+        const auto press=[](SDL_Scancode key) {
+            SDL_Event e{};
+            e.type=SDL_EVENT_KEY_DOWN; e.key.scancode=key; e.key.down=true; SDL_PushEvent(&e);
+            e.type=SDL_EVENT_KEY_UP; e.key.down=false; SDL_PushEvent(&e);
+        };
+        if (std::atoi(turns)==3) {
+            if (me) mem<unsigned>(me+0x4c)=mem<unsigned>(me+0x98)=0; // north, whoever fires
+            if (me && elapsed>=200 && elapsed%25==0) mem<unsigned>(tankData(me)+0xb4)&=~1u;
+            else if (me && elapsed>=200 && elapsed%25==3) damage::throwTrack(mem<unsigned>(me));
+        }
+        else if (!turnStep && elapsed>=200) { turnStep=1; if (std::atoi(turns)==1) damage::throwTrack(mem<unsigned>(addr::g_PlayerVehicleId)); }
+        else if (turnStep>0 && turnStep<=8 && elapsed>=300u+60*turnStep) { ++turnStep; press(SDL_SCANCODE_RIGHT); }
+        else if (turnStep==9 && elapsed>=1500) { ++turnStep; damage::requestTrackRepair(); }
+        else if (turnStep>9 && turnStep<14 && elapsed>=1600u+60*(turnStep-9)) { ++turnStep; press(SDL_SCANCODE_LEFT); }
+    }
     static const bool driveOn=GetEnvironmentVariableA("M1TP2_RANGE_DRIVE",nullptr,0)==3; // a number above 9: he does not stop
     if (testDrive && driveStep<(driveOn ? 1u : 4u) && elapsed>=200+driveStep*550) {
         // Two presses in the same pump expose overwritten movement orders.
@@ -1380,7 +1409,7 @@ static void drillControls() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!crew || !mem<uint8_t>(crew+0x30) || !damage::canDrill(own));
-    if (ImGui::Button("Throw my track")) { damage::throwTrack(own); OverlayShowToast("Track thrown. Ctrl+R sends two men out to fix it",5000); }
+    if (ImGui::Button("Throw my track")) { damage::throwTrack(own); }
     ImGui::EndDisabled();
     ImGui::TextDisabled(NetLanSessionActive() && !NetLanIsHost() ? "Only the host can do this to the enemy." :
                                                                    "Works on protected vehicles too. Close F12 to watch.");

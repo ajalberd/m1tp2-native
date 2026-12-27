@@ -9,6 +9,12 @@ inline int wholeStep(int speed, int dt, int& left) {
     left = int(total % 100);
     return int(total / 100);
 }
+// A tank with one track left turns on the spot, slowly: degrees a second.
+constexpr int pivotRate = 8;
+inline int pivotStep(int turn) {
+    constexpr int most = int(pivotRate * (4294967296. / 360.));
+    return turn > most ? most : turn < -most ? -most : turn;
+}
 } // namespace m1::driving
 namespace m1 {
 void VehicleDrivingInstallHooks();

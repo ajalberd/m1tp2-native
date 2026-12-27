@@ -45,6 +45,8 @@ void testFire(unsigned vehicle,Fire kind);
 // from hits stays on, but does not put this fire out.
 bool canDrill(uint32_t id);
 void drill(uint32_t id,Fire kind,bool bail);
+// One track is broken, the engine and the other one still work, and nobody stands beside it: the hull can turn.
+bool oneTrack(uint32_t vehicle);
 void throwTrack(uint32_t id); // practice range too, to try the repair
 // Campaign autopilot only: suppression wear on a vehicle's compartment.
 void testWear(unsigned vehicle,int zone);

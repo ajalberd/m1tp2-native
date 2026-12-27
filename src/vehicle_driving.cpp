@@ -5,10 +5,12 @@
 #include "net_lan.h"
 #include "patch.h"
 #include "strongpoint.h"
+#include "vehicle_damage.h"
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -817,6 +819,47 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
     return turn;
 }
 
+// A tank with a broken track cannot move: 0x41c17a sets its speed to 0 and its ordered heading to the present one.
+// The other track still drives, so the player can turn the hull on the spot with his usual orders.
+struct { uint32_t id, tick; } pivot;
+extern "C" void __cdecl Impl_Immobile(uint32_t self, uint32_t heading) {
+    const uint32_t id = mem<uint32_t>(self), now = mem<uint32_t>(addr::g_GameTicks);
+    if (id == mem<uint32_t>(addr::g_PlayerVehicleId) && mem<int>(self + 0x294) == 0x22 && damage::oneTrack(self)) {
+        const bool going = pivot.id == id && now - pivot.tick < 50; // an order from before the hit is over
+        pivot = {id, now};
+        if (going) return;
+    }
+    mem<uint32_t>(self + 0x98) = heading;
+}
+extern "C" int __cdecl Impl_HullTurn(int turn, int low, int high, uint32_t self) {
+    turn = std::clamp(turn, low, high);
+    const uint32_t now = mem<uint32_t>(addr::g_GameTicks);
+    if (pivot.id != mem<uint32_t>(self) || pivot.tick != now) return turn;
+    turn = pivotStep(turn);
+    if (std::abs(turn) > 0x100000 && now % 25 == 0) mem<int>(self + 0x14c) = 0; // the other PCs hear of it now
+    return turn;
+}
+__attribute__((naked)) void immobile() { // for mov [esi+98],ecx
+    asm volatile("pushal\n\tpushl %ecx\n\tpushl %esi\n\tcall _Impl_Immobile\n\taddl $8,%esp\n\tpopal\n\tret\n\t");
+}
+__attribute__((naked)) void hullTurn() { // clamp(turn, low, high) with the vehicle in esi
+    asm volatile(
+        "pushl %esi\n\t"
+        "pushl 16(%esp)\n\t"
+        "pushl 16(%esp)\n\t"
+        "pushl 16(%esp)\n\t"
+        "call _Impl_HullTurn\n\t"
+        "addl $16,%esp\n\t"
+        "ret\n\t");
+}
+// The crew reports that the tank cannot move after every order. Not when it can do what he asks.
+void __cdecl cannotMove(uint32_t id, int line) {
+    const auto self = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id);
+    if (self && pivot.id == id && damage::oneTrack(self) &&
+        std::abs(int64_t(int32_t(mem<uint32_t>(self + 0x98) - mem<uint32_t>(self + 0x4c)))) > 0x100000) return;
+    reinterpret_cast<void(__cdecl*)(uint32_t, int)>(0x456D30)(id, line);
+}
+
 // A battle drill on the map (message 0x36, slot 6) gives a vehicle a new place to go but keeps the speed of its last
 // order. A tank that was halted, or that stood still when you drove it, still has Stop (3) there: it took the drill
 // and never moved. Ordering it somewhere means it should go, at the speed a new waypoint gets.
@@ -844,6 +887,17 @@ void VehicleDrivingInstallHooks() {
     driving::installed = ok == 5;
     const bool smooth = InstallCallVerified(0x41C636, 0x45B58B, reinterpret_cast<void*>(&driving::moveStepX)) &&
                         InstallCallVerified(0x41C653, 0x45B58B, reinterpret_cast<void*>(&driving::moveStepZ));
+    constexpr uint8_t stop[] = {0x89, 0x8E, 0x98, 0, 0, 0};
+    bool pivots = !std::memcmp(reinterpret_cast<const void*>(0x41C187), stop, sizeof stop) &&
+                  InstallCallVerified(0x41C5D5, 0x41E660, reinterpret_cast<void*>(&driving::hullTurn)) &&
+                  InstallCallVerified(0x42BF43, 0x456D30, reinterpret_cast<void*>(&driving::cannotMove));
+    if (pivots) {
+        uint8_t call[] = {0xE8, 0, 0, 0, 0, 0x90};
+        const int32_t rel = int32_t(reinterpret_cast<uint32_t>(&driving::immobile) - (0x41C187 + 5));
+        std::memcpy(call + 1, &rel, 4);
+        pivots = WriteBytes(0x41C187, call, sizeof call);
+    }
+    LogPrintf("[DRIVING] Turning on one track %s\n", pivots ? "OK" : "FAILED");
     LogPrintf("[DRIVING] Smooth movement steps %s\n", smooth ? "OK" : "FAILED");
     LogPrintf("[DRIVING] %d/5 movement hooks, %s\n", ok, driving::installed ? "OK" : "stock fallback");
 }

@@ -35,12 +35,13 @@ Vec cover(uint32_t p, const Frame& hull) {
 } // namespace
 
 void reset() { parties.clear(); repairs.clear(); }
-void repair(uint32_t vehicle, int type, unsigned crew) {
+void repair(uint32_t vehicle, int type, unsigned crew, int side) {
     crew = aboard(type, crew);
     if (!crew || !shape::of(type) || !find(vehicle)) return;
     std::erase_if(repairs, [&](const Repair& r) { return r.party.vehicle == vehicle; });
     Repair r;
     r.party.vehicle = vehicle; r.party.unit = type; r.party.crew = crew;
+    r.side = side;
     r.party.start = mem<uint32_t>(addr::g_GameTicks);
     repairs.push_back(r);
 }
@@ -122,10 +123,11 @@ void frameRepairs(uint32_t now) {
         const Frame hull = crewman::hullFrame(p);
         r.party.west = (mem<uint32_t>(data(p) + 0x30) & 0xc000) == 0x8000;
         planRepair(r.party, hull, float(int32_t(mem<uint32_t>(p + 0x78) - mem<uint32_t>(p + 0x4c)) * (6.28318530718 / 4294967296.)),
-                   cover(p, hull), ground);
+                   r.side ? hull.right * float(r.side) : cover(p, hull), ground);
         r.party.start = now;
         r.party.set = true;
-        LogPrintf("[REPAIR] tick=%u id=%u, %d man/men out at the track\n", now, r.party.vehicle, int(r.party.men.size()));
+        LogPrintf("[REPAIR] tick=%u id=%u, %d man/men out at the %s track\n", now, r.party.vehicle, int(r.party.men.size()),
+                  r.side > 0 ? "right" : r.side ? "left" : "far");
     }
 }
 void leave(uint32_t vehicle, int type, unsigned crew, bool burning) {

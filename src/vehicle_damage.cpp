@@ -34,6 +34,7 @@ struct Vehicle {
     unsigned adjustedReload{};
     bool lost{}, abandoned{};
     bool outside{};     // two of the crew are at the track
+    int track{};        // which one broke: 1 right, -1 left (the player's tank)
     int crew[4]{};      // as they left an abandoned vehicle
     unsigned leaveAt{}; // the crew gives up a vehicle that is out of action
     unsigned leftAt{};
@@ -77,6 +78,8 @@ static int aliveCrewCount(unsigned td) {
     for (int j = 0; j < 4; j++) survivors += mem<int>(td + 0x20 + 4 * j) != -1;
     return survivors;
 }
+// The last round that hit the player's tank or burst beside it. side: 1 from the right, -1 from the left.
+static struct { uint32_t id, tick; float side; } blow;
 static bool minorTrackEligible(const Vehicle* s, unsigned td) {
     if (!td || !mem<uint8_t>(td + 0x30)) return false;
     unsigned dmg = mem<unsigned>(td + 0xB4);
@@ -146,7 +149,7 @@ void share(const Vehicle& s) {
         r.age=now()-s.leftAt;
         for (int j=0;j<4;j++) if (s.crew[j]!=-1) r.spare|=1u<<j; // who got out
     }
-    else r.spare=uint8_t((s.outside ? 16u|15u : 0u) | bailout::fallen(s.id)<<5); // bits 5 and 6: killed at the track
+    else r.spare=uint8_t((s.outside ? 16u|15u : 0u) | bailout::fallen(s.id)<<5 | (s.track>0 ? 128u : 0u)); // 5 and 6: killed at the track, 7: the right one
     std::memcpy(r.spent,s.panels.spent,sizeof r.spent);
     coop::shareDamage(r);
 }
@@ -670,6 +673,12 @@ void runDrills() {
 } // namespace
 
 bool canDrill(uint32_t id) { return enabled() && range::active() && ours(id); }
+bool oneTrack(uint32_t p) {
+    const auto td=enabled() ? data(p) : 0;
+    if (!alive(td) || (mem<unsigned>(td+0xb4)&3)!=1 || mem<int>(td+0x24)==-1) return false;
+    const auto id=mem<unsigned>(p);
+    return !(trackRepairActive && trackRepairId==id) && bailout::targets(id).empty();
+}
 void throwTrack(uint32_t id) {
     const auto p=canDrill(id) ? object(id) : 0;
     const auto td=data(p);
@@ -778,11 +787,24 @@ void requestBailOut() {
     lossToast(self, survivors ? "Crew bailed out" : "Tank abandoned");
 }
 
+// The game only knows that a track is gone. It is the one on the side the round came from.
+static const char* noteTrack(unsigned p) {
+    auto s = state(p, true);
+    if (!s) return "";
+    if (!s->track) {
+        const bool known = blow.id == s->id && now() - blow.tick < 30 && blow.side != 0;
+        s->track = (known ? blow.side > 0 : randomRoll(2) == 0) ? 1 : -1;
+        LogPrintf("[DAMAGE] tick=%u id=%u %s track is broken%s\n", now(), s->id, s->track > 0 ? "right" : "left", known ? "" : ", by chance");
+    }
+    return s->track > 0 ? "right" : "left";
+}
 static void sendOut(unsigned p, unsigned td) {
     unsigned men = 0;
     for (int j = 0; j < 4; ++j) if (mem<int>(td + 0x20 + 4 * j) != -1) men |= 1u << j;
-    if (auto s = state(p, true)) { s->outside = true; share(*s); }
-    bailout::repair(mem<unsigned>(p), mem<int>(p + 0x74), men);
+    noteTrack(p);
+    auto s = state(p, true);
+    if (s) { s->outside = true; share(*s); }
+    bailout::repair(mem<unsigned>(p), mem<int>(p + 0x74), men, s ? s->track : 0);
 }
 static void callBack(unsigned id) {
     for (unsigned i = 0; i < used; ++i) if (fleet[i].id == id && fleet[i].outside) { fleet[i].outside = false; share(fleet[i]); }
@@ -837,8 +859,8 @@ void requestTrackRepair() {
     trackRepairCrewBefore = survivors;
     trackRepairActive = true;
     char msg[96];
-    std::snprintf(msg, sizeof msg, "Crew dismounting to repair track (%us) - Ctrl+R cancels",
-                  trackRepairDur / 100u);
+    std::snprintf(msg, sizeof msg, "Crew dismounting to repair the %s track (%us) - Ctrl+R cancels",
+                  noteTrack(p), trackRepairDur / 100u);
     OverlayShowToast(msg, 3600);
     event(p, "track repair start");
     sendOut(p, td);
@@ -870,9 +892,18 @@ void repairCrewKilled(uint32_t dead) {
     OverlayShowToast(text,6000);
 }
 void repairUnderFire(int weapon,float x,float y,float z,float fromX,float fromZ,uint32_t struck) {
-    if (!enabled() || bailout::repairs.empty()) return;
+    if (!enabled()) return;
     const unsigned self=mem<unsigned>(addr::g_PlayerVehicleId),p=object(self),td=data(p);
-    if (!alive(td) || !ours(self) || range::protectedVehicle(self)) return;
+    if (!alive(td) || !ours(self)) return;
+    const float gapX=x-mem<int>(p+0x40)/256.f,gapZ=z-mem<int>(p+0x48)/256.f;
+    if (struck==self || (!struck && std::hypot(gapX,gapZ)<30)) {
+        const auto right=crewman::hullFrame(p).right;
+        const float wayX=struck ? fromX : gapX,wayZ=struck ? fromZ : gapZ,reach=std::hypot(wayX,wayZ);
+        float side=reach>.01f ? (wayX*right.x+wayZ*right.z)/reach : 0.f;
+        if (std::abs(side)<.26f) side=gapX*right.x+gapZ*right.z; // from ahead or behind: the half it landed on
+        blow={self,now(),side};
+    }
+    if (bailout::repairs.empty() || range::protectedVehicle(self)) return;
     repairCrewKilled(bailout::hit(self,{x,y,z},{fromX,0,fromZ},weapon,struck==self,[] { return randomRoll(1000)/1000.f; }));
 }
 
@@ -985,6 +1016,14 @@ void frame() {
     unsigned sp = object(self), std_ = data(sp);
     auto ss = std_ ? state(sp, false) : nullptr;
     trackPromptMinor = minorTrackEligible(ss, std_);
+    if (ss && ss->track && !(mem<unsigned>(std_ + 0xB4) & 1u)) ss->track = 0;
+    if (alive(std_) && (mem<unsigned>(std_ + 0xB4) & 3u) == 1u && (!ss || !ss->track)) {
+        const char* side = noteTrack(sp);
+        ss = state(sp, false);
+        char text[160];
+        std::snprintf(text, sizeof text, "The %s track is broken. The arrow keys still turn the hull: keep that side away from the enemy", side);
+        if (oneTrack(sp)) OverlayShowToast(text, 7000);
+    }
     if (trackRepairActive) {
         if (!std_ || self != trackRepairId || !mem<uint8_t>(std_ + 0x30) ||
             (ss && ss->burn.active()) || aliveCrewCount(std_) < trackRepairCrewBefore ||
@@ -1089,7 +1128,7 @@ void hear(const Report& r) {
     if (r.abandoned && !s->abandoned && r.age<300) bailout::leave(r.id,int(r.unit),r.spare&15u,burning);
     const bool outside=!r.lost && !r.abandoned && (r.spare&16u);
     if (!r.abandoned && r.spare>>5&3) bailout::fall(r.id,r.spare>>5&3u);
-    if (outside && !s->outside) bailout::repair(r.id,int(r.unit),r.spare&15u);
+    if (outside && !s->outside) bailout::repair(r.id,int(r.unit),r.spare&15u,r.spare&128u ? 1 : -1);
     else if (!outside && s->outside) bailout::goHome(r.id);
     s->outside=outside;
     s->unit=int(r.unit); s->strikes=int(r.strikes); s->wear=r.wear;
@@ -1187,7 +1226,10 @@ void draw() {
         dl->AddRectFilled({at.x - 10, at.y - 5}, {at.x + size.x + 10, at.y + size.y + 5}, IM_COL32(41, 15, 4, 220), 4);
         dl->AddText(at, IM_COL32(255, 166, 76, 255), alert);
     } else if (trackPromptMinor) {
-        const char* alert = "TRACK DAMAGED   [Ctrl+R Field Repair | Ctrl+B Bail Out]";
+        const auto s = state(object(mem<unsigned>(addr::g_PlayerVehicleId)), false);
+        char alert[112];
+        std::snprintf(alert, sizeof alert, "%s TRACK BROKEN   [Arrows Turn Hull | Ctrl+R Field Repair | Ctrl+B Bail Out]",
+                      s && s->track > 0 ? "RIGHT" : "LEFT");
         auto size = ImGui::CalcTextSize(alert);
         ImVec2 at{x0 + (w - size.x) * .5f, y0 + .15f * h};
         dl->AddRectFilled({at.x - 10, at.y - 5}, {at.x + size.x + 10, at.y + size.y + 5}, IM_COL32(22, 24, 18, 206), 4);

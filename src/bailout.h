@@ -32,6 +32,7 @@ inline std::vector<Party> parties;
 // Two men outside to fix a track. They climb back in when the job is done.
 struct Repair {
     Party party;
+    int side = 0;       // of the broken track: 1 right, -1 left, 0 away from the enemy
     uint32_t home = 0;  // when they start back, 0 while they work
     uint32_t fell[2]{}; // when he was killed out there, 0 = alive. In the order of the men in the party
     bool bodies() const { return fell[0] || fell[1]; }
@@ -188,7 +189,7 @@ Act act(const Man& m, float t, Ground ground) {
     return a;
 }
 
-// The driver and one more, on the side the enemy does not see, a metre or two apart along the track.
+// The driver and one more, beside the track on the side of `away`, a metre or two apart along the track.
 template <class Ground>
 void planRepair(Party& party, const Frame& hull, float turret, Vec away, Ground ground) {
     const auto* v = shape::of(party.unit);
@@ -405,7 +406,7 @@ void frame();
 // crew: one bit per seat. Called on the PC that owns the vehicle, and on the others from its report.
 void leave(uint32_t vehicle, int unit, unsigned crew, bool burning);
 // Two of the crew get out to fix a track, and climb back in after goHome.
-void repair(uint32_t vehicle, int unit, unsigned crew);
+void repair(uint32_t vehicle, int unit, unsigned crew, int side = 0);
 void goHome(uint32_t vehicle);
 constexpr uint32_t homeTicks = 650; // enough for both to be inside again
 // What a man of the repair party looks like now. t: since they set out, back: since they were called in or -1, down: since
