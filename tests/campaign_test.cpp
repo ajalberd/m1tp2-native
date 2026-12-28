@@ -1,4 +1,5 @@
 // Compile separately. All generated battle/state files stay in a fresh scratch directory.
+#include <set>
 #include "../src/crew_loss.h"
 #include "../src/combat_ai.h"
 #include "../src/evasion.h"
@@ -2922,6 +2923,23 @@ int main(int argc,char** argv) {
             assert(spent==g_board.reqSpent && spent<=g_board.reqBudget);
             ++tested;
         }
+        // Random spends every point that any mix within the platoon limit can spend.
+        const int mode=std::exchange(g_cfg.campaignMode,int(CAMPAIGN_DYNAMIC));
+        std::set<std::vector<int>> mixes;
+        for (int roll=0;roll<12;++roll) {
+            ApplyRequisitionPresetLocked(3);
+            assert(!g_board.useStockAllies && g_board.reqCount>=1 && g_board.reqCount<=g_board.reqMax);
+            int spent=0,most=0;
+            for (int i=0;i<g_board.reqCount;++i) spent+=RequisitionUnitCost(g_board.reqPids[i]);
+            for (int a=0;a<n;++a) for (int b=a;b<n;++b) for (int c=b;c<n;++c) {
+                const int sum=list[a].cost+(b>a && g_board.reqMax>1 ? list[b].cost : 0)+(c>b && b>a && g_board.reqMax>2 ? list[c].cost : 0);
+                if (sum<=g_board.reqBudget) most=std::max(most,sum);
+            }
+            assert(spent==g_board.reqSpent && spent==most);
+            mixes.emplace(g_board.reqPids,g_board.reqPids+g_board.reqCount);
+        }
+        assert(mixes.size()>1);
+        g_cfg.campaignMode=mode;
     }
     std::printf("Campaign director checks passed including %d presets\n",tested);
     // A second stock write during distribution must not erase the Director plan.

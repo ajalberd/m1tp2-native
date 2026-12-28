@@ -109,7 +109,7 @@ struct DirectorBoardState {
 
     // Weighted Task Force Requisition (replaces stock M1TP2's random Blue platoon rolls)
     bool useStockAllies = false;
-    int  reqPresetIdx = 0;  // 0=Balanced, 1=Armor, 2=AA/AT, 3=Stock Random, -1=Custom
+    int  reqPresetIdx = 0;  // 0=Balanced, 1=Armor, 2=AA/AT, 3=Random (stock roll outside Dynamic), -1=Custom
     int  reqBudget = 5;     // 3=Easy, 5=Medium, 7=Hard, 8=Coalition Hard
     int  reqSpent = 0;
     int  reqCount = 0;

@@ -1,5 +1,6 @@
 #include "relief.h"
 #include "campaign_director.h"
+#include <random>
 #include "helicopter.h"
 #include "installations.h"
 #include "trench_line.h"
@@ -3884,6 +3885,24 @@ static void RefreshRequisitionBudgetLocked() {
                       : (sel.difficulty == OP_DIFF_MEDIUM) ? 5 : 7) + DynamicCityReqBonus();
 }
 
+// A random mix that uses as many of the free points as the platoon limit allows. No platoon type twice.
+static void RollRequisitionLocked(bool coalition) {
+    static std::mt19937 dice{std::random_device{}()};
+    RequisitionUnit units[20]{};
+    const int n = CampaignDirectorGetRequisitionCatalog(g_board.serviceBranch, g_board.world, coalition, units, 20);
+    int best = 0, ties = 0;
+    unsigned chosen = 0;
+    for (unsigned mix = 1; mix < 1u << n; ++mix) {
+        int count = 0, cost = 0;
+        for (int i = 0; i < n; ++i) if (mix >> i & 1) ++count, cost += units[i].cost;
+        if (count > g_board.reqMax || cost > g_board.reqBudget || cost < best) continue;
+        if (cost > best) best = cost, ties = 0;
+        if (dice() % unsigned(++ties) == 0) chosen = mix; // every mix with the most points is as likely
+    }
+    for (int i = 0; i < n; ++i) if (chosen >> i & 1) g_board.reqPids[g_board.reqCount++] = units[i].pid;
+    g_board.reqSpent = best;
+}
+
 static void ApplyRequisitionPresetLocked(int presetIdx) {
     if (!g_board.ready || g_board.offerCount <= 0) return;
     int idx = std::clamp(g_board.selectedIdx, 0, g_board.offerCount - 1);
@@ -3895,6 +3914,12 @@ static void ApplyRequisitionPresetLocked(int presetIdx) {
     g_board.reqSpent = 0;
     g_battleDirty = true;
 
+    if (presetIdx == 3 && g_cfg.campaignMode == CAMPAIGN_DYNAMIC) {
+        g_board.useStockAllies = false;
+        RollRequisitionLocked(sel.opKind == 5);
+        SyncRequisitionSummaryLocked();
+        return;
+    }
     if (presetIdx == 3) {
         g_board.useStockAllies = true;
         SyncRequisitionSummaryLocked();
@@ -4040,7 +4065,7 @@ void CampaignDirectorSelectOffer(int idx) {
         g_activeOp.objGridX = sel.objGridX;
         g_activeOp.objGridZ = sel.objGridZ;
         // Refresh requisition budget & preset for the newly selected mission difficulty
-        ApplyRequisitionPresetLocked(g_board.useStockAllies ? 3 : 0);
+        ApplyRequisitionPresetLocked(g_board.reqPresetIdx == 3 ? 3 : 0);
         LogPrintf("[DIRECTOR] Player selected Offer #%d: [%s] %s (req budget=%d pts)\n",
                   idx, sel.posture, sel.title, g_board.reqBudget);
     } else if (g_board.ready && idx == g_board.selectedIdx && g_board.offerCount > 0) {

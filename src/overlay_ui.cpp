@@ -437,7 +437,7 @@ static void RefreshCommandBoard() {
     CampaignDirectorGetBoard(board);
     SyncCommandSelection(board);
     CampaignDirectorGetBoard(board);
-    if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+    if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(board.reqPresetIdx == 3 ? 3 : 0);
 }
 
 static void DrawMissionSelectModal(const DirectorBoardState& board) {
@@ -1664,7 +1664,7 @@ bool OverlayRunMissionSelectModal() {
     if (enteredLan) {
         CampaignDirectorGetBoard(board);
         CampaignDirectorSetSupport(0);
-        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(0);
+        if (board.reqSpent > board.reqBudget) CampaignDirectorApplyRequisitionPreset(board.reqPresetIdx == 3 ? 3 : 0);
     }
     g_missionModalState = 1;
     ImGui::GetIO().MouseDrawCursor = true;
