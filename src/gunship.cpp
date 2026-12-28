@@ -29,6 +29,7 @@ struct Crew {
     int alarms = 0, side = 1, missileAt = 0, freeAt = 0, flash = -100000;
     Point mark; // where the target was at the flash
     bool told = false;
+    int sighted = 0; // when this attack got its target in view
 };
 std::unordered_map<uint32_t, Crew> crews;
 int lastTick = 0;
@@ -77,8 +78,19 @@ bool guiding(uint32_t p) {
     for (int i = 0; i < 8; ++i) if (mem<uint32_t>(p + 0x15c + 4 * i)) return true;
     return false;
 }
+// The stock gunner fires only while this look (0x405CCC) meets the target. Trees and hedges count there.
+bool overTrees(Point from, float high, uint32_t prey) {
+    const Point to = at(prey);
+    const float a[3] = {from.x, high - 2.4f, from.z}, b[3] = {to.x, height(prey) + 1.8f, to.z};
+    return CoverSeesPoint(a, b, prey);
+}
+bool sees(uint32_t p, uint32_t prey) {
+    return clear(at(p), height(p), at(prey), height(prey) + 2) && overTrees(at(p), height(p), prey);
+}
 // The least height above the ground that shows the target, or 0. One pass along the line of sight.
-float popHeight(Point from, Point prey, float preyHeight) {
+float popHeight(Point from, uint32_t target) {
+    const Point prey = at(target);
+    const float preyHeight = height(target);
     const float d = apart(from, prey), top = preyHeight + 2;
     const int steps = std::clamp(int(d / 70), 6, 48);
     float need = -1e9f;
@@ -89,7 +101,8 @@ float popHeight(Point from, Point prey, float preyHeight) {
     }
     need = std::max(kLow, need - ground(from) + 1);
     // Above a town or a tank farm, if it can get that high.
-    while (need <= kHighest && threat::building({from.x, from.z}, ground(from) + need, {prey.x, prey.z}, top)) need += 5;
+    while (need <= kHighest && (threat::building({from.x, from.z}, ground(from) + need, {prey.x, prey.z}, top) ||
+                                !overTrees(from, ground(from) + need, target))) need += 5;
     return need > kHighest ? 0 : need;
 }
 bool inside(Point p) {
@@ -109,6 +122,7 @@ void enter(uint32_t id, Crew& c, Phase next) {
     c.phase = next;
     c.since = now();
     c.begun = c.told = false;
+    c.sighted = 0;
 }
 void flares(uint32_t p) {
     reinterpret_cast<void(__cdecl*)(int, int, int, int, int)>(0x408ca0)(mem<int>(p + 0x40), mem<int>(p + 0x44), mem<int>(p + 0x48),
@@ -157,7 +171,7 @@ void choose(uint32_t p, uint32_t id, Crew& c, uint32_t prey, const Rack& r, bool
             const float a = base + turn;
             s.at = {him.x + std::sin(a) * radius, him.z + std::cos(a) * radius};
             if (!inside(s.at)) continue;
-            s.pop = popHeight(s.at, him, top);
+            s.pop = popHeight(s.at, prey);
             if (!s.pop) continue;
             s.masked = s.pop > kLow + 3;
             s.travel = apart(me, s.at);
@@ -208,6 +222,18 @@ void push(uint32_t p, Point want, float dt) {
 void push(uint32_t p, Point me, Point to, float limit, float dt) {
     const float d = std::max(apart(me, to), 1.f), v = std::min(limit, std::sqrt(5.f * d));
     push(p, {(to.x - me.x) / d * v, (to.z - me.z) / d * v}, dt);
+}
+// Between 6 and 61 m from his point the stock pilot flies at 6 m or so, whatever height he is given (0x404764). A crew that
+// came to a halt there rose too late to see over its cover and gave up without a shot. So his point is where he is,
+// push() does the moving, and lift() helps him up.
+void lift(uint32_t p, Point me, float above, float dt) {
+    const float left = above - (height(p) - ground(me)), climb = mem<int>(p + 0x5c) / 256.f, want = std::min(left * .6f, 7.f);
+    if (left > 2 && climb < want) mem<int>(p + 0x5c) += int(std::min(want - climb, 4 * dt) * 256);
+}
+void hover(uint32_t p, uint32_t td, Point me, Point to, float above, float limit, float dt) {
+    steer(p, td, apart(me, to) < 90 ? me : to, above);
+    push(p, me, to, limit, dt);
+    lift(p, me, above, dt);
 }
 void facing(uint32_t p, Point prey) {
     const Point me = at(p);
@@ -442,7 +468,7 @@ bool blocked(uint32_t p) {
     if (!controls(p)) return false;
     const auto prey = find(crews[mem<uint32_t>(p)].prey);
     return valid(prey) && mem<int>(prey + 0x38) != 9 && mem<int>(prey + 0x38) != 14 && mem<uint32_t>(p + 0x88) == mem<uint32_t>(prey) &&
-           !clear(at(p), height(p), at(prey), height(prey) + 2);
+           !sees(p, prey);
 }
 int weapon(uint32_t p, int chosen) {
     if (!controls(p)) return chosen;
@@ -540,7 +566,7 @@ void fly(uint32_t p) {
         if (lands) enter(id, c, Phase::Land); // without cover to land behind it fights, and looks again at its next target
         else if (!c.freeAt && !blind(p) && d > closest * .9f && d < std::max(farthest, sight(p, r) * .95f)) { // in reach already: from here
             c.spot = at(p);
-            c.pop = std::max(popHeight(c.spot, at(prey), height(prey)), 12.f);
+            c.pop = std::max(popHeight(c.spot, prey), 12.f);
             c.until = t;
             enter(id, c, type == 1 && r.missiles && t >= c.missileAt ? Phase::Attack : Phase::Wait);
         } else {
@@ -584,10 +610,10 @@ void fly(uint32_t p) {
 
     static const bool trace = GetEnvironmentVariableA("M1TP2_GUNSHIP_TRACE", nullptr, 0) != 0;
     if (trace && t % 100 < 1) {
-        LogPrintf("[TRACE] t=%d %08X %s d=%.0f h=%.0f/%.0f spd=%.0f yaw=%08X want=%08X lay=%08X next=%d rel=%d sel=%d mode=%X burst=%d st=%d tgt=%X los=%d w=%d\n",
+        LogPrintf("[TRACE] t=%d %08X %s d=%.0f h=%.0f/%.0f spd=%.0f yaw=%08X want=%08X lay=%08X next=%d rel=%d sel=%d mode=%X burst=%d st=%d tgt=%X los=%d w=%d v=%.0f pop=%.0f need=%.0f vy=%.1f\n",
                   t, id, name(c.phase), range, height(p), height(p) - ground(me), mem<int>(p + 0x70) / 256.f, mem<uint32_t>(p + 0x4c), mem<uint32_t>(p + 0x98),
                   mem<uint32_t>(p + 0x78), nextShot - t, mem<int>(p + 0x144) - t, mem<int>(td + 0x80), mem<int>(td + 0x14), mem<int>(td + 0x74), state, target,
-                  clear(me, height(p), him, height(prey) + 2), weapon(p, -9));
+                  sees(p, prey), weapon(p, -9), std::hypot(mem<int>(p + 0x58), mem<int>(p + 0x60)) / 256.f, c.pop, popHeight(me, prey), mem<int>(p + 0x5c) / 256.f);
         for (int i = 0; i < std::clamp(mem<int>(addr::g_ObjectCount), 0, 512); ++i) {
             const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
             if (valid(o) && mem<int>(o + 0x38) == 6 && mem<uint32_t>(o + 0x158) == id)
@@ -609,7 +635,7 @@ void fly(uint32_t p) {
         if (t - c.since > kMoveLimit) {
             // Long enough. If it is in reach here, it attacks from here.
             const auto reach = ring(sight(p, r));
-            const float pop = range > reach.x * .9f && range < reach.z ? popHeight(me, him, height(prey)) : 0;
+            const float pop = range > reach.x * .9f && range < reach.z ? popHeight(me, prey) : 0;
             if (!pop) { breakOff(false); break; }
             c.spot = me;
             c.pop = pop;
@@ -621,7 +647,7 @@ void fly(uint32_t p) {
         if (shotAt && t - c.since > 400 && !c.masked) {
             // Chased from one place to the next it would never shoot. The second time it turns on whoever fires.
             const auto reach = ring(sight(p, r));
-            const float pop = ++c.dodges > 1 && range > kNever && range < reach.z ? popHeight(me, him, height(prey)) : 0;
+            const float pop = ++c.dodges > 1 && range > kNever && range < reach.z ? popHeight(me, prey) : 0;
             if (!pop) { breakOff(true); break; }
             c.dodges = 0;
             c.spot = me;
@@ -719,10 +745,13 @@ void fly(uint32_t p) {
     case Phase::Attack: {
         state = Attacking;
         target = c.prey;
-        if (!c.begun) { c.begun = true; c.ammo = r.total; c.pop = std::max({c.pop, popHeight(me, him, height(prey)), 10.f}) + 5; }
-        if (t - c.since > 400) c.pop = std::min(c.pop + 5 * dt, kHighest + 15); // something is still in the way
-        steer(p, td, c.spot, c.pop);
-        push(p, me, c.spot, 8, dt);
+        if (!c.begun) { c.begun = true; c.ammo = r.total; c.pop = std::max({c.pop, popHeight(me, prey), 10.f}) + 5; }
+        const bool inSight = sees(p, prey);
+        if (inSight && !c.sighted) c.sighted = t;
+        if (!inSight && t - c.since > 400) c.pop = std::min(c.pop + 5 * dt, kHighest + 15); // something is still in the way
+        // Shot at, it slides from side to side while it lays on.
+        const float slide = c.alarms ? weave(t, id, 55) : 0;
+        hover(p, td, me, {c.spot.x + left.x * slide, c.spot.z + left.z * slide}, c.pop, c.alarms ? kJink : 8, dt);
         facing(p, him);
         pivot(p, dt);
         // Lays on as soon as the nose is round. The stock crew thinks it over for one to three seconds more.
@@ -737,7 +766,7 @@ void fly(uint32_t p) {
             break;
         }
         // Shot at before the launch: it is not worth staying for.
-        if (givesWay(shotAt, bold(p), c.alarms) || t - c.since > kAttackLimit) breakOff(shotAt);
+        if (givesWay(shotAt, bold(p), c.alarms) || (c.sighted ? t - c.sighted : t - c.since - kRise) > kAttackLimit) breakOff(shotAt);
         break;
     }
     case Phase::Guide: {
@@ -746,7 +775,7 @@ void fly(uint32_t p) {
         nextShot = std::max(nextShot, t + 100);
         // It has to keep the target in view, but not stand still: a slow slide across, wider once it is shot at.
         const float slide = weave(t, id, c.alarms ? 55.f : 26.f);
-        steer(p, td, {c.spot.x + left.x * slide, c.spot.z + left.z * slide}, c.pop + (c.alarms ? 9.f : 3.f) * (1 + std::sin(t / 95.f)));
+        hover(p, td, me, {c.spot.x + left.x * slide, c.spot.z + left.z * slide}, c.pop + (c.alarms ? 9.f : 3.f) * (1 + std::sin(t / 95.f)), c.alarms ? kJink : 8, dt);
         facing(p, him);
         if (t - c.since > 60 && (!guiding(p) || t - c.since > kGuideLimit)) breakOff(false);
         break;
@@ -755,9 +784,13 @@ void fly(uint32_t p) {
         state = Attacking;
         target = c.prey;
         if (!c.begun) { c.begun = true; c.ammo = r.total; }
-        const float off = range > kRocket ? weave(t, id, 300.f) : 0; // steady once it can fire
-        push(p, me, aim, 48, dt);
-        steer(p, td, hurry(me, {aim.x + left.x * off, aim.z + left.z * off}, 900), std::clamp(range * .016f, 18.f, 45.f));
+        // Steady once it can fire, unless somebody shoots at it.
+        const float off = range > kRocket ? weave(t, id, 300.f) : c.alarms ? weave(t, id, 160.f) : 0;
+        // Told to climb he lifts the nose and hardly gets going, so he hears of the height bit by bit.
+        const float high = std::clamp(range * .016f, 18.f, 45.f);
+        lift(p, me, high, dt);
+        push(p, me, {aim.x + left.x * off, aim.z + left.z * off}, 48, dt);
+        steer(p, td, hurry(me, {aim.x + left.x * off, aim.z + left.z * off}, 900), std::min(high, std::max(height(p) - ground(me), kLow) + 1));
         if (range < kRocket && nextShot > t + 15) nextShot = t + 15;
         const bool drawsFire = givesWay(shotAt, bold(p), c.alarms) && range < 2300;
         if (range < kPassEnds || apart(me, aim) < kPassEnds * .8f || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);

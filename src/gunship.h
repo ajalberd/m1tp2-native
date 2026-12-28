@@ -26,6 +26,8 @@ constexpr float kFlashNear = 60;       // metres a target may move and still be 
 constexpr float kDarkSight = 1300;     // metres at which a Mi-24 sees a tank in the dark
 constexpr int kFlashLasts = 900;        // ticks the crew remembers the place
 constexpr int kGrace = 4500; // ticks from finding an attacking player to the first shot
+constexpr float kJink = 14;     // metres per second from side to side under fire
+constexpr int kRise = 900;      // ticks to get up over its cover, on top of the limit for the attack
 constexpr int kAttackLimit = 1100, kRunLimit = 5500, kMoveLimit = 8000, kGuideLimit = 3200;
 
 // The nearest and farthest firing points for a missile with this reach.

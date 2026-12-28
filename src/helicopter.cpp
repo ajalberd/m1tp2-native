@@ -403,8 +403,11 @@ void __cdecl rotorControls(uint32_t p, int above, int mode) {
         above = (masking || !inPosition ? 6 : 38) * 256;
         if (target && inPosition && !masking && mem<int>(td + 0x18) == Closing) mem<int>(td + 0x18) = Attacking;
     }
-    const int x = std::exchange(mem<int>(p + 0x8c), int(to.x * 256));
-    const int z = std::exchange(mem<int>(p + 0x94), int(to.z * 256));
+    // Between 6 and 61 m from his point the stock pilot stays at 6 m or so (0x404764). Close by, his point is where he
+    // is, he takes the height and the speed below does the moving.
+    const Point point = !breaking && apart(me, to) < 90 ? me : to;
+    const int x = std::exchange(mem<int>(p + 0x8c), int(point.x * 256));
+    const int z = std::exchange(mem<int>(p + 0x94), int(point.z * 256));
     const float d = std::max(1.f, apart(me, to));
     const float speed = std::min(breaking ? 40.f : 55.f, std::sqrt(5.f * d));
     // Accelerate towards cover, then brake before crossing the firing position.
