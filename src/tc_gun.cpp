@@ -46,7 +46,7 @@ int bursts = 0, ducks = 0, shells = 0;
 struct Call { const char* clip = nullptr; uint32_t until = 0; bool answer = false; } call; // answer: to the J key, always given
 bool toldDown = false;               // he said that he is ducking, so he also says when he is back
 uint32_t toldAt = 0;
-constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * down = "tc_hit.wav", * incoming = "incoming.wav";
+constexpr const char* popping = "V4022", * buttoning = "V4021", * choosing = "my_call.wav", * incoming = "incoming.wav";
 void say(const char* clip, uint32_t now, bool answer = false) { call = {clip, now + (answer ? 150 : 300), answer}; }
 void speak(uint32_t now) {
     if (!call.clip) return;
@@ -210,8 +210,6 @@ void wound(uint32_t me, uint32_t now, const char* by, float dist) {
     std::snprintf(text, sizeof text, player ? "You were hit by %s. You carry on from the gunner's seat." : "Your commander was hit by %s.", by);
     if (player) setView(3);
     OverlayShowToast(text, 6000);
-    // The hit that takes him also sets the crew talking, for longer than other lines wait. This one is always said.
-    if (g_cfg.commanderVoice) call = {down, now + 600, true};
 }
 // Left to himself he gets inside when somebody shoots at him or shells come down.
 void duck(uint32_t now, bool shells = false) {

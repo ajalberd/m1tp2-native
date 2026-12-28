@@ -1,5 +1,6 @@
 #include "proving_grounds.h"
 #include "gunnery.h"
+#include "crew_loss.h"
 #include "combat_ai.h"
 #include "common.h"
 #include "patch.h"
@@ -102,6 +103,7 @@ extern "C" void __cdecl Impl_GunnerMouseUpdate(
     // Always run stock MouseToStick so click-to-capture (0x493558), right-click release,
     // fire/lase buttons (0x750E70), and viewport bounds stay 100% authentic.
     reinterpret_cast<MouseToStickFn>(addr::MouseToStick)(vpRect, scaleX, scaleY);
+    if (mem<int>(0x750E50) || mem<int>(0x750E54) || (mem<int>(0x750E70) & 3)) crew_loss::turretTried();
 
     g_playerTankObj  = tankObj;
     g_playerTankData = tankData;

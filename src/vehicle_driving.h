@@ -28,6 +28,7 @@ inline int pivotStep(int turn) {
     constexpr int most = int(pivotRate * (4294967296. / 360.));
     return turn > most ? most : turn < -most ? -most : turn;
 }
+bool turnsOnTrack(uint32_t id); // the player's tank has one track left and is turning where he told it to
 } // namespace m1::driving
 namespace m1 {
 void VehicleDrivingInstallHooks();

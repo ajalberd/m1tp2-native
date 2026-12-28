@@ -303,7 +303,7 @@ void prepareSpawns() {
     if (!testBattle) for (auto& r : running.rosters()) {
         Spawn s{r,{}};
         std::memcpy(s.units,&mem<int>(0x4847e0+52*r.platoon+8),sizeof s.units);
-        if (r.unit) for (int i=0;i<5;++i) s.units[i] = i<r.count ? r.unit : -1;
+        if (r.unit >= 0) for (int i=0;i<5;++i) s.units[i] = i<r.count ? r.unit : -1;
         spawns.push_back(s);
     }
 }

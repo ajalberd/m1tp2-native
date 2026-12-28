@@ -821,6 +821,8 @@ struct GlideBatchState {
     bool blend = g_blendEn, key = g_chromakeyEn, linear = g_gameTexLinear;
     bool clampS = g_texClampS, clampT = g_texClampT;
     bool groundDecal = g_inGroundDecal;
+    bool wire = false; // a thin line of a model, blended with what is behind it
+    float lineWidth = 0;
     GroundLayer layer = g_groundLayer;
     GLuint roadTexture = 0;
     FoliageFrame atmosphere;
@@ -936,7 +938,7 @@ static void BindGlideTargetAndState(const GlideBatchState& st) {
     gl::Uniform1f(g_uFogNear, fog.fogNear);
     gl::Uniform1f(g_uFogFar, fog.fogFar);
     gl::Uniform1f(g_uGamma, fog.gamma);
-    bool thermalSmoke = g_cfg.realisticThermal && lighting3d::scene.thermal && st.blend && !st.groundDecal;
+    bool thermalSmoke = g_cfg.realisticThermal && lighting3d::scene.thermal && st.blend && !st.groundDecal && !st.wire;
     gl::Uniform1i(g_uThermalSmokeBoost, thermalSmoke ? 1 : 0);
     gl::Uniform1i(g_uGroundDecal, g_pass == WorldPass::Ground ? 2 : st.groundDecal ? 1 : 0);
 
@@ -1039,7 +1041,7 @@ static void DrawVerts(GLenum prim, const GLVert* verts, int count, const GlideBa
         return;
     }
     // Keep ordinary terrain overlays and flat ground shadows in stock order.
-    bool keepInPainterOrder = state.groundDecal || state.mode == 0 || state.mode == 5;
+    bool keepInPainterOrder = !state.wire && (state.groundDecal || state.mode == 0 || state.mode == 5);
     if (g_pass == WorldPass::Opaque && state.blend && !keepInPainterOrder) {
         g_delayed.push_back({prim, int(g_delayedVerts.size()), count, state});
         g_delayedVerts.insert(g_delayedVerts.end(), verts, verts + count);
@@ -1052,6 +1054,7 @@ static void DrawVerts(GLenum prim, const GLVert* verts, int count, const GlideBa
     gl::BindBuffer(GL_ARRAY_BUFFER, g_glideVbo);
     // Orphan VBO with glBufferData(GL_STREAM_DRAW) to eliminate GPU pipeline stalls
     gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(GLVert)), verts, GL_STREAM_DRAW);
+    if (state.lineWidth > 0) glLineWidth(state.lineWidth);
     glDrawArrays(prim, 0, count);
     gl::BindVertexArray(0);
     if (maskDepth) glDepthMask(GL_TRUE);
@@ -1732,6 +1735,8 @@ void __stdcall gl_grDrawPoint(const GrVertex* pt) {
     DrawVerts(GL_POINTS, &v, 1);
 }
 
+static bool DrawModelLine(const GrVertex& v1, const GrVertex& v2);
+
 void __stdcall gl_grDrawLine(const GrVertex* v1, const GrVertex* v2) {
     if (!v1 || !v2) return;
     // In real Glide, 2D HUD indicators (GPS/GAS tank hull & turret dial 0x435CB0, TC CITV azimuth lines)
@@ -1741,6 +1746,7 @@ void __stdcall gl_grDrawLine(const GrVertex* v1, const GrVertex* v2) {
         RasterizeLfbLine(v1->x, v1->y, v2->x, v2->y, ResolveCurrentGlideColor565(*v1));
         return;
     }
+    if (DrawModelLine(*v1, *v2)) return;
     if (std::fabs(v1->x - v2->x) < 0.5f && std::fabs(v1->y - v2->y) < 0.5f) {
         gl_grDrawPoint(v1);
         return;
@@ -2956,6 +2962,50 @@ __attribute__((naked)) static void Thunk_ProjectGlideXY() {
     );
 }
 
+// The ends of the model line that is being drawn, in the game's camera space.
+static const M1Vertex3D* g_lineEnds[2] = {};
+
+// Draw code 1 of a model: antennas. The game gives them no depth, so they showed through smoke and hills, and one
+// pixel at any distance, so on a far tank they looked thicker than its gun. Here they are a few centimetres thick.
+static bool DrawModelLine(const GrVertex& v1, const GrVertex& v2) {
+    constexpr float thick = .03f, faintest = .04f;
+    if (!g_lineEnds[0] || !g_lineEnds[1]) return false;
+    GLVert vs[2] = { ConvertVertex(v1), ConvertVertex(v2) };
+    float across = 0; // in pixels of the window
+    for (int i = 0; i < 2; ++i) {
+        const auto& end = *g_lineEnds[i];
+        if (end.z <= 0) return false;
+        float xy[2];
+        Impl_ProjectGlideXY(&end, xy);
+        // The same depth as the game's polygons get at 0x424160, 32 to the metre.
+        double w = end.z;
+        if (mem<int32_t>(addr::g_NearZ) > 0x1000) w /= 0x1000;
+        w = std::ldexp(w, std::max(mem<int32_t>(0x4D9BBC), 1) - 1) * mem<int32_t>(addr::g_CameraZoom) / 512. / 32;
+        vs[i].x = xy[0] / 320.f - 1.f;
+        vs[i].y = 1.f - xy[1] / 240.f;
+        vs[i].w = std::max(float(w), 1.f);
+        across = std::max(across, thick * 512.f * 32.f * lighting3d::scene.zoom / vs[i].w * g_stats.renderH / 480.f);
+    }
+    const float cover = std::min(across, 1.f); // thinner than a pixel: as much weaker instead
+    if (cover < faintest) return true;
+    vs[0].a = vs[1].a = cover;
+    FlushTriBatch();
+    GlideBatchState state;
+    state.blend = state.wire = true;
+    state.lineWidth = std::max(across, 1.f);
+    DrawVerts(GL_LINES, vs, 2, state);
+    return true;
+}
+
+// The call at 0x44D870. Behind its own six arguments lie the caller's locals, with the two ends (after near clipping).
+static void __cdecl HookModelLine(int32_t surface, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t color,
+                                  uint32_t, uint32_t, uint32_t, const M1Vertex3D* a, const M1Vertex3D* b) {
+    g_lineEnds[0] = a;
+    g_lineEnds[1] = b;
+    reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(0x4129B0)(surface, x0, y0, x1, y1, color);
+    g_lineEnds[0] = g_lineEnds[1] = nullptr;
+}
+
 } // namespace
 
 bool GlideReplacesForests() {
@@ -3040,6 +3090,8 @@ void GlideGLInstallHooks() {
     InstallCallVerified(0x43F70A, 0x43F300, reinterpret_cast<void*>(&HookCanopyHeight));
     InstallCallVerified(0x439809, 0x4503B0, reinterpret_cast<void*>(&HookMoon));
     InstallCallVerified(0x43967B, 0x44D890, reinterpret_cast<void*>(&Thunk_DrawStar));
+    if (!InstallCallVerified(0x44D870, 0x4129B0, reinterpret_cast<void*>(&HookModelLine)))
+        LogPrintf("[GLIDE-GL] Antennas: hook skipped\n");
     bool muzzleHookOk = InstallCallVerified(addr::CallFireWeaponMuzzle, addr::SpawnSmokeEffect,
                                             reinterpret_cast<void*>(&Hook_FireWeaponMuzzleSmoke));
     InstallCallVerified(0x42DBEC, 0x44EF10, reinterpret_cast<void*>(&Hook_WreckBurstLength));

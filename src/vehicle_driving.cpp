@@ -891,12 +891,10 @@ __attribute__((naked)) void hullTurn() { // clamp(turn, low, high) with the vehi
         "addl $16,%esp\n\t"
         "ret\n\t");
 }
-// The crew reports that the tank cannot move after every order. Not when it can do what he asks.
-void __cdecl cannotMove(uint32_t id, int line) {
+bool turnsOnTrack(uint32_t id) {
     const auto self = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(id);
-    if (self && pivot.id == id && damage::oneTrack(self) &&
-        std::abs(int64_t(int32_t(mem<uint32_t>(self + 0x98) - mem<uint32_t>(self + 0x4c)))) > 0x100000) return;
-    reinterpret_cast<void(__cdecl*)(uint32_t, int)>(0x456D30)(id, line);
+    return self && pivot.id == id && damage::oneTrack(self) &&
+           std::abs(int64_t(int32_t(mem<uint32_t>(self + 0x98) - mem<uint32_t>(self + 0x4c)))) > 0x100000;
 }
 
 // A battle drill on the map (message 0x36, slot 6) gives a vehicle a new place to go but keeps the speed of its last
@@ -928,8 +926,7 @@ void VehicleDrivingInstallHooks() {
                         InstallCallVerified(0x41C653, 0x45B58B, reinterpret_cast<void*>(&driving::moveStepZ));
     constexpr uint8_t stop[] = {0x89, 0x8E, 0x98, 0, 0, 0};
     bool pivots = !std::memcmp(reinterpret_cast<const void*>(0x41C187), stop, sizeof stop) &&
-                  InstallCallVerified(0x41C5D5, 0x41E660, reinterpret_cast<void*>(&driving::hullTurn)) &&
-                  InstallCallVerified(0x42BF43, 0x456D30, reinterpret_cast<void*>(&driving::cannotMove));
+                  InstallCallVerified(0x41C5D5, 0x41E660, reinterpret_cast<void*>(&driving::hullTurn));
     if (pivots) {
         uint8_t call[] = {0xE8, 0, 0, 0, 0, 0x90};
         const int32_t rel = int32_t(reinterpret_cast<uint32_t>(&driving::immobile) - (0x41C187 + 5));

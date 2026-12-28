@@ -1,6 +1,6 @@
 # Crew voice lines
 
-How to add a line for the gunner or the commander. The spotter calls ("Gunner, sabot, tank", "Identified",
+How to add a line for the gunner, the commander or the driver. The spotter calls ("Gunner, sabot, tank", "Identified",
 "Steady", "Target, cease fire") use two sources:
 
 | Source | Where | Named in the code as |
@@ -66,3 +66,9 @@ One or two words with an exclamation mark work best. A voice score of 0.3 to 0.5
 | `tc_hit.wav` | gunner | Commander's hit! |
 | `incoming.wav` | commander | Incoming! (shells close by, he lowers the lid) |
 | `target_cease.wav` | commander | Target! Cease fire! |
+| `gunner_down.wav`, `i_have_gun.wav` | commander | Gunner's down! I've got the gun! |
+| `driver_down.wav`, `cant_move.wav`, `loader_down.wav` | commander | Driver's down! We can't move! Loader's down! |
+| `driver_down_g.wav`, `loader_down_g.wav` | gunner | Driver's down! Loader's down! (when the commander is dead) |
+| `turret_dead.wav` | driver | Gunner and commander down! Turret's dead! |
+
+`src/crew_loss.h` decides who reports a dead crewman, for both sides.

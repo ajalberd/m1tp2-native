@@ -91,8 +91,9 @@ $packArgs = @(
     "mods\README_MODS.txt=$modsReadme",
     "tools\m1tp2_modtool.py=$tools\m1tp2_modtool.py"
 )
-# Commander's gunnery calls that the stock game has no clip for
-$voices = "steady", "on", "over", "short", "burning", "my_call", "tc_hit", "incoming", "target_cease" | ForEach-Object { Join-Path $repoRoot "assets\voice\$_.wav" }
+# Crew calls that the stock game has no clip for
+$voices = "steady", "on", "over", "short", "burning", "my_call", "tc_hit", "incoming", "target_cease",
+          "gunner_down", "i_have_gun", "driver_down", "cant_move", "loader_down", "driver_down_g", "loader_down_g", "turret_dead" | ForEach-Object { Join-Path $repoRoot "assets\voice\$_.wav" }
 foreach ($wav in $voices) {
     if (-not (Test-Path $wav)) { throw "Missing voice clip: $wav" }
     $packArgs += "Sound\tc_spotter\$(Split-Path -Leaf $wav)=$wav"

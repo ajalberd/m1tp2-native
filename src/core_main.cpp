@@ -14,6 +14,7 @@
 #include "campaign_director.h"
 #include "objectives.h"
 #include "gunnery.h"
+#include "map_outline.h"
 #include "combat_ai.h"
 #include "helicopter.h"
 #include "audio_mixer.h"
@@ -315,6 +316,7 @@ extern "C" __declspec(dllexport) void __cdecl M1TP2_RecompInit() {
     m1::CampaignInstallHooks();
     m1::CampaignDirectorInstallHooks();
     m1::objectives::installHooks();
+    m1::map_outline::install();
     m1::GunneryInstallHooks();
     m1::CombatAIInstallHooks();
     m1::HelicopterInstallHooks();

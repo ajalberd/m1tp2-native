@@ -28,7 +28,7 @@ In Dynamic mode, each battle is laid out along the front it belongs to.
 - Each extra objective pays 3 CP. A SAM site also takes enemy SAMs down for 2 battles, a depot silences artillery, a fuel site weakens enemy armor and an airfield opens to NATO. The effects count even if you lose the main fight.
 - The game asks whether to leave once everything is done. To stop earlier, end the mission yourself.
 - Each completed objective gets a radio call as well as the on-screen message. Battalion calls "Objectives achieved" when the main one falls with others still open. Every other one gets "Good job!" These follow the **Radio chatter** setting.
-- The Task force page, the in-game map (**F3**) and the battle panel show the numbers. Convoy ambushes keep a single objective.
+- The Task force page, the in-game map (**F3**) and the battle panel show the numbers. On the map a gray line runs round the vehicles of your own platoon. Convoy ambushes keep a single objective.
 
 **Fuel.** Each side has a fuel stock, shown on the **Intel** page. Both start at 75%.
 

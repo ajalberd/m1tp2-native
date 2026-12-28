@@ -102,7 +102,7 @@ struct Group {
 inline constexpr int maxGroups = 7;
 // One entry per exercise PLATOON line, in battle file order. unit 0 keeps the stock roster.
 // force 0 is the main target, then the groups in order.
-struct Roster { int platoon, unit, count, force; };
+struct Roster { int platoon, unit, count, force; }; // unit -1: the platoon's stock vehicles. 0 is the M1A2
 // The setup itself is the main target.
 struct Setup : Group {
     Setup() { enemy = 0; count = 1; bearing = 0; }
@@ -197,7 +197,7 @@ struct Setup : Group {
             // Bunkers and drill elements each have a PLATOON line of their own.
             const int lines=isBunker(f.enemy) || drill(i) ? f.count : 1;
             for (int n=0;n<lines;++n)
-                out.push_back({enemies[f.enemy].platoon,isInfantry(f.enemy) ? 0 : enemies[f.enemy].unit,f.count/lines,i});
+                out.push_back({enemies[f.enemy].platoon,isInfantry(f.enemy) ? -1 : enemies[f.enemy].unit,f.count/lines,i});
         }
         return out;
     }

@@ -491,7 +491,15 @@ static int DoUninstall(const char* gameDir, char* errMsg, size_t errCap) {
         "Sound\\tc_spotter\\my_call.wav",
         "Sound\\tc_spotter\\tc_hit.wav",
         "Sound\\tc_spotter\\incoming.wav",
-        "Sound\\tc_spotter\\target_cease.wav"
+        "Sound\\tc_spotter\\target_cease.wav",
+        "Sound\\tc_spotter\\gunner_down.wav",
+        "Sound\\tc_spotter\\i_have_gun.wav",
+        "Sound\\tc_spotter\\driver_down.wav",
+        "Sound\\tc_spotter\\cant_move.wav",
+        "Sound\\tc_spotter\\loader_down.wav",
+        "Sound\\tc_spotter\\driver_down_g.wav",
+        "Sound\\tc_spotter\\loader_down_g.wav",
+        "Sound\\tc_spotter\\turret_dead.wav"
     };
     for (size_t i = 0; i < sizeof(removeFiles) / sizeof(removeFiles[0]); ++i) {
         char p[MAX_PATH];

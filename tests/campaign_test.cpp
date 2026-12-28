@@ -1,4 +1,6 @@
 // Compile separately. All generated battle/state files stay in a fresh scratch directory.
+#include "../src/crew_loss.h"
+#include "../src/combat_ai.h"
 #include "../src/evasion.h"
 #include "../src/gunship.h"
 #include "../src/threat.h"
@@ -2573,7 +2575,31 @@ static void checkNewWar() {
     std::printf("New war starts over OK\n");
 }
 
+// What the crew says about its losses, and T-80U crews that look for muzzle flashes at night.
+static void crewLossAndFlashes() {
+    using namespace m1::crew_loss;
+    const auto says = [](int before, int now, const char* first, int count) {
+        const auto c = calls(before, now, false);
+        assert(c.count == count && (!count || !std::strcmp(c.call[0].clip, first)));
+    };
+    says(C|G|D|L, C|D|L, "gunner_down.wav", 2);  // and "I've got the gun!"
+    says(C|D|L, D|L, "turret_dead.wav", 1);      // now the turret is stuck
+    says(C|G|D|L, L, "", 0);                     // the loader has no such line
+    says(C|G|D|L, G|D|L, "tc_hit.wav", 1);
+    says(C|G|D|L, C, "gunner_down.wav", 4);      // not more than there is room for
+    m1::combat_ai::NightSpotContext ai;
+    ai.lowVisFactor = 1;
+    ai.observerIsOpfor = ai.targetJustFired = true;
+    ai.distM = 2400;
+    const float before = m1::combat_ai::OpforNightSpotChance(ai);
+    ai.flashHunter = true;
+    assert(before == 0 && m1::combat_ai::OpforNightSpotChance(ai) > .25f);
+    ai.distM = 2600;
+    assert(m1::combat_ai::OpforNightSpotChance(ai) == 0);
+}
+
 int main(int argc,char** argv) {
+    crewLossAndFlashes();
     using namespace m1;
     namespace fs=std::filesystem;
     // The optional argument is a read-only game directory for a real Poland fixture.

@@ -9,6 +9,7 @@
 #include "spatial_audio.h"
 #include "realistic_sight.h"
 #include "crew.h"
+#include "crew_loss.h"
 #include "tc_gun.h"
 #include "threat.h"
 #include "gunship.h"
@@ -16,6 +17,7 @@
 #include "evasion.h"
 #include "action_cam.h"
 #include "bailout.h"
+#include "vehicle_driving.h"
 #include "vehicle_damage.h"
 #include "campaign_tactics.h"
 #include "strongpoint.h"
@@ -1054,6 +1056,7 @@ void __cdecl Hook_GameVoice(uint32_t sender, uint32_t phrase, uint32_t a0, uint3
                             uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     // The game says "We're not going anywhere!" on every drive order to a tank with a broken track or engine.
     if (phrase == 4) {
+        if (driving::turnsOnTrack(sender)) return; // it does what he asks
         static int32_t last = -kStuckRepeat;
         const int32_t now = Now();
         if (now >= last && now - last < kStuckRepeat) return;
@@ -1438,6 +1441,7 @@ void RadioOnMissionStart() {
     helicopter::reset();
     evasion::reset();
     crew::start();
+    crew_loss::reset();
     tc_gun::reset();
     bailout::reset();
     action_cam::reset();
@@ -1518,6 +1522,7 @@ void RadioOnFrame() {
     threat::frame();
     tactics::frame();
     crew::frame();
+    crew_loss::frame();
     tc_gun::frame();
     action_cam::frame();
     damage::frame();

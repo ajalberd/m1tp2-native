@@ -738,6 +738,7 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
                 ctx.targetIsAir     = (tgtType == 9 || tgtType == 0xE);
                 ctx.targetMoving    = (tgtSpd >= 512 || tgtSpd <= -512);
                 ctx.targetJustFired = fired && mem<int32_t>(addr::g_GameTicks) - *fired < combat_ai::kFlashSeen;
+                ctx.flashHunter     = *reinterpret_cast<const int32_t*>(obs + 0x74) == 28;
                 ctx.forceSpot       = (forceSpot != 0);
                 const int32_t obsUnit = *reinterpret_cast<const int32_t*>(obs + 0x74);
                 ctx.thermalM        = combat_ai::ThermalReachM(obsUnit);

@@ -24,6 +24,8 @@ VOICES = {
                   ("V4018", "right!"), ("V4019", "Left!"), ("V4012", "Fire!"), ("V4011C", "Designate!"),
                   ("V4016C", "Cease fire!"), ("V4016D", "Take over!"), ("V4020", "Viewer hit!"),
                   ("V4021", "I'm buttoning up!"), ("V4022", "I'm popping the hatch!"), ("V4023", "Bail out!")],
+    "driver": [("V1001", "Moving out."), ("V1002", "Approaching checkpoint."), ("V1003", "Track hit!"),
+               ("V1004", "They hit the engine!"), ("V1005", "We're not going anywhere."), ("V1006", "Going hull down.")],
 }
 REF_RATE = 22050
 

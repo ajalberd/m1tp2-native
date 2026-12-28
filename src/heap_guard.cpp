@@ -147,6 +147,14 @@ void HeapGuardInit() {
     // Fix the confirmed Glide init double-free bug at 0x423263!
     InstallCall(addr::GlideInitBadFreeCall, reinterpret_cast<void*>(&Hook_GlideInitFreeFix));
 
+    // The game joins the mission texts at 0x4290C0. It makes the copies of both parts one byte too short: it leaves out
+    // the end mark ("not ecx; dec ecx; push ecx; call malloc"). With a length that divides by 16 the end mark then lands
+    // in the next block and the game crashes later, in malloc. Without the dec there is room for it.
+    for (uint32_t site : { 0x4290E2u, 0x429134u }) {
+        const uint8_t stock[] = { 0x49, 0x51, 0xE8 }, nop = 0x90;
+        const bool ok = !std::memcmp(reinterpret_cast<const void*>(site), stock, sizeof stock) && WriteBytes(site, &nop, 1);
+        if (!ok) LogPrintf("[HEAP] Mission text fix at %08X not applied\n", site);
+    }
     LogPrintf("[HEAP] Tracked allocator & guarded crt_free installed (4096-entry cap removed, cross-heap & double-free safe)\n");
 }
 
