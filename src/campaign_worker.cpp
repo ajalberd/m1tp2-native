@@ -225,6 +225,12 @@ int answer(uint32_t site,const char* kind) {
             return site==0x44ae69 ? 22 : 1;
         }
     } else if (site==0x427918u) selectDynamicFrontIfRequested();
+    static const bool map=GetEnvironmentVariableA("M1TP2_CAMPAIGN_MAP",nullptr,0)!=0; // the 1998 map after every battle
+    if (map && site==0x40363c) for (uint32_t at : {0x4292D6u,0x4293F0u}) {
+        const uint8_t always[]={0xB8,1,0,0,0};
+        if (mem<uint8_t>(at)==0xA1) WriteBytes(at,always,sizeof always);
+    }
+    if (map && site==0x401344 && (next>=script.size() || script[next].site!=site)) return 1;
     if (next<script.size() && script[next].site==site) {
         int v=script[next++].value;
         LogPrintf("[AUTOPILOT] %s 0x%06X -> %d\n",kind,site,v);

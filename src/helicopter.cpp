@@ -11,7 +11,7 @@ namespace m1 {
 namespace helicopter {
 namespace {
 constexpr uint32_t stockFly = 0x4050E0, flySite = 0x42D288;
-constexpr uint32_t stockJet = 0x420640, jetSite = 0x421BC8;
+constexpr uint32_t stockJet = 0x420640, jetSite = 0x421BC8, stockFarJet = 0x420B60, farJetSite = 0x421D96;
 constexpr uint32_t stockHide = 0x404DE0, hideSite = 0x405BBD; // after a contact it has no weapon for
 constexpr uint32_t postOrder = 0x4195A0, targetValue = 0x415D20;
 constexpr uint32_t stockText = 0x448F10, textSites[] = {0x43004D, 0x430549}; // IVIS, Current Action
@@ -278,10 +278,24 @@ void duel(uint32_t p) {
     LogPrintf("[AIR] t=%d %s %08X fires %s at %08X, %d m\n", now, sideOf(td) != 0x4000 ? "blue" : "red", id, weapon == 8 ? "a Stinger" : "an SA-16", lock.foe, dist / 256);
 }
 
+// A jet that loses its engine or its pilot flies on into the ground and becomes a wreck there. The stock game marks a
+// helicopter as destroyed at that point (0x40575F) but forgot the jet, so everybody kept shooting at the wreck.
+void crashed(uint32_t p) {
+    const auto td = valid(p) ? data(p) : 0;
+    if (!td || mem<int>(td + 0x24) != -1 || !mem<uint8_t>(td + 0x30)) return;
+    if (mem<int>(p + 0x3c) != mem<int>(0x479A60 + 128u * mem<uint32_t>(p + 0x74))) return; // still in the air
+    mem<uint32_t>(td + 0x30) &= ~0xffu;
+    LogPrintf("[AIR] t=%d jet %08X (unit %d) crashed\n", mem<int>(addr::g_GameTicks), mem<uint32_t>(p), mem<int>(p + 0x74));
+}
+void __cdecl farJet(uint32_t p) { // flown by another PC
+    reinterpret_cast<void(__cdecl*)(uint32_t)>(stockFarJet)(p);
+    crashed(p);
+}
 void __cdecl flyJet(uint32_t p) {
     if (mem<uint32_t>(addr::g_GameTicks) < lastTick) { pilots.clear(); locks.clear(); lastTick = 0; }
     duel(p);
     reinterpret_cast<void(__cdecl*)(uint32_t)>(stockJet)(p);
+    crashed(p);
 }
 void __cdecl fly(uint32_t p) {
     const auto now = mem<uint32_t>(addr::g_GameTicks);
@@ -360,7 +374,8 @@ void HelicopterInstallHooks() {
                     InstallCallVerified(hideSite, stockHide, reinterpret_cast<void*>(&hide));
     shoot = fireSites[0] + 5 + mem<uint32_t>(fireSites[0] + 1);
     for (auto site : fireSites) ok &= InstallCallVerified(site, shoot, reinterpret_cast<void*>(&fire));
-    const bool jets = InstallCallVerified(jetSite, stockJet, reinterpret_cast<void*>(&flyJet));
+    const bool jets = InstallCallVerified(jetSite, stockJet, reinterpret_cast<void*>(&flyJet)) &&
+                      InstallCallVerified(farJetSite, stockFarJet, reinterpret_cast<void*>(&farJet));
     LogPrintf("[AIR] Jets %s\n", jets ? "OK" : "SKIP");
     int text = 0;
     for (auto site : textSites) text += InstallCallVerified(site, stockText, reinterpret_cast<void*>(&actionText));
