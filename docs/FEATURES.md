@@ -51,16 +51,19 @@ What each part of the mod does and which game code it touches. The addresses are
 - **Aircraft against aircraft** (`src/helicopter.cpp`): helicopters and jets of both sides now fire their Stingers or SA-16 at each other, by the way, while they go on with their attack on the ground.
   - Noticing another aircraft takes a moment. Yours see 7 km by day and need 1.5 to 4.5 s, the enemy 5.5 km and 2.5 to 6.5 s. With a ground target both see less and take longer, the enemy more so. Night costs the enemy more too, above all aircraft without a thermal sight. So your side is usually first.
   - No aircraft could see a jet from level or from above. The stock look goes 1.8 m over the middle of the target (`0x415DA0`), and since v2.0.3-rc.1 the hit box of a jet ends below that. The look has its own box now.
+- **Called air support** keeps its 20 to 30 second scramble time. Jets and helicopters enter 200 m inside the battle boundary, at least 5 km from your platoon, with 220 m between aircraft. If there is little room behind you they come in from a flank. Army Armor usually gets a pair of Apaches, sometimes with a Kiowa by day or a Longbow from a friendly airbase.
+  - A-10s give visible air defenses on their attack run priority and try to take separate targets. Against an incoming missile, jets and helicopters break across its path, drop low, look for screening terrain and dispense chaff and flares. Several launchers can still overwhelm them.
 - **Your helicopters** (`src/helicopter.cpp`):
   - A new waypoint or battle drill comes first. They break off and go, fly 120 m apart, and take a route point by point. The stock crew (`0x4050E0`) looked at its orders only between hovers and never while it had a target.
   - On the way they cover at least 1 km between fights and stop for up to 12 seconds to shoot at what is in range.
-  - At the point, or without orders, they hunt: they fly toward the nearest reported enemy they have a weapon for, from a new side each time, within 4 km of a waypoint or 8 km without one. With nothing reported they search around the point. A target they cannot hit no longer sends them back and forth.
+  - At the point, or without orders, they hunt reported contacts within 4 km of a waypoint or 8 km without one. With nothing reported they search around the point.
+  - Apaches look for cover about 5 km from the target, pop up to fire a Hellfire and duck down when guidance ends. They close for rockets or guns as the missiles run out. A new order still takes priority.
   - IVIS says En Route, Hunting or Searching instead of No Contact.
   - Hellfires dive onto the roof. The stock ones passed 5 m over the tank and burst 14 m behind it (`0x407AD0`). The Longbow missile follows a tank that drives off. A flight sends its missiles at different targets, and a second one at the same tank waits for the result of the first.
 - **Anti-aircraft vehicles** (both sides: 2S6, SA-13, SA-15, SA-3, ZSU-23/4, ZPU-23, Avenger, M5 ADV, LAV-ADV):
   - They look for aircraft before anything else and split up between several. The stock crews took any target.
-  - They shoot on their third look, 1.3 s (radar) or 1.7 s apart. It was 4 to 6 s.
-  - Missiles lead the aircraft and hit it. The stock ones passed 0.5 to 60 m from a hovering helicopter and flew on (`0x407990`, `0x407AD0`). SA-15 75%, SA-19 70%, Stinger and SA-13 60%, SA-16 50%. The rest pass over. Flares draw off some of the heat seekers, where they took every Stinger before (`0x4078EB`). An SA-19 ignores them.
+  - They shoot on their third look. Your crews look every 1.3 s with radar or 1.7 s without it. Enemy crews take up to 2.1 or 3.1 s respectively.
+  - Missiles lead the aircraft. Base chances of tracking to impact are 75% for SA-15, 70% for SA-19, 60% for Stinger and SA-13, and 50% for SA-16. A low crossing turn by your aircraft makes the intercept harder. Chaff interferes with radar tracking during the turn. Flares can draw heat seekers away.
   - Jets have a hit box around the airframe. The stock one was the infantry box, 0 to 3 m above the middle of the aircraft (`0x43FDD0`), so tank rounds and the laser passed under a Su-25.
   - With an aircraft within 3 degrees of the gun, the ballistic computer leads up to 130 m/s instead of 35. HEAT, MPAT or sabot brings down a Su-25. The AI gunner still engages helicopters only.
   - Radar aims the guns of the 2S6 and ZSU-23/4 at aircraft 2.5 times as tightly.
@@ -116,7 +119,7 @@ What each part of the mod does and which game code it touches. The addresses are
 - **Platoon Radio Chatter & Radio Subtitles**:
   - Friendly platoons now speak the platoon-net radio lines that shipped with the game but were never used: **CONTACT / SPOTREP**, **SHELLREP**, **CASREP**, **"taking heavy fire"**, **"cease fire, you just shot a friendly"** and **"FRAGO received, wilco"** after your orders. Calls are queued so they never talk over your crew, and a contact is only reported while it's visible on your map.
   - Optional **radio subtitles** keep the last 5 radio calls as text in the top-left corner, including the game's own artillery, air support and HQ traffic.
-  - The IVIS map shows an enemy ground unit only while a friendly vehicle within 3,500 m, or an aircraft within 4,000 m, has it in sight, or for 20 seconds after you lase it. The 1998 game reported anything in clear view out to 8 km.
+  - The IVIS map shows an enemy ground unit while a friendly vehicle within 3,500 m, an aircraft within 4,000 m or a scouting Apache or Kiowa within 5,500 m has it in sight, or for 20 seconds after you lase it. The 1998 game reported anything in clear view out to 8 km.
   - A battle drill also moves a tank that was halted. In the 1998 game it took the order but kept its Stop setting and never left.
   - The map's platoon boxes are titled with the radio callsign the platoons use on the air, e.g. `TROLL (MBT 3)`.
 - **LAN Co-op Campaign (up to 4 players)**:
