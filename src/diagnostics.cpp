@@ -3,6 +3,7 @@
 #include "common.h"
 #include "patch.h"
 #include "radio_chatter.h"
+#include <initializer_list>
 #include <cstdio>
 #include <cstring>
 
@@ -262,6 +263,20 @@ void __cdecl Guard_DrawDecalList(void* ctx, uint8_t* node) {
     GlideEndGroundDecals();
 }
 
+// The 1998 campaign map draws the player's battalion with a picture from a table of 44 battalions. With a bad
+// number in the campaign it read the picture before the first one and crashed (issue #19).
+void __cdecl Guard_DrawMapUnit(uint8_t* sprite, int color, int x, int y, int frame, void* ctx) {
+    if (sprite && (frame < 0 || frame >= (mem<int>(uint32_t(sprite) + 10) - 10) / 4)) return;
+    reinterpret_cast<void(__cdecl*)(uint8_t*, int, int, int, int, void*)>(0x43E6B0)(sprite, color, x, y, frame, ctx);
+}
+void __cdecl Guard_DrawMapUnits(uint8_t* sprite, void* box, void* ctx, uint32_t campaign) {
+    const int battalion = mem<int>(campaign + 0x28);
+    if (battalion < 0 || battalion >= 44)
+        LogPrintf("[DIAG] Campaign map: battalion %d is not in the table (theater %d, own unit %d of %d)\n", battalion,
+                  mem<int>(campaign + 0x3F4), mem<int>(campaign + 0x460), mem<int>(campaign + 0x464));
+    reinterpret_cast<void(__cdecl*)(uint8_t*, void*, void*, uint32_t)>(0x401680)(sprite, box, ctx, campaign);
+}
+
 } // namespace
 
 const char* DiagObjectTypeName(int type) {
@@ -282,6 +297,11 @@ void DiagnosticsInstallHooks() {
     bool surfOk = InstallCallVerified(addr::CreateSurfaceAllocCall, addr::TrackedAlloc,
                                       reinterpret_cast<void*>(&Thunk_SurfaceAlloc));
     bool decalOk = InstallJump(addr::DrawDecalList, reinterpret_cast<void*>(&Guard_DrawDecalList));
+    for (uint32_t site : {0x4019F4u, 0x401A1Fu})
+        if (!InstallCallVerified(site, 0x43E6B0, reinterpret_cast<void*>(&Guard_DrawMapUnit)))
+            LogPrintf("[DIAG] Campaign map check not installed at 0x%X\n", site);
+    if (!InstallCallVerified(0x401293, 0x401680, reinterpret_cast<void*>(&Guard_DrawMapUnits)))
+        LogPrintf("[DIAG] Campaign map log not installed\n");
     bool roadsOk = decalOk && InstallCallVerified(0x444F7A, kBuildRoad, reinterpret_cast<void*>(&TrackRoad));
     LogPrintf("[DIAG] Ground decal list guard %s, road classes %s\n", decalOk ? "installed" : "FAILED",
               roadsOk ? "tracked" : "material fallback");

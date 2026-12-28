@@ -1018,6 +1018,12 @@ static void __cdecl Hook_AddRoadFromFile(int type, int x1, int z1, int x2, int z
     reinterpret_cast<AddRoadFileFn>(addr::AddRoadFromFile)(type, x1, z1, x2, z2);
 }
 
+// Tiles.txt of Egypt, both Libyas and NTC says "MAPRPCLR: 96 96 96" for the road, terrain type 11. The stock game
+// has 16 types and does not check. It wrote the color over a list of ground decals, which crashed on use.
+static void __cdecl Hook_SetMapColor(int type, uint32_t color) {
+    reinterpret_cast<void(__cdecl*)(int, uint32_t)>(0x43F040)(type >= 0 && type < 16 ? type : 11, color);
+}
+
 } // namespace world_dyn
 
 WorldTheater WorldDynamicGetTheater() {
@@ -1034,6 +1040,8 @@ void WorldDynamicInstallHooks() {
                                       reinterpret_cast<void*>(&world_dyn::Hook_OpenObjectsTxt));
     bool okRoad = InstallCallVerified(addr::CallAddRoadFromFile, addr::AddRoadFromFile,
                                       reinterpret_cast<void*>(&world_dyn::Hook_AddRoadFromFile));
+    if (!InstallCallVerified(0x40C25D, 0x43F040, reinterpret_cast<void*>(&world_dyn::Hook_SetMapColor)))
+        LogPrintf("[WORLD-DYN] Map color check not installed\n");
     LogPrintf("[WORLD-DYN] Relief & SmartRoad hooks (PreObjects=%s, RoadFilter=%s, relief=%d, detail=%d, powerlines=%d, roads=%d)\n",
               okOpen ? "OK" : "SKIP", okRoad ? "OK" : "SKIP",
               g_cfg.terrainRelief, g_cfg.terrainDetail ? 1 : 0,
