@@ -11,7 +11,7 @@
 #include <stdlib.h>
 
 #define APP_TITLE       "M1 Tank Platoon II - Native Setup"
-#define APP_VERSION     "v2.0.3-rc.1"
+#define APP_VERSION     "v2.1.0"
 #define PAYLOAD_MAGIC   "M1NATV01"
 
 #define IDC_PATH_EDIT   101
