@@ -1,5 +1,6 @@
 #include "relief.h"
 #include "campaign_director.h"
+#include "helicopter.h"
 #include "installations.h"
 #include "trench_line.h"
 #include "dynamic_campaign.h"
@@ -1410,7 +1411,12 @@ static int ServiceFixedWingPid(int svc) {
 static int ServiceHeliPid(int svc, bool hasAirbase) {
     if (svc == 1) return 23;                   // USMC: 2x AH-1W SuperCobra
     if (svc == 3) return hasAirbase ? 22 : 21; // Army Cav: 2x RAH-66 Comanche or OH-58D + 2x AH-64A
-    return hasAirbase ? 18 : 17;               // Army Armor: AH-64D Longbow or 2x AH-64A
+    // Keep the same flight when reopening the board. A Longbow leads some attacks,
+    // a Kiowa scouts in daylight, usually the two Apaches work alone.
+    const auto& air = g_board.air;
+    const unsigned roll = air.roll(0, 5);
+    if (hasAirbase && roll >= 75) return 18;
+    return !air.dark && roll < 20 ? 21 : 17;
 }
 
 static const char* AirPolicySupportText(int airPolicy, int svc, bool hasAirbase) {
@@ -1420,12 +1426,12 @@ static const char* AirPolicySupportText(int airPolicy, int svc, bool hasAirbase)
     if (airPolicy == AIR_POLICY_HELI_ONLY) {
         if (svc == 1) return "AH-1W helicopters. SAMs keep jets away";
         if (svc == 3) return hasAirbase ? "RAH-66 helicopters. SAMs keep jets away" : "OH-58D and AH-64 helicopters. SAMs keep jets away";
-        return hasAirbase ? "AH-64D helicopters. SAMs keep jets away" : "AH-64A helicopters. SAMs keep jets away";
+        return "Apache helicopters. SAMs keep jets away";
     }
     if (airPolicy == AIR_POLICY_FULL) {
         if (svc == 1) return "AV-8B jets and AH-1W helicopters";
         if (svc == 3) return hasAirbase ? "A-10 jets and RAH-66 helicopters" : "A-10 jets, OH-58D and AH-64 helicopters";
-        return hasAirbase ? "A-10 jets and AH-64D helicopters" : "A-10 jets and AH-64A helicopters";
+        return "A-10 jets and Apache helicopters";
     }
     return "Assigned fire support";
 }
@@ -2502,8 +2508,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         injectLines.push_back(buf);
     };
     auto addAirSupport = [&](int pid, int c7) {
-        int ax = ClampGrid(finalBlueX - int(std::lround(dirX * 14.0f)));
-        int az = ClampGrid(finalBlueZ - int(std::lround(dirZ * 14.0f)));
+        const auto start = helicopter::entry({finalBfX * 100.f, finalBfZ * 100.f},
+            {finalBlueX * 100.f, finalBlueZ * 100.f}, {(finalBlueX + dirX) * 100.f, (finalBlueZ + dirZ) * 100.f});
+        const int ax = ClampGrid(int(std::lround(start.lead.x / 100)));
+        const int az = ClampGrid(int(std::lround(start.lead.z / 100)));
         char buf[160];
         std::snprintf(buf, sizeof buf, "SUPPORT: %d %d %d %d 0 %d %d %d %d",
                       pid, ax, az, blueHeading, ax, az, c7, allocBlueSupSlot());

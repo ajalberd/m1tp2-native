@@ -187,6 +187,40 @@ bool chased(uint32_t target, uint32_t side) {
     return false;
 }
 bool aircraft(uint32_t p) { return valid(p) && (mem<int>(p + 0x38) == 9 || mem<int>(p + 0x38) == 14); }
+
+// Only the support object's owner creates the platoon. By this call the stock 20-30 s
+// scramble timer has expired and the player has picked the target. Leave initial
+// PLATOONs (including the range), artillery, UAVs and enemy calls alone.
+int __cdecl launch(int pid, int x, int z, int heading, int skill, int form, int tx, int tz, int homeX, int homeZ, int slot) {
+    using Create = decltype(&launch);
+    const auto create = reinterpret_cast<Create>(0x41D630);
+    const auto player = find(mem<uint32_t>(addr::g_PlayerVehicleId));
+    const bool support = pid == 17 || pid == 18 || pid == 19 || (pid >= 21 && pid <= 24) || pid == 89 || pid == 90;
+    if (!support || !valid(player) || !data(player) || sideOf(data(player)) != 0x8000)
+        return create(pid, x, z, heading, skill, form, tx, tz, homeX, homeZ, slot);
+    const Point centre{(mem<int>(addr::g_BattleMinX) + mem<int>(addr::g_BattleMaxX)) / 512.f,
+                       (mem<int>(addr::g_BattleMinZ) + mem<int>(addr::g_BattleMaxZ)) / 512.f};
+    const auto start = entry(centre, at(player), {tx / 256.f, tz / 256.f});
+    const int ax = int(start.lead.x * 256), az = int(start.lead.z * 256);
+    const int id = create(pid, ax, az, heading, skill, form, tx, tz, ax, az, slot);
+    const auto group = find(id);
+    if (!valid(group) || !data(group) || mem<int>(group + 0x38) != 8) return id;
+    auto terrain = reinterpret_cast<int(__cdecl*)(int, int)>(addr::MapTerrainHeight);
+    for (int i = 1; i < 5; ++i) {
+        const auto wing = find(mem<uint32_t>(data(group) + 0x7c + i * 4));
+        if (!aircraft(wing) || mem<uint32_t>(wing) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) continue;
+        const int offset = (i & 1 ? 1 : -1) * ((i + 1) / 2) * 220 * 256;
+        auto& wx = mem<int>(wing + 0x40);
+        auto& wz = mem<int>(wing + 0x48);
+        const int above = mem<int>(wing + 0x44) - terrain(wx, wz);
+        wx = ax + int(start.across.x * offset);
+        wz = az + int(start.across.z * offset);
+        mem<int>(wing + 0x44) = terrain(wx, wz) + above;
+    }
+    LogPrintf("[AIR] t=%d flight %d enters at (%d,%d), %.0f m from platoon, target (%d,%d)\n",
+              mem<int>(addr::g_GameTicks), pid, ax / 256, az / 256, apart(start.lead, at(player)), tx / 256, tz / 256);
+    return id;
+}
 // Keeps track of the enemy aircraft this crew has in view. Returns the nearest one it noticed that a missile can reach.
 uint32_t watch(uint32_t p, uint32_t td, Lock& lock, int now, float nearest, float farthest) {
     const auto me = at(p);
@@ -370,6 +404,7 @@ void HelicopterInstallHooks() {
     using namespace helicopter;
     if (GetEnvironmentVariableA("M1TP2_STOCK_FLIGHT", nullptr, 0)) return; // to compare
     gunship::install();
+    LogPrintf("[AIR] Called flights %s\n", InstallCallVerified(0x42D847, 0x41D630, reinterpret_cast<void*>(&launch)) ? "OK" : "SKIP");
     bool ok = InstallCallVerified(flySite, stockFly, reinterpret_cast<void*>(&fly)) &&
                     InstallCallVerified(hideSite, stockHide, reinterpret_cast<void*>(&hide));
     shoot = fireSites[0] + 5 + mem<uint32_t>(fireSites[0] + 1);

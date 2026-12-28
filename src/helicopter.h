@@ -25,6 +25,28 @@ constexpr int kReported = 12000;                         // a contact on the map
 struct Point { float x = 0, z = 0; };
 inline float apart(Point a, Point b) { return std::hypot(a.x - b.x, a.z - b.z); }
 
+// The player's start can be only 1.5 km from the rear boundary. In that case come in
+// on the rear flank. Leave room along the edge for two wingmen and for grid rounding.
+struct Entry { Point lead, across; };
+inline Entry entry(Point centre, Point friendly, Point target) {
+    const float d = std::max(1.f, apart(target, friendly));
+    const Point back{(friendly.x - target.x) / d, (friendly.z - target.z) / d};
+    Entry best{};
+    float score = -1e9f;
+    auto consider = [&](Point at, Point across) {
+        const float distance = apart(at, friendly);
+        if (distance < 5300) return;
+        const float rear = (at.x - friendly.x) * back.x + (at.z - friendly.z) * back.z;
+        const float value = rear - 1.25f * (distance - 5300);
+        if (value > score) { best = {at, across}; score = value; }
+    };
+    for (float edge : {-4800.f, 4800.f}) for (int k = -43; k <= 43; ++k) {
+        consider({centre.x + edge, centre.z + k * 100}, {0, 1});
+        consider({centre.x + k * 100, centre.z + edge}, {1, 0});
+    }
+    return best;
+}
+
 struct Pilot {
     Point goal, next, from;
     bool known = false, onWay = false, leg = false;

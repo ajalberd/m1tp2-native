@@ -2223,6 +2223,16 @@ void checkAirDefense() {
 }
 void checkHelicopters() {
     using namespace m1::helicopter;
+    for (float angle = 0; angle < 6.28f; angle += .1f) {
+        const Point centre{90000,96000};
+        const Point line{centre.x+3500*std::sin(angle),centre.z+3500*std::cos(angle)};
+        const auto e=entry(centre,line,centre);
+        for (float side : {-220.f,0.f,220.f}) {
+            const Point ship{e.lead.x+side*e.across.x,e.lead.z+side*e.across.z};
+            assert(std::max(std::abs(ship.x-centre.x),std::abs(ship.z-centre.z))==4800);
+            assert(apart(ship,line)>=5000 && apart(ship,centre)>apart(line,centre));
+        }
+    }
     Pilot p;
     const Point start{0,0}, away{6000,0}, wp{0,5000}, next{0,8000};
     assert(!p.order(away,away,start) && !p.onWay);              // where the battle puts it, it may hunt at once
