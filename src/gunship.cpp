@@ -129,7 +129,7 @@ void flares(uint32_t p) {
                                                                        mem<int>(p + 0x4c), 3);
 }
 // How far off it can fight: with its missiles by day, as far as it sees by night.
-float sight(uint32_t p, const Rack& r) { return !r.missiles || blind(p) ? 3000.f : CombatAIDark() ? std::min(r.reach, 3200.f) : r.reach; }
+float sight(uint32_t p, const Rack& r) { return !r.missiles || blind(p) ? 3000.f : CombatAIDark() ? std::min(r.reach, 4000.f) : r.reach; }
 // The player attacks in this battle.
 bool attacked() { return CampaignIsActive() && !objectives::planned.hold && !strongpoint::planned.friendly; }
 int airDefense(uint32_t p, Point (&guns)[24]) {
@@ -399,6 +399,25 @@ uint32_t suspect(uint32_t p, uint32_t td) {
     }
     return best;
 }
+// What the ground forces have in view and reported. Without it a crew flew straight on until it saw a tank itself, at dusk
+// 3 km off, in range of every Abrams. Tanks first, and not all crews at the same one.
+uint32_t reported(uint32_t p, uint32_t td) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512), t = now();
+    uint32_t best = 0;
+    float nearest = kReported;
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || mem<int>(o + 0x38) != 1 || !alive(o) || !((mem<uint32_t>(data(o) + 0x30) ^ mem<uint32_t>(td + 0x30)) & 0xc000)) continue;
+        const int seen = mem<int>(o + 0x148);
+        if (seen <= 0 || t - seen > kReportLasts) continue;
+        float d = apart(at(p), at(o));
+        if (d >= kReported) continue;
+        if (!(mem<uint32_t>(data(o) + 0x30) & 0x1000)) d += 800;
+        mates(mem<uint32_t>(p), mem<uint32_t>(o), [&](uint32_t, const Crew&) { d += 400; });
+        if (d < nearest) { best = mem<uint32_t>(o); nearest = d; }
+    }
+    return best;
+}
 void release(uint32_t p, uint32_t td, Crew& c) {
     c.prey = 0;
     c.phase = Phase::Move;
@@ -549,6 +568,7 @@ void fly(uint32_t p) {
         if (!target && loaded(td)) // the team is for what the others have found
             for (const auto& [other, m] : crews) if (other != id && m.prey && t - m.tick < 200) target = m.prey;
         if (!target && blind(p) && t >= c.nextLook) { c.nextLook = t + 50; target = flash(p, td); if (!target) target = suspect(p, td); }
+        if (!target && !blind(p) && t >= c.nextLook) { c.nextLook = t + 50; target = reported(p, td); }
         prey = find(target);
         if (!target || !alive(prey) || !((mem<uint32_t>(data(prey) + 0x30) ^ mem<uint32_t>(td + 0x30)) & 0xc000)) return;
         const int type = mem<int>(prey + 0x38);

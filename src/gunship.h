@@ -21,6 +21,8 @@ constexpr float kThere = 90;            // metres
 constexpr float kLow = 7, kHighest = 75; // above the ground
 constexpr float kNever = 1000;          // never closer than this to a target that can shoot back
 constexpr float kGun = 1700, kRocket = 2700, kPassEnds = 1200;
+constexpr float kReported = 6000;       // metres at which a crew takes on a target its side has reported
+constexpr int kReportLasts = 3000;      // ticks
 constexpr float kFlash = 4200;          // metres at which a muzzle flash shows at night
 constexpr float kFlashNear = 60;       // metres a target may move and still be hit by fire at its flash
 constexpr float kDarkSight = 1300;     // metres at which a Mi-24 sees a tank in the dark
@@ -111,7 +113,7 @@ inline bool runsIn(bool missile, bool guns, bool armored, bool mateGuides, int r
     if (!guns) return false;
     if (!missile) return true;
     if (!armored) return roll < 75;
-    return roll < (mateGuides ? 65 : 22);
+    return roll < (mateGuides ? 35 : 8); // four Abrams shoot back at 2.5 km
 }
 
 void fly(uint32_t p);                 // before the stock pilot

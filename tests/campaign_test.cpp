@@ -2342,7 +2342,7 @@ static void checkGunships() {
     assert(distant.x==0 && distant.z>1000 && hurry({0,0},{0,150},150).z==150);
     for (int t=0;t<5000;t+=10) assert(std::abs(weave(t,0x01000004,55))<=55.01f);
     assert(runsIn(false,true,true,false,99) && !runsIn(true,false,false,true,0));  // rockets while a missile is readied
-    assert(!runsIn(true,true,true,false,50) && runsIn(true,true,true,true,50));    // or while a mate guides his
+    assert(!runsIn(true,true,true,false,50) && runsIn(true,true,true,true,20));    // or while a mate guides his
 }
 
 // Ours usually notice another aircraft first, busy or not. The enemy still has a chance.
