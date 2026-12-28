@@ -11,14 +11,18 @@ inline constexpr int kRepairHours = 12;
 
 // Support for one battle, on top of what the mission already has. Settled with the platoons.
 // The ammunition truck is called during the battle, the others before it.
-enum Support : int { Barrage = 1, AirCover = 2, Resupply = 4 };
-inline constexpr int kBarrageCp = 3, kAirCoverCp = 3, kResupplyCp = 3;
+enum Support : int { Barrage = 1, AirCover = 2, Resupply = 4, Rockets = 8 };
+inline constexpr int kBarrageCp = 3, kAirCoverCp = 3, kResupplyCp = 3, kRocketsCp = 3;
+
+// From Medium a mission comes with its mortars and one 155 mm battery. Attack helicopters and rocket launchers cost CP.
+// Easy keeps all the fire support of the original game, and the battle that ends the war gets everything.
+inline bool sellsSupport(int difficulty, bool finale) { return difficulty >= 1 && !finale; }
 // Recon is paid at once: it shows the enemy before the player commits.
 inline constexpr int kReconCp = 2, kReconIntel = 100;
 
 inline int supportCost(int support) {
     return (support & Barrage ? kBarrageCp : 0) + (support & AirCover ? kAirCoverCp : 0) +
-           (support & Resupply ? kResupplyCp : 0);
+           (support & Resupply ? kResupplyCp : 0) + (support & Rockets ? kRocketsCp : 0);
 }
 
 inline int extraBudget(int cp) {

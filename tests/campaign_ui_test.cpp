@@ -723,6 +723,19 @@ int main(int argc, char** argv) {
         assert(click(740, 435).support == 1 && click(740, 474).support == 2 && click(740, 508).recon);
         board.support = 0;
         assert(key(ImGuiKey_2).mission < 0);    // the operation is settled on this page
+        {   // The rocket launchers are the last button, one more scroll away.
+            auto& level = board.offers[board.selectedIdx].difficulty;
+            const int was = level;
+            scroll(-1);
+            for (int d : {1, was}) {
+                level = d;
+                render(1280, 720, d == 1 ? "iraq_force_sold" : "iraq_force_rockets");
+                bool rockets = false;
+                for (int y = 300; y < 520; y += 12) rockets |= click(740, y).support == dynamic::spending::Rockets;
+                assert(rockets);
+            }
+            scroll(1);
+        }
         assert(!click(950, 625).rest);
         iraq.economy.commandPoints = 2;         // recon is all that 2 CP buys
         render(1280, 720, "iraq_force_poor");

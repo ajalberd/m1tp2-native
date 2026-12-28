@@ -951,12 +951,13 @@ void Screen::details(Box b) {
                 text(on ? p.ink : p.muted, blocked && !on ? blocked : !can ? "Not enough CP" : note);
                 return hit && can;
             };
-            text(p.accent, "Battle support   on top of the free guns and aircraft");
+            const bool sold = spending::sellsSupport(o.difficulty, isFinale(m));
+            text(p.accent, sold ? board.stockMortars ? "Battle support   mortars and a 155 mm battery are free" : "Battle support   a 155 mm battery is free" : "Battle support   on top of the free guns and aircraft");
             if (offer("Barrage", spending::kBarrageCp, board.support & spending::Barrage, nullptr,
                       board.support & spending::Barrage ? "Guns fire early on. Hold until they lift"
                                                        : "155 mm guns shell the enemy early on"))
                 act.support = spending::Barrage;
-            const int adds = board.coverAdds(o.difficulty);
+            const int adds = board.coverAdds(o, sold);
             const auto threat = board.air.plan(o.difficulty, m.sectorIdx, m.opKind == 2);
             std::string cover = threat.pid ? fmt("Keeps %s away", threat.name()) : "";
             if (threat.pid) cover[6] = char(std::tolower(cover[6]));
@@ -971,6 +972,10 @@ void Screen::details(Box b) {
             if (offer("Recon", spending::kReconCp, known, nullptr,
                       known ? "Exact enemy numbers, UAV over the battle" : "Exact enemy numbers and a UAV. Paid now") && !known)
                 act.recon = true;
+            if (offer("Rockets", spending::kRocketsCp, board.support & spending::Rockets,
+                      !sold && (board.stockRockets || isFinale(m)) ? "Rocket launchers are already assigned" : nullptr,
+                      "MLRS rocket launchers on call"))
+                act.support = spending::Rockets;
         }
         text(p.gold, fmt("Cost after battle   %d of %d CP   /   %d salvage",
                          used * spending::kCpPerPoint + supportCp, int(s->economy.commandPoints), in.rushRepairs ? spending::kRepairCost : 0));
@@ -1240,12 +1245,14 @@ void Screen::details(Box b) {
         const bool holdFallback = (selected >= 0 && s->missions[selected].opKind == 2 && o.opKind != 6 && o.opKind != 9);
         const bool finalBattle = selected >= 0 && isFinale(s->missions[selected]) && o.difficulty == OP_DIFF_HARD;
         const bool storm = board.air.weather == FlightWeather::Storm;
-        const char* supTxt = holdFallback ? "M109A6 artillery"
+        const bool sold = selected >= 0 && s->missions[selected].valid && spending::sellsSupport(o.difficulty, isFinale(s->missions[selected]));
+        const char* supTxt = sold ? board.basicSupport(o)
+                           : holdFallback ? "M109A6 artillery"
                            : finalBattle ? finalBattleSupport(finalBattleAir(o.airPolicy, storm), storm)
                            : (t.iadsStatus == 2 && t.iadsTurns > 0) ? "Air and artillery"
                            : (o.difficulty == OP_DIFF_HARD) ? "No air, SAMs active"
                            : (o.supportNote[0] ? o.supportNote : "Assigned fire support");
-        Color supCol = finalBattle ? greenCol
+        Color supCol = sold ? p.ink : finalBattle ? greenCol
                      : (t.iadsStatus == 2 && t.iadsTurns > 0) ? greenCol
                      : (t.iadsStatus == 1 && t.iadsTurns > 0) ? p.gold
                      : (o.difficulty == OP_DIFF_HARD && !(t.iadsStatus == 2 && t.iadsTurns > 0)) ? p.red
@@ -1257,8 +1264,9 @@ void Screen::details(Box b) {
                                      selected >= 0 && s->missions[selected].opKind == 2, cover);
         // The Task force buttons show what is bought. Extra lines here would move them on every click.
         if (!briefing && board.support & spending::Barrage) add(Support, p.blue, "Opening barrage. Hold until it lifts");
-        if (!briefing && cover && board.coverAdds(o.difficulty))
-            add(Support, p.blue, board.coverAdds(o.difficulty) == 1 ? "Attack helicopters" : "Attack jets");
+        if (!briefing && board.support & spending::Rockets) add(Support, p.blue, "Rocket launchers");
+        if (!briefing && cover && board.coverAdds(o, sold))
+            add(Support, p.blue, board.coverAdds(o, sold) == 1 ? "Attack helicopters" : "Attack jets");
         if (!briefing && selected >= 0 && s->missions[selected].intelConfidence >= spending::kReconIntel)
             add(Support, p.blue, "Recon UAV overhead");
         if (air.weather == FlightWeather::Storm) add(Situation, p.gold, "Storm: all aircraft grounded");

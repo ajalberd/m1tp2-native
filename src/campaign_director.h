@@ -90,12 +90,19 @@ struct DirectorBoardState {
     DirectorTheaterSummary theater{};
     AirSituation air{};
     int  support = 0;       // dynamic::spending::Support bought for this battle
-    bool stockHelos = false, stockJets = false; // NATO aircraft the mission already has
+    bool stockHelos = false, stockJets = false, stockRockets = false, stockMortars = false; // NATO support in the original mission
+
+    // The free fire support where the rest is for sale.
+    const char* basicSupport(const DirectorOpOffer& o) const {
+        const bool jets = o.difficulty >= OP_DIFF_HARD && o.airPolicy == AIR_POLICY_FULL;
+        return stockMortars ? jets ? "Jets, mortars and howitzers" : "Mortars and howitzers" : jets ? "Jets and howitzers" : "Howitzers";
+    }
 
     // Aircraft that air cover would add to the battle: 0 none, 1 helicopters, 2 jets.
-    // Hard missions depend on the SAM campaign instead, so cover only stops the enemy there.
-    int coverAdds(int difficulty) const {
-        if (difficulty >= OP_DIFF_HARD || air.weather == FlightWeather::Storm) return 0;
+    // On Hard, active SAMs keep the helicopters away, so cover only stops the enemy there.
+    int coverAdds(const DirectorOpOffer& o, bool sold) const {
+        if (air.weather == FlightWeather::Storm || (o.difficulty >= OP_DIFF_HARD && (!sold || o.airPolicy == AIR_POLICY_DENIED))) return 0;
+        if (sold) return 1;
         if (!stockHelos) return 1;
         return !stockJets && air.weather == FlightWeather::Normal ? 2 : 0;
     }

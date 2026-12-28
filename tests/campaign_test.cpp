@@ -189,7 +189,30 @@ static void checkBattlefieldLayout() {
         assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
         const auto bought=ReadTextFile(g_cachedRedirect);
         assert(strongpoint::planned.prep.missions>0 && !g_activeFlight.pid);
-        assert(nato(bought)==nato(text)+(g_board.coverAdds(sel.difficulty)!=0));
+        const bool sold=dynamic::spending::sellsSupport(sel.difficulty,false);
+        assert(nato(bought)==nato(text)+(g_board.coverAdds(sel,sold)!=0));
+        {   // From Medium the mortars and one 155 mm battery are free. Helicopters and rockets come only when bought.
+            const auto stock=[&](bool on) {
+                const auto keep=g_parsed;
+                for (const char* l : {"SUPPORT: 17 550 550 0 0 560 560 2 6","SUPPORT: 106 0 0 0 0 0 0 2 3","SUPPORT: 84 0 0 0 0 0 0 2 9",
+                                      "SUPPORT: 86 0 0 0 0 0 0 2 5","SUPPORT: 85 0 0 0 0 0 0 2 2","SUPPORT: 87 0 0 0 0 0 0 2 4"}) g_parsed.lines.push_back(l);
+                g_parsed.hasBlueArty=g_parsed.hasBlueHeli=g_parsed.hasBlueRockets=true;
+                g_board.support=on ? dynamic::spending::AirCover|dynamic::spending::Rockets : 0;
+                assert(GenerateEnhancedBattleLocked("Game/battle.txt","."));
+                g_parsed=keep;
+                return ReadTextFile(g_cachedRedirect);
+            };
+            const auto plain=stock(false);
+            const std::string note=g_activeOp.supportNote;
+            const auto paid=stock(true);
+            assert(count(plain,"SUPPORT: 84 ")==1 && count(plain,"SUPPORT: 106 ")==1);
+            if (sold) {
+                assert(!count(plain,"SUPPORT: 17 ") && !count(plain,"SUPPORT: 87 ") && count(plain,"SUPPORT: 85 ")+count(plain,"SUPPORT: 86 ")==1);
+                assert(count(paid,"SUPPORT: 87 ")==1 && nato(paid)==nato(plain)+(g_board.coverAdds(sel,true)==1));
+                assert(note.find("rocket")==std::string::npos && std::strstr(g_activeOp.supportNote,"rocket launchers"));
+                assert(std::string(CampaignDirectorBuildOpsOrdersText("")).find("rocket launchers")!=std::string::npos);
+            } else assert(count(plain,"SUPPORT: 87 ")==1 && count(plain,"SUPPORT: 85 ")==1 && count(paid,"SUPPORT: 87 ")==1);
+        }
         assert(count(bought,"SUPPORT: 91 ")+count(bought,"SUPPORT: 20 ")>=1);
         g_board.support=0;
         // The final battle always has guns, and helicopters even while the SAMs are up.

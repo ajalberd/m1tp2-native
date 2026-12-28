@@ -125,6 +125,8 @@ struct ParsedBattle {
     bool redBreakthrough = false;
     bool hasBlueArty = false;
     bool hasBlueHeli = false;
+    bool hasBlueRockets = false;
+    bool hasBlueMortars = false;
     bool hasBlueFixedWing = false;
     bool hasBlueUav = false;
     bool hasRedArty = false;
@@ -1281,6 +1283,8 @@ static bool ParseStockBattle(const std::string& path, ParsedBattle& out) {
                 // A mortar section doesn't replace the howitzers or rockets a mission brings.
                 if (IsBlueArtySupport(spid) && spid != 106) out.hasBlueArty = true;
                 if (IsBlueHeliSupport(spid))      out.hasBlueHeli = true;
+                if (spid == 87)                   out.hasBlueRockets = true;
+                if (spid == 84 || spid == 106)    out.hasBlueMortars = true;
                 if (IsBlueFixedWingSupport(spid)) out.hasBlueFixedWing = true;
                 if (IsBlueUavSupport(spid))       out.hasBlueUav = true;
                 if (IsRedArtySupport(spid))       out.hasRedArty = true;
@@ -1524,6 +1528,8 @@ static bool PrepareBoardLocked(const std::string& battlePath, const std::string&
     FillTheaterSummary(ts, g_board.theater);
     g_board.stockHelos = g_parsed.hasBlueHeli;
     g_board.stockJets = g_parsed.hasBlueFixedWing;
+    g_board.stockRockets = g_parsed.hasBlueRockets;
+    g_board.stockMortars = g_parsed.hasBlueMortars;
     auto& air = g_board.air;
     air.seed = snap.repairKey ^ (uint32_t(snap.totalBattles) * 0x27d4eb2du);
     air.wing = ts.wing;
@@ -2268,6 +2274,28 @@ static bool ComputeBattleLayout(const ParsedBattle& pb, const DirectorOpOffer& s
     return true;
 }
 
+// Leaves the mortars and one 155 mm battery. The rest is for sale (dynamic::spending::sellsSupport).
+static void KeepBasicSupport(ParsedBattle& b) {
+    bool guns = false;
+    b.lines.erase(std::remove_if(b.lines.begin(), b.lines.end(), [&](const std::string& l) {
+        int pid = 0;
+        if (std::sscanf(l.c_str(), "SUPPORT: %d", &pid) != 1) return false;
+        if (pid == 85 || pid == 86) return std::exchange(guns, true);
+        return pid == 87 || pid == 88 || IsBlueHeliSupport(pid);
+    }), b.lines.end());
+    b.hasBlueArty = guns;
+    b.hasBlueHeli = b.hasBlueRockets = false;
+}
+// What the player reads about it, with what was bought.
+static std::string SupportText(const DirectorOpOffer& o, int bought) {
+    using namespace dynamic::spending;
+    const bool helos = (bought & AirCover) && g_board.coverAdds(o, true) == 1;
+    std::string s = g_board.basicSupport(o);
+    if (helos) s += ", attack helicopters";
+    if (bought & Rockets) s += ", rocket launchers";
+    return s;
+}
+
 static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std::string& gameRoot) {
     objectives::planned = {};
     g_pendingSite = DynamicSiteReq{};
@@ -2305,7 +2333,9 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         std::snprintf(sel.supportNote, sizeof sel.supportNote, "%s", finalBattleSupport(sel.airPolicy, storm));
     }
     g_activeOffer = sel;
-    const ParsedBattle battle = AimBattle(g_parsed, sel, hasDynMission ? &dynMission : nullptr, gameRoot);
+    ParsedBattle battle = AimBattle(g_parsed, sel, hasDynMission ? &dynMission : nullptr, gameRoot);
+    const bool sold = hasDynMission && dynamic::spending::sellsSupport(sel.difficulty, finalBattle);
+    if (sold) KeepBasicSupport(battle);
     BattleLayoutPreview layout{};
     ComputeBattleLayout(battle, sel, g_board.isDefense, hasDynMission ? &dynMission : nullptr, gameRoot, layout);
     const int shiftX     = layout.shiftX;
@@ -2462,7 +2492,10 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (order3 && order3[0]) injectLines.push_back(order3);
     };
     bool blueGuns = battle.hasBlueArty;
-    auto addOffMapSupport = [&](int pid, int c7) {
+    bool blueRockets = battle.hasBlueRockets;
+    auto addOffMapSupport = [&](int pid, int c7, bool bought = false) {
+        if (sold && !bought && pid == 87) pid = 85; // the free battery
+        blueRockets |= pid == 87;
         blueGuns |= IsBlueArtySupport(pid);
         char buf[128];
         std::snprintf(buf, sizeof buf, "SUPPORT: %d 0 0 0 0 0 0 %d %d", pid, c7, allocBlueSupSlot());
@@ -2631,7 +2664,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
             addPlt(mlrsPid,ax,az,attackHeading,9,ax,az,2,21);
         if (!battle.hasBlueArty) addOffMapSupport(85, 2);
     }
-    if (finalBattle && !blueGuns) addOffMapSupport(85, 2);
+    if ((finalBattle || sold) && !blueGuns) addOffMapSupport(85, 2);
+    if ((support & dynamic::spending::Rockets) && !blueRockets) addOffMapSupport(87, 2, true);
 
     // The other objectives. Each has its own garrison, and from Medium a platoon that comes
     // to its aid later, so a quick push meets fewer defenders.
@@ -2812,8 +2846,8 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         strongpoint::planned.assault = sel.difficulty >= OP_DIFF_MEDIUM;
     }
     strongpoint::planned.prep = support & dynamic::spending::Barrage ? strongpoint::preparation() : strongpoint::Barrage{};
-    if (support) LogPrintf("[DIRECTOR] Bought support: barrage=%d air cover=%d\n",
-                           support & dynamic::spending::Barrage ? 1 : 0, airCover ? 1 : 0);
+    if (support) LogPrintf("[DIRECTOR] Bought support: barrage=%d air cover=%d rockets=%d\n",
+                           support & dynamic::spending::Barrage ? 1 : 0, airCover ? 1 : 0, support & dynamic::spending::Rockets ? 1 : 0);
     const int lineSlot = layout.line.friendly ? allocBlueSlot() : 0;
     for (int i = 0; i < layout.line.count; ++i) {
         const auto& post = layout.line.posts[i];
@@ -2884,14 +2918,14 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
         if (sel.airPolicy == AIR_POLICY_FULL) {
             // Friendly support is independent of the enemy flight.
             if (!battle.hasBlueFixedWing) addAirSupport(fwPid, 2);
-            if (!battle.hasBlueHeli)      addAirSupport(heliPid, 1);
+            if (!battle.hasBlueHeli && !sold) addAirSupport(heliPid, 1);
         } else if (sel.airPolicy == AIR_POLICY_HELI_ONLY) {
             // Partial SEAD (>=60% HVT kills): Attack Helos ONLY (fixed-wing stripped below)
-            if (!battle.hasBlueHeli) addAirSupport(heliPid, 1);
+            if (!battle.hasBlueHeli && !sold) addAirSupport(heliPid, 1);
         }
     }
     if (airCover) {
-        const int adds = g_board.coverAdds(sel.difficulty);
+        const int adds = g_board.coverAdds(sel, sold);
         if (adds == 1) addAirSupport(ServiceHeliPid(snap.serviceBranch, hasAirbaseCtrl), 1);
         if (adds == 2) addAirSupport(ServiceFixedWingPid(snap.serviceBranch), 2);
     }
@@ -3217,7 +3251,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     std::snprintf(g_activeOp.hvts, sizeof g_activeOp.hvts, "%s", g_activeOffer.hvts);
     std::snprintf(g_activeOp.allies, sizeof g_activeOp.allies, "%s", sel.allies);
     SyncRequisitionSummaryLocked();
-    std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s",
+    std::snprintf(g_activeOp.supportNote, sizeof g_activeOp.supportNote, "%s", sold ? SupportText(sel, support).c_str() :
                   (defending && effectiveOpKind != sel.opKind) ? "Assigned fire support and M109A6 artillery" : sel.supportNote);
     std::snprintf(g_activeOp.rewardNote, sizeof g_activeOp.rewardNote, "%s", g_activeOffer.rewardNote);
     std::snprintf(g_activeOp.summary, sizeof g_activeOp.summary, "%s", g_activeOffer.summary);
@@ -4156,7 +4190,9 @@ const char* CampaignDirectorBuildOpsOrdersText(const char* stockText) {
     }
     std::string alliesClean  = SanitizeOpordFont(hasDynMission && dynMission.blueName[0] ? dynMission.blueName
                                                  : (sel.allies[0] ? sel.allies : "Your task force"));
-    std::string supClean     = SanitizeOpordFont(dynHold && sel.opKind != 6 && sel.opKind != 9
+    std::string supClean     = SanitizeOpordFont(hasDynMission && dynamic::spending::sellsSupport(sel.difficulty, dynMission.finale)
+                                                 ? SupportText(sel, g_board.support).c_str()
+                                                 : dynHold && sel.opKind != 6 && sel.opKind != 9
                                                  ? "Assigned fire support and M109A6 artillery"
                                                  : hasDynMission && dynMission.finale && sel.difficulty == OP_DIFF_HARD
                                                  ? finalBattleSupport(finalBattleAir(sel.airPolicy, storm), storm) : sel.supportNote);
