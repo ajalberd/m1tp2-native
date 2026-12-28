@@ -25,6 +25,12 @@ constexpr int kReported = 12000;                         // a contact on the map
 struct Point { float x = 0, z = 0; };
 inline float apart(Point a, Point b) { return std::hypot(a.x - b.x, a.z - b.z); }
 
+// Turning around to back up a few metres costs the shot. Hold the nose on the
+// target throughout the firing band. Once the missiles are gone use the shorter rack.
+inline float firingRange(float distance, float reach) {
+    const float outer = std::min(5500.f, reach * .94f);
+    return distance >= outer * .78f && distance <= outer ? distance : outer * .9f;
+}
 // The player's start can be only 1.5 km from the rear boundary. In that case come in
 // on the rear flank. Leave room along the edge for two wingmen and for grid rounding.
 struct Entry { Point lead, across; };
@@ -49,6 +55,15 @@ inline Entry entry(Point centre, Point friendly, Point target) {
 
 struct Pilot {
     Point goal, next, from;
+    Point station;
+    uint32_t watching = 0;
+    int scoutAt = 0, lowUntil = 0, shiftAt = 0;
+    bool afterShot = false;
+    bool masking(int now, bool guiding) {
+        if (guiding) return false;
+        if (std::exchange(afterShot, false)) lowUntil = now + 550;
+        return now < lowUntil;
+    }
     bool known = false, onWay = false, leg = false;
     int fightUntil = 0;
     uint32_t prey = 0;
@@ -125,6 +140,9 @@ struct Lock {
     std::vector<Sighting> sky;
     uint32_t foe = 0;
     int since = 0, nextLook = 0, nextShot = 0;
+    uint32_t incoming = 0;
+    int checkAt = 0, breakUntil = 0;
+    Point escape;
     // The target it could fire at now, or 0. True when it may.
     bool track(uint32_t seen, int now) {
         if (seen != foe) { foe = seen; since = now; }

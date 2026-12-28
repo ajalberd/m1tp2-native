@@ -3034,6 +3034,9 @@ static void checkCombatAI() {
         // The IVIS map: the line reports what is in front of it, not a garrison 5 km out.
         assert(ReportsToMap(false, false, 2900.f) && !ReportsToMap(false, false, 3600.f));
         assert(ReportsToMap(true, false, 3900.f) && !ReportsToMap(true, false, 5100.f));
+        for (int scout : {55,56,59})
+            assert(ReportsToMap(true,false,5400.f,scout) && !ReportsToMap(true,false,5600.f,scout));
+        assert(!ReportsToMap(true,false,5100.f,62)); // the A-10 is no scout
         assert(ReportsToMap(false, true, 7000.f)); // aircraft are still called at any range
 
         NightSpotContext c{};

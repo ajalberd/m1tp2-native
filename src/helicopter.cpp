@@ -74,9 +74,20 @@ bool inbound(uint32_t target) {
     }
     return false;
 }
+bool apache(uint32_t p) { return mem<int>(p + 0x74) == 55 || mem<int>(p + 0x74) == 56; }
+bool hasHellfires(uint32_t p) {
+    if (!apache(p)) return false;
+    const auto td = data(p);
+    for (int i = 0; i < 6; ++i) {
+        const int w = mem<int>(td + 0x34 + 4 * i);
+        if ((w == 3 || w == 4) && mem<int>(td + 0x4c + 4 * i) > 0) return true;
+    }
+    return false;
+}
 // The nearest contact on the map that it has a weapon for. With a reach: one it sees in range, not yet under fire.
 uint32_t contact(uint32_t p, const Pilot& pilot, bool route, int now, float reach = 0) {
     const auto me = at(p);
+    const bool missiles = hasHellfires(p);
     uint32_t tried[4]{};
     for (auto& t : tried) {
         uint32_t best = 0;
@@ -89,6 +100,7 @@ uint32_t contact(uint32_t p, const Pilot& pilot, bool route, int now, float reac
             if ((type != 1 && type != 9 && type != 13) || (!reach && (seen <= 0 || now - seen > kReported))) continue;
             const auto td = data(o);
             if (!td || !mem<uint8_t>(td + 0x30) || ours(td)) continue;
+            if (missiles && type == 13) continue; // don't close on infantry with a full rack
             if (!reinterpret_cast<int(__cdecl*)(uint32_t, uint32_t)>(targetValue)(o, p)) continue;
             const float d = apart(me, at(o));
             if (d >= nearest || (reach && (d > reach || inbound(mem<uint32_t>(o))))) continue;
@@ -221,6 +233,192 @@ int __cdecl launch(int pid, int x, int z, int heading, int skill, int form, int 
               mem<int>(addr::g_GameTicks), pid, ax / 256, az / 256, apart(start.lead, at(player)), tx / 256, tz / 256);
     return id;
 }
+Point inside(Point to) {
+    return {std::clamp(to.x, mem<int>(addr::g_BattleMinX) / 256.f + 90, mem<int>(addr::g_BattleMaxX) / 256.f - 90),
+            std::clamp(to.z, mem<int>(addr::g_BattleMinZ) / 256.f + 90, mem<int>(addr::g_BattleMaxZ) / 256.f - 90)};
+}
+
+// Break across the line of an incoming missile, preferably behind a rise. A second
+// launch can force another turn. Do not keep reacting to a missile that flew past.
+bool evade(uint32_t p, Point& to, int now, bool jet) {
+    const auto id = mem<uint32_t>(p);
+    auto& lock = locks[id];
+    if (now >= lock.checkAt) {
+        lock.checkAt = now + 20;
+        const auto me = at(p);
+        const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+        for (int i = 0; i < n; ++i) {
+            const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+            if (!valid(o) || mem<int>(o + 0x38) != 6 || mem<uint32_t>(o + 0x88) != id ||
+                !combat_ai::SamHitPercent(mem<int>(o + 0x74)) || mem<uint32_t>(o) == lock.incoming) continue;
+            const auto from = at(o);
+            const float d = apart(me, from);
+            if (d > (jet ? 3400 : 3000) || d < 30) continue;
+            const float x = (me.x - from.x) / d, z = (me.z - from.z) / d;
+            if (x * mem<int>(o + 0x58) + z * mem<int>(o + 0x60) <= 0) continue;
+            if (now < lock.breakUntil - 200) break;
+            lock.incoming = mem<uint32_t>(o);
+            const float leg = jet ? 1200 : 240;
+            float best = -1e9f;
+            for (int side : {-1, 1}) {
+                const auto turn = inside({me.x + side * z * leg + x * leg * .25f, me.z - side * x * leg + z * leg * .25f});
+                const auto top = threat::ground({turn.x, turn.z}) + (jet ? 28 : 5);
+                float score = apart(turn, me);
+                // Continue an existing bank instead of rolling back through the missile's path.
+                if (jet) score += side * (z * mem<int>(p + 0x58) - x * mem<int>(p + 0x60)) / 64.f;
+                if (!threat::clear({from.x, from.z}, mem<int>(o + 0x44) / 256.f, {turn.x, turn.z}, top)) score += leg;
+                if (score > best) { lock.escape = turn; best = score; }
+            }
+            lock.breakUntil = now + (jet ? 920 : 680);
+            reinterpret_cast<void(__cdecl*)(int, int, int, int, int)>(0x408ca0)(
+                mem<int>(p + 0x40), mem<int>(p + 0x44), mem<int>(p + 0x48), mem<int>(p + 0x4c), 3);
+            LogPrintf("[AIR] t=%d %08X breaks from %08X at %.0f m\n", now, id, lock.incoming, d);
+            break;
+        }
+    }
+    if (now >= lock.breakUntil) return false;
+    to = lock.escape;
+    return true;
+}
+
+// Stock chooses its own flight path again on every pass. Change the controls only
+// during the turn, so the flight still returns to its assigned target and egress.
+void __cdecl jetControls(uint32_t p) {
+    const auto td = data(p);
+    const auto move = reinterpret_cast<void(__cdecl*)(uint32_t)>(0x41fb00);
+    Point turn;
+    if (!g_cfg.realisticCombatAI || !td || sideOf(td) != 0x8000 || !mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 ||
+        mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff) ||
+        !evade(p, turn, mem<int>(addr::g_GameTicks), true)) return move(p);
+    const int x = std::exchange(mem<int>(p + 0x8c), int(turn.x * 256));
+    const int z = std::exchange(mem<int>(p + 0x94), int(turn.z * 256));
+    const int y = std::exchange(mem<int>(p + 0x90), 28 * 256);
+    move(p);
+    mem<int>(p + 0x8c) = x;
+    mem<int>(p + 0x94) = z;
+    mem<int>(p + 0x90) = y;
+}
+
+// Take visible air defenses on the attack axis first. A wingman with another
+// clear shot need not spend his Maverick on the leader's target.
+uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
+    const auto stock = reinterpret_cast<uint32_t(__cdecl*)(uint32_t, uint32_t, int)>(0x41fef0)(p, order, mode);
+    if (!g_cfg.realisticCombatAI || mem<int>(p + 0x74) != 62 || !stock || !data(p) || sideOf(data(p)) != 0x8000 ||
+        mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return stock;
+    const auto lead = leader(p, data(p));
+    const auto assigned = lead == p ? 0 : mem<uint32_t>(lead + 0x88);
+    const bool duplicate = assigned == stock || inbound(stock);
+    const auto original = find(stock);
+    if (!valid(original) || mem<int>(original + 0x38) != 1 ||
+        (!duplicate && combat_ai::IsAirDefense(mem<int>(original + 0x74)))) return stock;
+    const auto me = at(p);
+    uint32_t best = stock;
+    float score = 8000;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(o) || mem<int>(o + 0x38) != 1 || mem<uint32_t>(o) == stock || mem<uint32_t>(o) == assigned || !data(o) ||
+            sideOf(data(o)) != 0x4000 || !mem<uint8_t>(data(o) + 0x30)) continue;
+        const bool aa = combat_ai::IsAirDefense(mem<int>(o + 0x74));
+        if ((!aa && !duplicate) || !reinterpret_cast<int(__cdecl*)(uint32_t, uint32_t)>(targetValue)(o, p)) continue;
+        const auto him = at(o);
+        const float d = apart(me, him);
+        if (d < 1200 || d > 7500) continue;
+        const double yaw = std::atan2(me.x - him.x, me.z - him.z);
+        if (std::abs(std::remainder(yaw - mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.), 6.283185307179586)) > .22) continue;
+        const float value = d - (aa ? 2200 : 0);
+        if (value < score && !inbound(mem<uint32_t>(o)) && CombatAISees(p, o)) { score = value; best = mem<uint32_t>(o); }
+    }
+    return best;
+}
+
+// A look uses the normal optics, smoke and IVIS report, including its LAN message.
+// A Kiowa can report a vehicle even when it cannot engage it.
+void scout(uint32_t p, Pilot& pilot, int now) {
+    if (now < pilot.scoutAt) return;
+    pilot.scoutAt = now + 100;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!valid(o) || mem<int>(o + 0x38) != 1 || !data(o) || !mem<uint8_t>(data(o) + 0x30) ||
+            sideOf(data(o)) != 0x4000 || apart(at(p), at(o)) > combat_ai::kScoutReportM) continue;
+        CombatAISees(p, o);
+    }
+}
+
+// Prefer a rise the crew can see over by popping up, close to its present axis.
+Point station(Point me, Point him, float range, int side) {
+    const float bearing = std::atan2(me.x - him.x, me.z - him.z);
+    const float top = threat::ground({him.x, him.z}) + 2;
+    Point best = me;
+    float score = -1e9f;
+    for (float turn : {0.f, .12f, -.12f, .25f, -.25f}) {
+        const float a = bearing + side * turn;
+        const auto spot = inside({him.x + range * std::sin(a), him.z + range * std::cos(a)});
+        const float h = threat::ground({spot.x, spot.z});
+        auto sees = [&](float up) { return threat::clear({spot.x, spot.z}, h + up, {him.x, him.z}, top); };
+        float value = -apart(me, spot) - 2 * std::abs(apart(spot, him) - range);
+        if (!sees(38)) value -= 2000;
+        else if (!sees(6)) value += 750;
+        if (value > score) { best = spot; score = value; }
+    }
+    return best;
+}
+
+void __cdecl rotorControls(uint32_t p, int above, int mode) {
+    const auto move = reinterpret_cast<void(__cdecl*)(uint32_t, int, int)>(0x404630);
+    const auto td = flying(p);
+    if (!g_cfg.realisticCombatAI || !td || sideOf(td) != 0x8000) return move(p, above, mode);
+    const int now = mem<int>(addr::g_GameTicks);
+    const auto me = at(p);
+    auto& pilot = pilots[mem<uint32_t>(p)];
+    if (apache(p) || mem<int>(p + 0x74) == 59) scout(p, pilot, now);
+    Point to;
+    const bool breaking = evade(p, to, now, false);
+    if (breaking) above = 5 * 256;
+    else {
+        if (!apache(p) || pilot.onWay || mem<int>(orderedPoint(leader(p, td)) + 0x18) == 2)
+            return move(p, above, mode);
+        const auto target = mem<uint32_t>(p + 0x88);
+        const auto prey = find(target ? target : pilot.prey);
+        if (!valid(prey) || (mem<int>(prey + 0x38) != 1 && mem<int>(prey + 0x38) != 13) ||
+            !data(prey) || !mem<uint8_t>(data(prey) + 0x30)) {
+            pilot.watching = 0;
+            return move(p, above, mode);
+        }
+        const auto him = at(prey);
+        const float d = apart(me, him);
+        if (pilot.watching != mem<uint32_t>(prey) || now >= pilot.shiftAt) {
+            const int weapon = CombatAIHeloWeapon(p, mem<uint32_t>(prey));
+            if (weapon < 0) return move(p, above, mode);
+            const float reach = CombatAIWeaponReach(weapon);
+            const float range = firingRange(d, reach);
+            pilot.watching = mem<uint32_t>(prey);
+            pilot.shiftAt = now + 1200;
+            pilot.station = range == d && CombatAISees(p, prey) ? me : station(me, him, range, pilot.side);
+        }
+        to = pilot.station;
+        const bool masking = pilot.masking(now, guiding(p));
+        const bool inPosition = apart(me, to) < 500;
+        above = (masking || !inPosition ? 6 : 38) * 256;
+        if (target && inPosition && !masking && mem<int>(td + 0x18) == Closing) mem<int>(td + 0x18) = Attacking;
+    }
+    const int x = std::exchange(mem<int>(p + 0x8c), int(to.x * 256));
+    const int z = std::exchange(mem<int>(p + 0x94), int(to.z * 256));
+    const float d = std::max(1.f, apart(me, to));
+    const float speed = std::min(breaking ? 40.f : 55.f, std::sqrt(5.f * d));
+    // Accelerate towards cover, then brake before crossing the firing position.
+    const float dx = (to.x - me.x) * speed / d - mem<int>(p + 0x58) / 256.f;
+    const float dz = (to.z - me.z) * speed / d - mem<int>(p + 0x60) / 256.f;
+    const float dt = std::clamp(mem<int>(addr::g_FrameDelta), 0, 20) / 100.f;
+    const float gain = std::min(1.f, (breaking ? 7.f : 3.f) * dt / std::max(.1f, std::hypot(dx, dz)));
+    mem<int>(p + 0x58) += int(dx * gain * 256);
+    mem<int>(p + 0x60) += int(dz * gain * 256);
+    move(p, above, mode);
+    mem<int>(p + 0x8c) = x;
+    mem<int>(p + 0x94) = z;
+}
+
 // Keeps track of the enemy aircraft this crew has in view. Returns the nearest one it noticed that a missile can reach.
 uint32_t watch(uint32_t p, uint32_t td, Lock& lock, int now, float nearest, float farthest) {
     const auto me = at(p);
@@ -327,6 +525,7 @@ void __cdecl farJet(uint32_t p) { // flown by another PC
 }
 void __cdecl flyJet(uint32_t p) {
     if (mem<uint32_t>(addr::g_GameTicks) < lastTick) { pilots.clear(); locks.clear(); lastTick = 0; }
+    lastTick = mem<uint32_t>(addr::g_GameTicks);
     duel(p);
     reinterpret_cast<void(__cdecl*)(uint32_t)>(stockJet)(p);
     crashed(p);
@@ -355,7 +554,9 @@ int __cdecl fire(uint32_t p) {
             return 0;
         }
     }
-    return reinterpret_cast<int(__cdecl*)(uint32_t)>(shoot)(p);
+    const int fired = reinterpret_cast<int(__cdecl*)(uint32_t)>(shoot)(p);
+    if (fired && td && apache(p)) pilots[mem<uint32_t>(p)].afterShot = true;
+    return fired;
 }
 int __cdecl hide(uint32_t p, int x, int z) {
     if (flying(p) || gunship::controls(p)) return 0; // it stays with its orders
@@ -395,6 +596,8 @@ bool takes(uint32_t p, int weapon) {
     if (it == pilots.end() || !valid(target)) return true;
     if (guiding(p)) return true;
     const auto lead = leader(p, td);
+    if (!it->second.onWay && mem<int>(target + 0x38) == 13 && hasHellfires(p) &&
+        apart(at(p), at(target)) > CombatAIWeaponReach(weapon)) return false;
     if (it->second.onWay && mem<int>(orderedPoint(lead) + 0x18) == 2) return false; // holds its fire
     return it->second.takes(at(p), at(target), CombatAIWeaponReach(weapon), onRoute(lead));
 }
@@ -411,6 +614,11 @@ void HelicopterInstallHooks() {
     for (auto site : fireSites) ok &= InstallCallVerified(site, shoot, reinterpret_cast<void*>(&fire));
     const bool jets = InstallCallVerified(jetSite, stockJet, reinterpret_cast<void*>(&flyJet)) &&
                       InstallCallVerified(farJetSite, stockFarJet, reinterpret_cast<void*>(&farJet));
+    bool controls = InstallCallVerified(0x420A69, 0x41FB00, reinterpret_cast<void*>(&jetControls)) &&
+                    InstallCallVerified(0x4056DE, 0x404630, reinterpret_cast<void*>(&rotorControls));
+    for (auto site : {0x420D45, 0x420DDE})
+        controls &= InstallCallVerified(site, 0x41FEF0, reinterpret_cast<void*>(&jetTarget));
+    LogPrintf("[AIR] Flight controls %s\n", controls ? "OK" : "SKIP");
     LogPrintf("[AIR] Jets %s\n", jets ? "OK" : "SKIP");
     int text = 0;
     for (auto site : textSites) text += InstallCallVerified(site, stockText, reinterpret_cast<void*>(&actionText));

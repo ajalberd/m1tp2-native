@@ -33,7 +33,9 @@ inline constexpr bool IsAirDefense(int unit) {
 }
 inline constexpr bool HasAirRadar(int unit) { return unit == 24 || unit == 40 || unit == 41 || unit == 50; }
 // Ticks between two looks at an aircraft. The crew fires on the third, where the stock one took 11 s or more.
-inline constexpr int AirDefenseScan(int unit) { return HasAirRadar(unit) ? 130 : 170; }
+inline constexpr int AirDefenseScan(int unit, bool opfor = false) {
+    return HasAirRadar(unit) ? (opfor ? 210 : 130) : (opfor ? 310 : 170);
+}
 // Percent of missiles that go home. The others pass wide, and flares still draw off the heat seekers.
 inline constexpr int SamHitPercent(int weapon) {
     switch (weapon) {
@@ -45,11 +47,18 @@ inline constexpr int SamHitPercent(int weapon) {
     }
 }
 // Percent of the flares it notices that draw it off. A command-guided SA-19 has no seeker to fool.
-inline constexpr int FlarePercent(int weapon) { return weapon == 54 ? 0 : weapon == 8 ? 20 : weapon == 19 ? 30 : 50; }
-inline constexpr bool SamGoesHome(uint32_t missileId, int weapon) {
+inline constexpr bool RadarSam(int weapon) { return weapon == 20 || weapon == 54; }
+inline constexpr int FlarePercent(int weapon) { return RadarSam(weapon) ? 0 : weapon == 8 ? 20 : weapon == 19 ? 30 : 50; }
+// A low target crossing the seeker's line of sight is harder to follow. A hovering
+// helicopter and a jet running straight at the launcher get no such benefit.
+inline constexpr int BreakPenalty(bool jet, float height, float crossing, bool chaff) {
+    if (crossing < (jet ? 25.f : 4.f)) return 0;
+    return (height <= (jet ? 65.f : 16.f) ? 38 : 18) + (chaff ? 10 : 0);
+}
+inline constexpr bool SamGoesHome(uint32_t missileId, int weapon, int penalty = 0) {
     uint32_t h = missileId * 2654435761u;
     h = (h ^ (h >> 15)) * 2246822519u;
-    return int((h ^ (h >> 13)) % 100) < SamHitPercent(weapon);
+    return int((h ^ (h >> 13)) % 100) < SamHitPercent(weapon) - penalty;
 }
 
 struct WeaponCandidate {
@@ -85,6 +94,7 @@ struct ShooterContext {
     bool isMoving = false;    // (vehData + 0xB4) & 4 (prevents guidance == 3 firing)
     int32_t dist = 0;         // 3D distance in world units (256 = 1m)
     bool allowOutOfRange = false; // helo target-acquire (0x405B01): pick effective weapon beyond maxRange so helo enters State 2 (close in)
+    bool apache = false;
 };
 
 // Deterministic 30/70 OPFOR MBT doctrine roll:
@@ -115,7 +125,8 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
         const auto& w = slots[i];
         if (w.id < 0 || w.ammo <= 0) continue;
         if ((w.targetMask & tgt.flags) == 0) continue;
-        if (w.guidance == 3 && sc.isMoving) continue;
+        // The Apache can keep the laser on a target as it slows to a hover.
+        if (w.guidance == 3 && sc.isMoving && !(sc.apache && w.id == 3)) continue;
 
         // Match stock range gating: missiles strict [minRange, maxRange], ballistic allows 1.25x fallback.
         // At helo acquire (0x405B01), allow out-of-range effective weapons so 0x405B62 puts the helo into
@@ -172,6 +183,8 @@ inline int32_t ChooseBestWeapon(const ShooterContext& sc,
         else if (extendedBallistic) score += 400; // extended 1.25x ballistic fallback only if nothing strictly in range
         else score -= 400; // out-of-range approach weapon (only when nothing is already in range)
 
+        // Work down the racks from standoff range before closing for rockets or the chain gun.
+        if (sc.apache && (w.id == 3 || w.id == 4)) score += 5000;
         // Base lethality score (clamped so 1200% overkill doesn't drown out doctrine preferences)
         int32_t cappedPen = penPct > 180 ? 180 : penPct;
         score += cappedPen * 12;
@@ -286,8 +299,10 @@ inline float OpforLowVisFactor(int32_t skyPreset, bool isNightFlag, float fogSta
 // Crews still see and engage at their own ranges.
 inline constexpr float kGroundReportM = 3500.0f;
 inline constexpr float kAirReportM    = 4000.0f;
-inline bool ReportsToMap(bool observerIsAir, bool targetIsAir, float distM) {
-    return targetIsAir || distM <= (observerIsAir ? kAirReportM : kGroundReportM);
+inline constexpr float kScoutReportM  = 5500.0f;
+inline bool ReportsToMap(bool observerIsAir, bool targetIsAir, float distM, int unit = -1) {
+    const bool scout = unit == 55 || unit == 56 || unit == 59;
+    return targetIsAir || distM <= (!observerIsAir ? kGroundReportM : scout ? kScoutReportM : kAirReportM);
 }
 
 // A gun lights up the night for kilometres. T-80U crews look for it and mark the place.

@@ -343,6 +343,8 @@ static int32_t SelectBestWeaponImpl(void* shooterVeh, bool allowOutOfRange, bool
     sc.shooterId  = shooterId;
     sc.isOpforMbt = isOpforMbt;
     sc.isHelo     = (objType == 9);
+    sc.apache     = sc.isHelo && (unitType == 55 || unitType == 56) &&
+                    (*reinterpret_cast<const uint32_t*>(sData + 0x30) & 0xc000) == 0x8000;
     sc.isMoving        = ((*reinterpret_cast<const uint32_t*>(sData + 0xB4) & 4u) != 0);
     if (tgt.enhanced) {
         int speed=*reinterpret_cast<const int*>(shooter+0x70);
@@ -574,7 +576,8 @@ static void __cdecl UpdateGunner(uint32_t p) {
         next=now+s->reaction()+random;
     }
     if (airDefense && next!=prior && mem<unsigned>(p+0x88)) {
-        const int scan=combat_ai::AirDefenseScan(mem<int>(p+0x74));
+        const int unit=mem<int>(p+0x74);
+        const int scan=combat_ai::AirDefenseScan(unit,(mem<uint32_t>(td+0x30)&0xc000)==0x4000);
         const auto aircraft=reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<unsigned>(p+0x88));
         if (IsAircraft(aircraft)) {
             if (int(next-now)>scan) next=now+scan;
@@ -642,7 +645,7 @@ static int32_t SpotAndReport(void* targetObj, void* observerObj, int32_t forceSp
     const float dist = static_cast<float>(std::hypot(at(tgt, 0) - at(obs, 0), at(tgt, 2) - at(obs, 2)));
     auto& sighted = *reinterpret_cast<int32_t*>(tgt + 0x148);
     const int32_t before = sighted;
-    g_keepQuiet = !combat_ai::ReportsToMap(IsAir(obs), IsAir(tgt), dist);
+    g_keepQuiet = !combat_ai::ReportsToMap(IsAir(obs), IsAir(tgt), dist, *reinterpret_cast<const int*>(obs + 0x74));
     g_lookAtJet = *reinterpret_cast<const int32_t*>(tgt + 0x38) == 0xE;
     const int32_t seen = spot(targetObj, observerObj, forceSpot);
     g_lookAtJet = false;
@@ -1095,6 +1098,18 @@ static uint32_t MissileAt(int32_t x, int32_t y, int32_t z) {
     }
     return 0;
 }
+// A dispenser drops chaff together with the visible flares (stock object 11).
+// Nearby chaff can obscure a crossing target on radar, but cannot decoy a heat seeker.
+static bool InChaff(uint32_t target) {
+    const int count = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < count; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
+        if (!ValidPtr(reinterpret_cast<void*>(o)) || mem<int>(o + 0x38) != 11) continue;
+        const auto delta = [&](int axis) { return (mem<int>(target + axis) - mem<int>(o + axis)) / 256.f; };
+        if (std::hypot(delta(0x40), delta(0x44), delta(0x48)) < 180) return true;
+    }
+    return false;
+}
 // Anti-aircraft missiles burst on contact only, and the stock steering chased the place where the aircraft was (an SA-15
 // even the place where it was at launch). They passed 0.5 to 60 m from a hovering helicopter and flew on. Now they lead it.
 static bool SteerSam(uint32_t missile, int32_t* outYaw, int32_t* outPitch, int32_t* outDist) {
@@ -1110,10 +1125,22 @@ static bool SteerSam(uint32_t missile, int32_t* outYaw, int32_t* outPitch, int32
         dist += (to[i] - at[i]) * (to[i] - at[i]);
     }
     dist = std::sqrt(dist);
+    int penalty = 0;
+    const auto td = mem<uint32_t>(target + 0x288);
+    if (ValidPtr(reinterpret_cast<void*>(td)) && (mem<uint32_t>(td + 0x30) & 0xc000) == 0x8000) {
+        // Use only the motion visible to the missile owner, even for a remote
+        // aircraft. The same per-missile roll still decides the intercept.
+        const double dx = to[0] - at[0], dz = to[2] - at[2];
+        const double cross = dx * mem<int>(target + 0x60) - dz * mem<int>(target + 0x58);
+        const float speed = float(std::abs(cross) / std::max(1., std::hypot(dx, dz)) / 256.);
+        const float height = float(to[1] / 256.) - threat::ground({float(to[0] / 256.), float(to[2] / 256.)});
+        const bool chaff = combat_ai::RadarSam(weapon) && InChaff(target);
+        penalty = combat_ai::BreakPenalty(mem<int>(target + 0x38) == 14, height, speed, chaff);
+    }
     // It averages 350 m/s or so. An aircraft in a dive levels off, so little of its descent counts.
     const double seconds = std::min(dist / std::max<double>(mem<int32_t>(missile + 0x70), 350 * 256), 8.);
     for (int i = 0; i < 3; ++i) to[i] += mem<int32_t>(target + 0x58 + 4 * i) * (i == 1 ? std::min(seconds, 1.) : seconds);
-    if (!combat_ai::SamGoesHome(mem<uint32_t>(missile), weapon)) to[1] += 14 * 256; // passes over it
+    if (!combat_ai::SamGoesHome(mem<uint32_t>(missile), weapon, penalty)) to[1] += 14 * 256; // passes over it
     reinterpret_cast<void(__cdecl*)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t*, int32_t*, int32_t*)>(kAtgmSteerFn)(
         int32_t(to[0]), int32_t(to[1]), int32_t(to[2]), int32_t(at[0]), int32_t(at[1]), int32_t(at[2]), outYaw, outPitch, outDist);
     if (dist > kDiveM * 256.) return true;

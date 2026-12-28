@@ -2210,12 +2210,25 @@ void checkAirDefense() {
     for (int unit : {8,24,26,40,41,49,50}) assert(IsAirDefense(unit) && AirDefenseScan(unit)<=170);
     for (int unit : {0,1,27,32,55,71}) assert(!IsAirDefense(unit));
     assert(HasAirRadar(40) && !HasAirRadar(49) && AirDefenseScan(40)<AirDefenseScan(8));
+    assert(AirDefenseScan(40)==130 && AirDefenseScan(8)==170); // retain the blue crews' timing on Holds
+    assert(AirDefenseScan(40,true)==210 && AirDefenseScan(49,true)==310);
     for (int weapon : {3,4,2,22}) assert(!SamHitPercent(weapon));
-    assert(!FlarePercent(54) && FlarePercent(8)<FlarePercent(19));
+    assert(!FlarePercent(54) && !FlarePercent(20) && FlarePercent(8)<FlarePercent(19));
+    assert(RadarSam(54) && RadarSam(20) && !RadarSam(19) && !RadarSam(8));
+    assert(!BreakPenalty(true,30,10,true) && !BreakPenalty(false,6,0,true));
+    assert(BreakPenalty(true,30,70,false)>BreakPenalty(true,100,70,false));
+    assert(BreakPenalty(false,6,12,true)>BreakPenalty(false,6,12,false));
     for (int weapon : {8,19,20,21,54}) {                      // ids run up by a few, with the PC in the top byte
-        int home=0;
-        for (unsigned i=0;i<4000;++i) home+=SamGoesHome(0x01000000u+i*3,weapon);
+        int home=0, evaded=0;
+        for (unsigned i=0;i<4000;++i) {
+            const auto id=0x01000000u+i*3;
+            home+=SamGoesHome(id,weapon);
+            const bool hit=SamGoesHome(id,weapon,BreakPenalty(true,30,70,RadarSam(weapon)));
+            assert(!hit || SamGoesHome(id,weapon)); // same roll throughout the break
+            evaded+=hit;
+        }
         assert(std::abs(home/40-SamHitPercent(weapon))<=4);
+        assert(evaded>0 && evaded<home/2);
     }
     FcsAimContext sky{41,1,0,2000.f,0.f,20.f,1.f}, tank=sky;
     sky.atAircraft=true;
@@ -2223,6 +2236,30 @@ void checkAirDefense() {
 }
 void checkHelicopters() {
     using namespace m1::helicopter;
+    assert(firingRange(5000,6000)==5000);
+    assert(firingRange(2000,6000)>4500 && firingRange(7000,6000)<5500);
+    assert(firingRange(5000,3000)>2400 && firingRange(5000,3000)<3000);
+    {
+        using namespace m1::combat_ai;
+        ShooterContext crew{};
+        crew.isMoving=crew.isHelo=crew.apache=true;
+        crew.dist=2000*256;
+        TargetArmorInfo target{};
+        target.flags=0x1000;
+        WeaponCandidate rack[]={{3,200*256,6000*256,0,0,1200,120,3,0x1000,1},
+                                {9,0,3000*256,100,80,0,50,0,0x1000,30}};
+        assert(ChooseBestWeapon(crew,target,rack,2)==3);
+        crew.apache=false;
+        assert(ChooseBestWeapon(crew,target,rack,2)==9);
+        crew.apache=true;
+        rack[0].ammo=0;
+        assert(ChooseBestWeapon(crew,target,rack,2)==9);
+        rack[0].ammo=1;
+        rack[0].id=rack[0].guidance=4;
+        assert(ChooseBestWeapon(crew,target,rack,2)==4);
+        crew.dist=150*256;
+        assert(ChooseBestWeapon(crew,target,rack,2)==9); // too close for a Hellfire
+    }
     for (float angle = 0; angle < 6.28f; angle += .1f) {
         const Point centre{90000,96000};
         const Point line{centre.x+3500*std::sin(angle),centre.z+3500*std::cos(angle)};
@@ -2234,6 +2271,9 @@ void checkHelicopters() {
         }
     }
     Pilot p;
+    p.afterShot=true;
+    assert(!p.masking(100,true) && !p.masking(1600,true));
+    assert(p.masking(1700,false) && p.masking(2249,false) && !p.masking(2250,false));
     const Point start{0,0}, away{6000,0}, wp{0,5000}, next{0,8000};
     assert(!p.order(away,away,start) && !p.onWay);              // where the battle puts it, it may hunt at once
     assert(!p.order(away,away,start));
@@ -2783,6 +2823,21 @@ int main(int argc,char** argv) {
             }
         }
         assert(WriteTextFile("Game/battle.txt", source));
+        const auto airBefore = g_board.air;
+        int pairs=0, scouts=0, longbows=0;
+        for (unsigned seed=0; seed<1000; ++seed) {
+            g_board.air.seed=seed;
+            g_board.air.dark=false;
+            const int pid=ServiceHeliPid(0,true);
+            assert(pid==ServiceHeliPid(0,true) && ServiceHeliPid(0,false)!=18);
+            pairs+=pid==17;
+            scouts+=pid==21;
+            longbows+=pid==18;
+            g_board.air.dark=true;
+            assert(ServiceHeliPid(0,true)!=21 && ServiceHeliPid(0,false)==17);
+        }
+        assert(pairs>500 && scouts>100 && longbows>100 && pairs+scouts+longbows==1000);
+        g_board.air=airBefore;
         fixture.difficulty = 0; // a Hard campaign has Hard holds
         for (int status : {IADS_ACTIVE, IADS_DEGRADED, IADS_SUPPRESSED}) {
             auto& ts = g_theaterStore.SyncForCampaign(fixture);
@@ -2804,7 +2859,10 @@ int main(int argc,char** argv) {
                     assert(battle.find(tag) == battle.rfind(tag));
                 }
                 assert((battle.find("SUPPORT: 89 ") != std::string::npos) == (status == IADS_SUPPRESSED));
-                assert((battle.find("SUPPORT: 17 ") != std::string::npos) == (status != IADS_ACTIVE));
+                int flights=0;
+                for (int pid : {17,18,21})
+                    flights+=battle.find("SUPPORT: "+std::to_string(pid)+" ")!=std::string::npos;
+                assert(flights == int(status != IADS_ACTIVE));
             }
         }
         fixture.difficulty = 1;
