@@ -1248,6 +1248,7 @@ static bool HasWeaponReach(const uint8_t* td, uint32_t dmg, const uint8_t* shoot
     return false;
 }
 
+float CombatAILowVis() { return CurrentOpforLowVis(); }
 bool CombatAIDark() { return CombatAIActive() && CurrentOpforLowVis() > .5f; }
 // Chance per look that this crew sees a ground vehicle at this distance in the present light.
 static float NightSight(const uint8_t* observer, double metres) { // a tank that has just fired

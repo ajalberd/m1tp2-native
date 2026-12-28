@@ -2342,6 +2342,8 @@ static void checkGunships() {
     assert(distant.x==0 && distant.z>1000 && hurry({0,0},{0,150},150).z==150);
     for (int t=0;t<5000;t+=10) assert(std::abs(weave(t,0x01000004,55))<=55.01f);
     assert(runsIn(false,true,true,false,99) && !runsIn(true,false,false,true,0));  // rockets while a missile is readied
+    assert(ownPoint(40,0,0,0) && !ownPoint(70,0,0,0) && !ownPoint(40,0,-20,0) && ownPoint(40,0,20,0) && ownPoint(40,20,0,0)); // zero looks along -z
+    assert(darkReach(.55f) == 4000 && darkReach(1) == 3400);
     assert(!runsIn(true,true,true,false,50) && runsIn(true,true,true,true,20));    // or while a mate guides his
 }
 

@@ -30,10 +30,19 @@ constexpr float kFlashNear = 60;       // metres a target may move and still be 
 constexpr float kDarkSight = 1300;     // metres at which a Mi-24 sees a tank in the dark
 constexpr int kFlashLasts = 900;        // ticks the crew remembers the place
 constexpr int kGrace = 4500; // ticks from finding an attacking player to the first shot
+constexpr float kWarned = 4000;        // metres at which an attacking player gets his warning
 constexpr float kJink = 14;     // metres per second from side to side under fire
 constexpr int kRise = 900;      // ticks to get up over its cover, on top of the limit for the attack
 constexpr int kAttackLimit = 1100, kRunLimit = 5500, kMoveLimit = 8000, kGuideLimit = 3200;
 
+// Between 6 and 61 m from his point, and slower than 13.4 m/s ahead, the stock pilot flies at 6 m or so, whatever height he
+// is given (0x404764). There his point has to be where he is. Faster than that he would cut the power on it (0x404B6C).
+// The heading is the game's: zero looks along -z and positive turns to -x.
+inline bool ownPoint(float left, float vx, float vz, double heading) {
+    return left < 65 && -(vx * std::sin(heading) + vz * std::cos(heading)) < 12;
+}
+// How far off a crew with a thermal sight fights when it is dark: 3.6 km in the last light, 3.1 km at full night.
+inline float darkReach(float lowVis) { return 4000.f - 600.f * std::clamp((lowVis - .55f) / .45f, 0.f, 1.f); }
 // The nearest and farthest firing points for a missile with this reach.
 inline Point ring(float reach) {
     const float farthest = std::clamp(reach * .9f, 1700.f, 3800.f);

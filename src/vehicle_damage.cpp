@@ -242,6 +242,16 @@ void abandoned(Vehicle& s,unsigned td,bool burning) {
 }
 } // namespace
 
+// The laser marks what it finds as sighted (+0x148), and the other side goes by that mark: a friendly tank ranged by
+// mistake drew their artillery and helicopters.
+static unsigned g_lasing = 0;
+static bool friendly(unsigned a, unsigned b) {
+    return data(a) && data(b) && !((mem<uint32_t>(data(a) + 0x30) ^ mem<uint32_t>(data(b) + 0x30)) & 0xc000);
+}
+static unsigned __cdecl lased(unsigned id) {
+    const auto o = reinterpret_cast<unsigned(__cdecl*)(unsigned)>(0x42b660)(id);
+    return valid(o) && valid(g_lasing) && friendly(o, g_lasing) ? 0 : o;
+}
 // Player LRF (Space -> 0x438799 -> 0x416100). The stock beam finds the terrain, cover and men. Vehicles
 // and aircraft are then tested at their true size, along the same line and with no aim assistance.
 static int32_t __cdecl Hook_PlayerLrf(unsigned player) {
@@ -257,7 +267,9 @@ static int32_t __cdecl Hook_PlayerLrf(unsigned player) {
                        std::abs(eye[2] - mem<int32_t>(player + 0x48)) < 256;
     const int32_t hull = height;
     if (sight) height += lift;
+    g_lasing = player;
     const int32_t stockRange = stock(player);
+    g_lasing = 0;
     height = hull;
     const unsigned td = data(player);
     if (!td || (mem<unsigned>(td + 0xB4) & 4u) != 0) return stockRange; // laser damaged
@@ -274,7 +286,7 @@ static int32_t __cdecl Hook_PlayerLrf(unsigned player) {
     if (!hit) return stockRange;
     const auto range = int32_t(std::lround(best));
     mem<int32_t>(td + 0x70) = range;
-    mem<uint32_t>(hit + 0x148) = now(); // lased, as 0x416211 marks it
+    if (!friendly(hit, player)) mem<uint32_t>(hit + 0x148) = now(); // lased, as 0x416211 marks it
     LogPrintf("[LRF] id=%u unit=%d %d m, stock beam %d m\n", mem<unsigned>(hit), mem<int>(hit + 0x74), range / 256, stockRange / 256);
     return range;
 }
@@ -289,6 +301,7 @@ void install() {
           hook(0x409316,killRoll) && hook(0x40953b,crewRoll) && hook(0x40942c,turret) &&
           InstallJump(0x4093d1,reinterpret_cast<void*>(&wreckThunk));
     bool lrfOk = InstallCallVerified(0x438799u, 0x416100u, reinterpret_cast<void*>(&Hook_PlayerLrf));
+    if (!InstallCallVerified(0x4161ffu, 0x42b660u, reinterpret_cast<void*>(&lased))) LogPrintf("[DAMAGE] Laser marks SKIP\n");
     LogPrintf("[DAMAGE] Hooks %s (air-lrf=%s)\n", ready ? "ready" : "unavailable", lrfOk ? "OK" : "SKIP");
 }
 bool enabled() { return selected && g_stats.inGlide3D; }

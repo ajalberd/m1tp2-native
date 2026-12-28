@@ -19,6 +19,7 @@ int32_t CombatAIWrapAiFireWeapon(void* shooterObj, int32_t(__cdecl* fireFn)(void
 int CombatAIHeloWeapon(uint32_t helo, uint32_t targetId);
 float CombatAIWeaponReach(int weapon); // metres
 bool CombatAIGuided(int weapon);
+float CombatAILowVis();                               // 0 by day, .55 in deep twilight, 1 at full night
 bool CombatAIDark();                                  // night or deep twilight
 bool CombatAISees(uint32_t observer, uint32_t target); // two vehicles, not ids
 bool CombatAICanAnswer(uint32_t vehicle, uint32_t shooter);  // sees it and has a weapon that reaches it

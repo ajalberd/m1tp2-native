@@ -33,6 +33,8 @@ struct Crew {
 };
 std::unordered_map<uint32_t, Crew> crews;
 int lastTick = 0;
+int lineLooked = -1000, contactLooked = -1000;
+bool lineOpen = false, contact = false;
 uint32_t dice = 0x9E3779B9u;
 
 bool valid(uint32_t p) { return p >= 0x10000 && p < 0x80000000; }
@@ -129,7 +131,7 @@ void flares(uint32_t p) {
                                                                        mem<int>(p + 0x4c), 3);
 }
 // How far off it can fight: with its missiles by day, as far as it sees by night.
-float sight(uint32_t p, const Rack& r) { return !r.missiles || blind(p) ? 3000.f : CombatAIDark() ? std::min(r.reach, 4000.f) : r.reach; }
+float sight(uint32_t p, const Rack& r) { return !r.missiles || blind(p) ? 3000.f : CombatAIDark() ? std::min(r.reach, darkReach(CombatAILowVis())) : r.reach; }
 // The player attacks in this battle.
 bool attacked() { return CampaignIsActive() && !objectives::planned.hold && !strongpoint::planned.friendly; }
 int airDefense(uint32_t p, Point (&guns)[24]) {
@@ -145,15 +147,13 @@ int airDefense(uint32_t p, Point (&guns)[24]) {
 // Nothing on the line can reach up here.
 bool bold(uint32_t p) {
     if (!objectives::planned.push || !CampaignIsActive()) return false;
-    static int looked = -1000;
-    static bool open = false;
-    if (const int t = now(); t < looked || t - looked >= 200) {
+    if (const int t = now(); t < lineLooked || t - lineLooked >= 200) {
         Point guns[24];
-        const bool was = std::exchange(open, !airDefense(p, guns));
-        if (t < looked || looked < 0 || was != open) LogPrintf("[GUNSHIP] t=%d The line has %s\n", t, open ? "no air defense, crews press on" : "air defense");
-        looked = t;
+        const bool was = std::exchange(lineOpen, !airDefense(p, guns));
+        if (t < lineLooked || lineLooked < 0 || was != lineOpen) LogPrintf("[GUNSHIP] t=%d The line has %s\n", t, lineOpen ? "no air defense, crews press on" : "air defense");
+        lineLooked = t;
     }
-    return open;
+    return lineOpen;
 }
 // Where to attack from next.
 void choose(uint32_t p, uint32_t id, Crew& c, uint32_t prey, const Rack& r, bool shotAt) {
@@ -223,15 +223,14 @@ void push(uint32_t p, Point me, Point to, float limit, float dt) {
     const float d = std::max(apart(me, to), 1.f), v = std::min(limit, std::sqrt(5.f * d));
     push(p, {(to.x - me.x) / d * v, (to.z - me.z) / d * v}, dt);
 }
-// Between 6 and 61 m from his point the stock pilot flies at 6 m or so, whatever height he is given (0x404764). A crew that
-// came to a halt there rose too late to see over its cover and gave up without a shot. So his point is where he is,
-// push() does the moving, and lift() helps him up.
+// A crew that came to a halt near its point rose too late to see over its cover and gave up without a shot, see ownPoint().
+// So push() does the moving there, and lift() helps him up.
 void lift(uint32_t p, Point me, float above, float dt) {
     const float left = above - (height(p) - ground(me)), climb = mem<int>(p + 0x5c) / 256.f, want = std::min(left * .6f, 7.f);
     if (left > 2 && climb < want) mem<int>(p + 0x5c) += int(std::min(want - climb, 4 * dt) * 256);
 }
 void hover(uint32_t p, uint32_t td, Point me, Point to, float above, float limit, float dt) {
-    steer(p, td, apart(me, to) < 90 ? me : to, above);
+    steer(p, td, ownPoint(apart(me, to), mem<int>(p + 0x58) / 256.f, mem<int>(p + 0x60) / 256.f, radians(mem<uint32_t>(p + 0x4c))) ? me : to, above);
     push(p, me, to, limit, dt);
     lift(p, me, above, dt);
 }
@@ -404,7 +403,7 @@ uint32_t suspect(uint32_t p, uint32_t td) {
 uint32_t reported(uint32_t p, uint32_t td) {
     const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512), t = now();
     uint32_t best = 0;
-    float nearest = kReported;
+    float nearest = 1e9f;
     for (int i = 0; i < n; ++i) {
         const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
         if (!valid(o) || mem<int>(o + 0x38) != 1 || !alive(o) || !((mem<uint32_t>(data(o) + 0x30) ^ mem<uint32_t>(td + 0x30)) & 0xc000)) continue;
@@ -442,14 +441,12 @@ uint32_t __cdecl createCargo(int platoon, int x, int z, int heading, int side, i
     }
     return reinterpret_cast<decltype(&createCargo)>(kCreate)(platoon, x, z, heading, side, formation, a, b, c, d, e);
 }
-// Has a tank of theirs met anyone on our side? Seen, and within gun range.
+// Are their tanks in the fight? They have one of ours in view within gun range, or rounds come close. What our side sees of
+// them does not count, they know nothing of that. An attack without tanks goes by its other vehicles.
 bool tanksMet() {
-    static int looked = 0;
-    static bool met = false;
     const int t = now();
-    if (t < looked) met = false; // a new battle
-    if (met || (t >= looked && t - looked < 50)) return met;
-    looked = t;
+    if (contact || (t >= contactLooked && t - contactLooked < 50)) return contact;
+    contactLooked = t;
     const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
     const auto each = [&](uint32_t side, auto visit) {
         for (int i = 0; i < n; ++i) {
@@ -457,13 +454,19 @@ bool tanksMet() {
             if (valid(o) && mem<int>(o + 0x38) == 1 && alive(o) && (mem<uint32_t>(data(o) + 0x30) & 0xc000) == side) visit(o);
         }
     };
-    each(0x4000, [&](uint32_t tank) {
-        const int unit = mem<int>(tank + 0x74), seen = mem<int>(tank + 0x148);
-        if (met || unit < 27 || unit > 30 || seen <= 0 || t - seen > 1000) return;
-        each(0x8000, [&](uint32_t o) { met |= apart(at(o), at(tank)) < kContact; });
+    const auto tank = [](uint32_t o) { const int unit = mem<int>(o + 0x74); return unit >= 27 && unit <= 30; };
+    bool tanks = false;
+    each(0x4000, [&](uint32_t o) { tanks |= tank(o); });
+    each(0x4000, [&](uint32_t o) {
+        if (contact || (tanks ? !tank(o) : combat_ai::IsAirDefense(mem<int>(o + 0x74)))) return;
+        if (const auto* alarm = threat::of(mem<uint32_t>(o)); alarm && alarm->within(1000, t)) { contact = true; return; }
+        each(0x8000, [&](uint32_t ours) {
+            const int seen = mem<int>(ours + 0x148);
+            contact |= seen > 0 && t - seen <= 1000 && apart(at(o), at(ours)) < kContact;
+        });
     });
-    if (met) LogPrintf("[GUNSHIP] t=%d Their tanks are in contact, helicopters may be called\n", t);
-    return met;
+    if (contact) LogPrintf("[GUNSHIP] t=%d Their %s are in contact, helicopters may be called\n", t, tanks ? "tanks" : "vehicles");
+    return contact;
 }
 // The stock commander called his helicopters in the first half minute. They came in ahead of the tanks and drew all the
 // fire. Now the call waits until the tanks are in the fight too.
@@ -487,7 +490,12 @@ void install() {
     }
     WriteBytes(kCargo, &kTeam, 4);
 }
-void reset() { crews.clear(); lastTick = 0; carried = aboard = false; }
+void reset() {
+    crews.clear();
+    lastTick = 0;
+    lineLooked = contactLooked = -1000;
+    carried = aboard = lineOpen = contact = false;
+}
 bool controls(uint32_t p) {
     if (!valid(p)) return false;
     const auto it = crews.find(mem<uint32_t>(p));
@@ -567,9 +575,14 @@ void fly(uint32_t p) {
         if (valid(from)) {
             const Point me = at(p), him = at(from);
             const float d = std::max(apart(me, him), 1.f);
-            const Point away{me.x + (me.x - him.x) / d * 1800, me.z + (me.z - him.z) / d * 1800};
-            if (d < 4500 && inside(away)) { // the stock pilot would turn back over the tank that hit it
+            constexpr float edge = 310;
+            const Point away{std::clamp(me.x + (me.x - him.x) / d * 1800, mem<int>(addr::g_BattleMinX) / 256.f + edge, std::max(mem<int>(addr::g_BattleMaxX) / 256.f, mem<int>(addr::g_BattleMinX) / 256.f + 2 * edge) - edge),
+                             std::clamp(me.z + (me.z - him.z) / d * 1800, mem<int>(addr::g_BattleMinZ) / 256.f + edge, std::max(mem<int>(addr::g_BattleMaxZ) / 256.f, mem<int>(addr::g_BattleMinZ) / 256.f + 2 * edge) - edge)};
+            if (d < 4500 && apart(me, away) > 300) { // the stock pilot would turn back over the tank that hit it
                 if (it->second.phase != Phase::Move) enter(id, it->second, Phase::Move);
+                it->second.tick = t; // or the stock pilot and gunner take over again after two seconds
+                mem<int>(td + 0x10) = t + 300;
+                mem<uint32_t>(p + 0x88) = 0;
                 mem<int>(td + 0x18) = Hiding;
                 steer(p, td, away, kLow);
                 return;
@@ -618,13 +631,15 @@ void fly(uint32_t p) {
         c.side = roll(2) ? 1 : -1;
         const auto [closest, farthest] = ring(sight(p, r));
         const float d = apart(at(p), at(prey));
-        // An attacker who is seen from the air gets a while to act on the warning.
-        if (!c.freeAt && attacked()) c.freeAt = t + kGrace;
+        // An attacker who is seen from the air gets a while to act on the warning. It does not run while they are still far off.
+        if (!c.freeAt && attacked() && d < kWarned) c.freeAt = t + kGrace;
+        const bool may = c.freeAt ? t >= c.freeAt : !attacked();
+        const float pop = may && !blind(p) && d > closest * .9f && d < std::max(farthest, sight(p, r) * .95f) ? popHeight(at(p), prey) : 0;
         const bool lands = loaded(td) && type == 1 && landing(p, c, prey);
         if (lands) enter(id, c, Phase::Land); // without cover to land behind it fights, and looks again at its next target
-        else if (!c.freeAt && !blind(p) && d > closest * .9f && d < std::max(farthest, sight(p, r) * .95f)) { // in reach already: from here
+        else if (pop) { // in reach already: from here
             c.spot = at(p);
-            c.pop = std::max(popHeight(c.spot, prey), 12.f);
+            c.pop = std::max(pop, 12.f);
             c.until = t;
             enter(id, c, type == 1 && r.missiles && t >= c.missileAt ? Phase::Attack : Phase::Wait);
         } else {
@@ -635,6 +650,7 @@ void fly(uint32_t p) {
 
     const Point me = at(p), him = at(prey);
     const float range = apart(me, him);
+    if (!c.freeAt && attacked() && range < kWarned) c.freeAt = t + kGrace;
     const bool dark = blind(p);
     if (dark && t % 25 < 2 && flashed(p, prey)) { c.flash = t; c.mark = him; }
     const bool guess = dark && range > kDarkSight; // it knows the place, not the target
@@ -654,7 +670,10 @@ void fly(uint32_t p) {
     if (t >= c.nextLook) {
         c.nextLook = t + 100;
         if (clear(me, height(p), him, height(prey) + 2)) c.seen = t;
-        else if (t - c.seen > 9000) { release(p, td, c); return; }
+        else if (c.phase != Phase::Land && t - c.seen > 9000) { // the way round to a landing is long and out of sight
+            release(p, td, c);
+            return;
+        }
     }
     const auto breakOff = [&](bool fast) {
         flares(p);
@@ -729,6 +748,7 @@ void fly(uint32_t p) {
         const float todo = apart(me, c.spot), up = height(p) - ground(me);
         const auto leave = [&] {
             LogPrintf("[GUNSHIP] t=%d %08X %s\n", t, id, c.landed ? "takes off" : "does not land");
+            c.seen = t;
             breakOff(false); // a team still aboard may get its chance at the next target
         };
         if (!c.reported && todo < 400 && up < 40 && t >= c.nextCall) { // whoever sees it land says so

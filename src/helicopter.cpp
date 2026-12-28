@@ -403,9 +403,10 @@ void __cdecl rotorControls(uint32_t p, int above, int mode) {
         above = (masking || !inPosition ? 6 : 38) * 256;
         if (target && inPosition && !masking && mem<int>(td + 0x18) == Closing) mem<int>(td + 0x18) = Attacking;
     }
-    // Between 6 and 61 m from his point the stock pilot stays at 6 m or so (0x404764). Close by, his point is where he
-    // is, he takes the height and the speed below does the moving.
-    const Point point = !breaking && apart(me, to) < 90 ? me : to;
+    // Close by, his point is where he is: he takes the height and the speed below does the moving.
+    const bool there = !breaking && gunship::ownPoint(apart(me, to), mem<int>(p + 0x58) / 256.f, mem<int>(p + 0x60) / 256.f,
+                                                     int32_t(mem<uint32_t>(p + 0x4c)) * (6.283185307179586 / 4294967296.));
+    const Point point = there ? me : to;
     const int x = std::exchange(mem<int>(p + 0x8c), int(point.x * 256));
     const int z = std::exchange(mem<int>(p + 0x94), int(point.z * 256));
     const float d = std::max(1.f, apart(me, to));
