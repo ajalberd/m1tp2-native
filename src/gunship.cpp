@@ -442,7 +442,45 @@ uint32_t __cdecl createCargo(int platoon, int x, int z, int heading, int side, i
     }
     return reinterpret_cast<decltype(&createCargo)>(kCreate)(platoon, x, z, heading, side, formation, a, b, c, d, e);
 }
+// Has a tank of theirs met anyone on our side? Seen, and within gun range.
+bool tanksMet() {
+    static int looked = 0;
+    static bool met = false;
+    const int t = now();
+    if (t < looked) met = false; // a new battle
+    if (met || (t >= looked && t - looked < 50)) return met;
+    looked = t;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    const auto each = [&](uint32_t side, auto visit) {
+        for (int i = 0; i < n; ++i) {
+            const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+            if (valid(o) && mem<int>(o + 0x38) == 1 && alive(o) && (mem<uint32_t>(data(o) + 0x30) & 0xc000) == side) visit(o);
+        }
+    };
+    each(0x4000, [&](uint32_t tank) {
+        const int unit = mem<int>(tank + 0x74), seen = mem<int>(tank + 0x148);
+        if (met || unit < 27 || unit > 30 || seen <= 0 || t - seen > 1000) return;
+        each(0x8000, [&](uint32_t o) { met |= apart(at(o), at(tank)) < kContact; });
+    });
+    if (met) LogPrintf("[GUNSHIP] t=%d Their tanks are in contact, helicopters may be called\n", t);
+    return met;
+}
+// The stock commander called his helicopters in the first half minute. They came in ahead of the tanks and drew all the
+// fire. Now the call waits until the tanks are in the fight too.
+constexpr uint32_t kOnCall = 0x42D710, kOnCallRef = 0x42E730; // set as SpawnObject makes a battery or a flight on call
+void __cdecl onCall(uint32_t p) {
+    const auto td = data(p);
+    if (g_cfg.realisticCombatAI && td && mem<int>(td + 0x58) == 1 && (mem<uint32_t>(td + 0xc) & 0x4000)) {
+        const int pid = mem<int>(td + 8);
+        if (pid >= 61 && pid <= 63 && now() < kCallAnyway && !tanksMet()) mem<int>(td + 0x64) = std::max(mem<int>(td + 0x64), now() + 100);
+    }
+    reinterpret_cast<void(__cdecl*)(uint32_t)>(kOnCall)(p);
+}
 void install() {
+    if (mem<uint32_t>(kOnCallRef) == kOnCall) {
+        const auto to = uint32_t(reinterpret_cast<uintptr_t>(&onCall));
+        WriteBytes(kOnCallRef, &to, 4);
+    } else LogPrintf("[GUNSHIP] Calls on contact SKIP\n");
     if (mem<int>(kCargo) != -1 || !InstallCallVerified(kCargoSite, kCreate, reinterpret_cast<void*>(&createCargo))) {
         LogPrintf("[GUNSHIP] Infantry team SKIP\n");
         return;

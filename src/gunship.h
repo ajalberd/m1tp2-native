@@ -23,6 +23,8 @@ constexpr float kNever = 1000;          // never closer than this to a target th
 constexpr float kGun = 1700, kRocket = 2700, kPassEnds = 1200;
 constexpr float kReported = 6000;       // metres at which a crew takes on a target its side has reported
 constexpr int kReportLasts = 3000;      // ticks
+constexpr float kContact = 3500;        // metres between their tanks and ours when they call their helicopters
+constexpr int kCallAnyway = 30000;      // ticks. Without a tank fight they come after five minutes
 constexpr float kFlash = 4200;          // metres at which a muzzle flash shows at night
 constexpr float kFlashNear = 60;       // metres a target may move and still be hit by fire at its flash
 constexpr float kDarkSight = 1300;     // metres at which a Mi-24 sees a tank in the dark
