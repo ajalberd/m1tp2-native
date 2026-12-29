@@ -20,14 +20,14 @@ https://github.com/user-attachments/assets/cfd40253-48ad-437b-816c-de0d9bafd5e1
 
 > **You need your own copy of the game** (GOG.com or retail CD, v1.2). This repository contains no copyrighted game assets or original executables.
 
-**New in 2.1:**
+**New in 2.1.1:**
 
-- Enemy helicopters hide, pop up, shoot and move
-- Hold missions with a real attack in waves
-- A commander who turns the turret and looks through steady 7x binoculars
-- A driver who dodges, and tanks that still turn on one track
+- Friendly air support enters from the map edge, evades SAMs, and fires from standoff range
+- Enemy gunships arrive when ground forces make contact, climb cleanly over cover, and keep standoff discipline around armor
+- Manual driving and `Shift+G` Hull-to-Gun are never overridden by AI steering or obstacle avoidance
+- BRDM-2/3 scouts suppress at range and hunt muzzle flashes; Libya, Egypt and NTC map crashes fixed
 
-See the [release notes](https://github.com/ajalberd/m1tp2-native/releases/tag/v2.1.0).
+See the [release notes](https://github.com/ajalberd/m1tp2-native/releases/tag/v2.1.1).
 
 ---
 
