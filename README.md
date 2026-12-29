@@ -20,14 +20,14 @@ https://github.com/user-attachments/assets/cfd40253-48ad-437b-816c-de0d9bafd5e1
 
 > **You need your own copy of the game** (GOG.com or retail CD, v1.2). This repository contains no copyrighted game assets or original executables.
 
-**New in 2.1.1:**
+**New in 2.1.2:**
 
-- Friendly air support enters from the map edge, evades SAMs, and fires from standoff range
-- Enemy gunships arrive when ground forces make contact, climb cleanly over cover, and keep standoff discipline around armor
-- Manual driving and `Shift+G` Hull-to-Gun are never overridden by AI steering or obstacle avoidance
-- BRDM-2/3 scouts suppress at range and hunt muzzle flashes; Libya, Egypt and NTC map crashes fixed
+- ATGM carriers (BMP-1/2/3, BRDM-3 TD) hold cover and face targets instead of charging into the open
+- Enemy vehicles can use nearby tank wrecks as blocking cover
+- T-80U / T-90E 125 mm APFSDS is deadlier inside 1 km while keeping Abrams turret protection at long range
+- Added Windows `VERSIONINFO` metadata to the setup installer
 
-See the [release notes](https://github.com/ajalberd/m1tp2-native/releases/tag/v2.1.1).
+See the [release notes](https://github.com/ajalberd/m1tp2-native/releases/tag/v2.1.2).
 
 ---
 

@@ -46,7 +46,7 @@
 
 namespace {
 
-constexpr const char* kLauncherVersion = "2.1.1";
+constexpr const char* kLauncherVersion = "2.1.2";
 constexpr const char* kReleasesUrl = "https://github.com/ajalberd/m1tp2-native/releases/";
 constexpr const char* kReleasesApi = "https://api.github.com/repos/ajalberd/m1tp2-native/releases";
 

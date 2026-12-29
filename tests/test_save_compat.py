@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_net_lan_test import ROOT, find_zig  # noqa: E402
 import os
 
-RELEASES = {"v2.0.0-rc.2": 2, "v2.0.0-rc.3": 3, "v2.0.0-rc.4": 4, "v2.0.0-rc.5": 5, "v2.0.0-rc.6": 6, "v2.0.0": 6, "v2.0.2": 6, "v2.0.3-rc.1": 6, "v2.1.0": 6}
+RELEASES = {"v2.0.0-rc.2": 2, "v2.0.0-rc.3": 3, "v2.0.0-rc.4": 4, "v2.0.0-rc.5": 5, "v2.0.0-rc.6": 6, "v2.0.0": 6, "v2.0.2": 6, "v2.0.3-rc.1": 6, "v2.1.0": 6, "v2.1.1": 6}
 OUT = Path(ROOT) / "build" / "save-compat"
 
 
