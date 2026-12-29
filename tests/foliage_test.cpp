@@ -3005,6 +3005,13 @@ static void checkCombatAI() {
     assert(ChooseBestWeapon({ 55, false, false, false, 900 * 256 }, m1a2Front, bmp3, 6) == 17);
     assert(ChooseBestWeapon({ 55, false, false, true,  900 * 256 }, m1a2Front, bmp3, 6) == 44);
 
+    // 5b. BRDM-2 with 2000m 14.5mm KPVT suppresses an M1A2 at 2200m (1.25x extended ballistic)
+    WeaponCandidate brdm2[2] = {
+        { 65, 0, 1000*256, 15,  5, 0, 10, 0, 0x2000u, 1200 },
+        { 48, 0, 2000*256, 51, 25, 0, 10, 0, 0x3800u,  600 },
+    };
+    assert(ChooseBestWeapon({ 56, false, false, true, 2200 * 256 }, m1a2Front, brdm2, 2) == 48);
+
     // 6. Helicopter (Mi-28 with AT-9 + 30mm + rockets): picks AT-9 against M1A2 via Top Armor!
     WeaponCandidate mi28[4] = {
         { 50,  50*256, 3000*256,   0,  0,   80, 80, 0, 0x3000u,  40 }, // 2.7in rockets

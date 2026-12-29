@@ -74,6 +74,7 @@ struct WeaponPatchOrig {
 
 WeaponPatchOrig g_origW38{}; // 125mm APFSDS (T-80U / T-90E)
 WeaponPatchOrig g_origW39{}; // 125mm APDS   (T-72B1 / T-72M1)
+WeaponPatchOrig g_origW48{}; // 14.5mm KPVT / 12.7mm AP (BRDM-2 / BTR-80 / roof HMG)
 bool            g_tablesEnhanced = false;
 
 std::unordered_map<uint32_t, int> g_heloShotsSinceRetreat;
@@ -741,9 +742,9 @@ static int32_t __cdecl Hook_CanSpotTarget(void* targetObj, void* observerObj, in
                 ctx.targetIsAir     = (tgtType == 9 || tgtType == 0xE);
                 ctx.targetMoving    = (tgtSpd >= 512 || tgtSpd <= -512);
                 ctx.targetJustFired = fired && mem<int32_t>(addr::g_GameTicks) - *fired < combat_ai::kFlashSeen;
-                ctx.flashHunter     = *reinterpret_cast<const int32_t*>(obs + 0x74) == 28;
-                ctx.forceSpot       = (forceSpot != 0);
                 const int32_t obsUnit = *reinterpret_cast<const int32_t*>(obs + 0x74);
+                ctx.flashHunter     = obsUnit == 28 || obsUnit == 38 || obsUnit == 39;
+                ctx.forceSpot       = (forceSpot != 0);
                 ctx.thermalM        = combat_ai::ThermalReachM(obsUnit);
                 ctx.distM           = static_cast<float>(distU) / 256.0f;
 
@@ -935,11 +936,14 @@ void CombatAIApplyTables() {
     PatchWeaponKe(38, g_origW38, want, 2400, 880, 580);
     // T-72B1 / T-72M1 125mm APDS: realistic 3BM22/26 retention (2200m, 620->380mm KE)
     PatchWeaponKe(39, g_origW39, want, 2200, 620, 380);
+    // 14.5mm KPVT (BRDM-2 / BTR-80): sights graduated to 2000 m (2500 m extended suppressive fire), same light KE
+    PatchWeaponKe(48, g_origW48, want, 2000, 51, 25);
     g_tablesEnhanced = want;
-    LogPrintf("[COMBAT-AI] Ballistics tables %s (T-80/90 APFSDS=%d->%d@%dm, T-72 APDS=%d->%d@%dm)\n",
+    LogPrintf("[COMBAT-AI] Ballistics tables %s (T-80/90 APFSDS=%d->%d@%dm, T-72 APDS=%d->%d@%dm, 14.5mm=%d->%d@%dm)\n",
               want ? "ENHANCED" : "STOCK",
               want ? 880 : g_origW38.keClose, want ? 580 : g_origW38.keFar, want ? 2400 : g_origW38.maxRange / 256,
-              want ? 620 : g_origW39.keClose, want ? 380 : g_origW39.keFar, want ? 2200 : g_origW39.maxRange / 256);
+              want ? 620 : g_origW39.keClose, want ? 380 : g_origW39.keFar, want ? 2200 : g_origW39.maxRange / 256,
+              want ? 51 : g_origW48.keClose, want ? 25 : g_origW48.keFar, want ? 2000 : g_origW48.maxRange / 256);
 }
 
 // The mission's sky is set after the window opens, so it is reported from the first battle frames.
