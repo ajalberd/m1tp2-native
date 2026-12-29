@@ -492,9 +492,8 @@ void main() {
         vec3 ambient=vec3(.31,.30,.43)+.26*value+.11*skyView;
         rgb=light*(ambient+vec3(.30,.29,.25)*moon)*mix(.78,1.,smoothstep(0.,1.8,pos.y));
     }
-    // Low plants match the stock bushes' own heat texture, a shade warmer than the ground.
-    if(thermal) rgb=light*(brush?.61+.04*diffuse+.03*variation:
-                           (material.x==1.0?.49:.32)+.06*diffuse+.04*variation);
+    // Keep bushes, tree canopies, and trunks in one cohesive ambient thermal band (no glowing bright bushes or stick trunks).
+    if(thermal) rgb=light*((brush?.39:(material.x==1.0?.41:.36))+.04*diffuse+.02*variation);
 }
 )GLSL";
 
@@ -525,7 +524,7 @@ void main() {
     // lighting normals follow the shape of the tree, not the leaf plane.
     vec3 plane=cross(dFdx(delta),dFdy(delta));
     vec3 albedo=leafColor();
-    if(thermal) albedo=vec3(brush && leafUV.x>=0.?.80+.55*min(.7,dot(albedo,vec3(.33))):1.);
+    if(thermal) albedo=vec3(leafUV.x>=0.?.92+.16*min(.7,dot(albedo,vec3(.33))):1.);
     else if(night) albedo=mix(vec3(1.),albedo,.25);
     float d=length(delta);
     float radius=detail>.5?min(atmosphere.w,detailRadius):atmosphere.w;
