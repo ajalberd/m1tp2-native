@@ -64,9 +64,17 @@ bool taken(uint32_t p, Point to) {
         if (id != mem<uint32_t>(p) && c.hasSpot && c.act == Act::Cover && apart(c.spot, to) < 18) return true;
     return false;
 }
-// The nearest place the shooter cannot see. On an attack only what lies ahead counts.
+// The nearest place the shooter cannot see (terrain, woods, buildings, or a nearby wreck). On an attack only what lies ahead counts.
 bool cover(uint32_t p, Point me, const std::vector<Threat>& threats, const Point* ahead, Point& out) {
     const Point threat = threats[0].at;
+    std::vector<Point> wrecks;
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
+    for (int i = 0; i < n && wrecks.size() < 32; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || o == p || mem<int>(o + 0x38) != 1) continue;
+        const auto td = data(o);
+        if (td && !mem<uint8_t>(td + 0x30) && apart(at(o), me) < kReach) wrecks.push_back(at(o));
+    }
     float best = 1e9f;
     const float start = float(roll(360)) * .0174532925f;
     for (float radius : {35.f, 65.f, 100.f, kReach}) {
@@ -81,7 +89,8 @@ bool cover(uint32_t p, Point me, const std::vector<Threat>& threats, const Point
             const float cost = radius + 25 * std::abs(std::sin(std::atan2(to.x - me.x, to.z - me.z) - std::atan2(threat.x - me.x, threat.z - me.z)));
             if (cost >= best || !open(me, to) || taken(p, to) ||
                 std::any_of(threats.begin(), threats.end(), [&](const Threat& e) {
-                    return threat::clear({e.at.x, e.at.z}, e.height, {to.x, to.z}, threat::ground({to.x, to.z}) + 2.2f); })) continue;
+                    const bool hiddenByWreck = !wrecks.empty() && blockedByWreck(e.at, to, wrecks.data(), int(wrecks.size()));
+                    return !hiddenByWreck && threat::clear({e.at.x, e.at.z}, e.height, {to.x, to.z}, threat::ground({to.x, to.z}) + 2.2f); })) continue;
             best = cost;
             out = to;
         }
@@ -225,7 +234,14 @@ bool begin(uint32_t p) {
     if (mine && td) lookFar(p, td);
     const bool holds = mine && farOff.holds;
     const bool push = !mine && blindPush(p);
-    if (!alarm && !holds && !push && it == crews.end()) return false;
+    const auto unitNow = mem<int>(p + 0x74);
+    const auto firedAt = (!mine && atgmCarrier(unitNow)) ? threat::fired(id) : nullptr;
+    const auto tgtObj = (!mine && atgmCarrier(unitNow) && mem<uint32_t>(p + 0x88))
+                            ? reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(p + 0x88)) : 0u;
+    const bool liveTgt = valid(tgtObj) && data(tgtObj) && mem<uint8_t>(data(tgtObj) + 0x30) != 0;
+    const bool atgmHold = !mine && !alarm && atgmCarrier(unitNow) &&
+                          (liveTgt || (firedAt && t - *firedAt < kAtgmHoldTicks));
+    if (!alarm && !holds && !push && !atgmHold && it == crews.end()) return false;
     if (mine && strongpoint::held(id)) { // the revetment is the best place until it no longer covers him
         const bool fire = alarm && t - alarm->last < kQuiet;
         if ((routed(p) && !holds) || (fire && ((alarm->hit && !holds) || !strongpoint::dugIn(id) || strongpoint::flankedFrom(id, alarm->x, alarm->z))) ||
@@ -241,6 +257,16 @@ bool begin(uint32_t p) {
         (mem<uint32_t>(td + 0xb4) & 3) || strongpoint::held(id)) {
         if (it != crews.end()) crews.erase(it);
         return false;
+    }
+    if (atgmHold) { // ATGM carrier stays concealed in its firing position instead of charging tanks in the open
+        orders = {mem<int>(p + 0x8c), mem<int>(p + 0x94), mem<int>(td + 0x14), mem<int>(td + 0xe4), mem<uint32_t>(p + 0x98)};
+        const Point me = at(p);
+        go(p, td, me, 0);
+        if (const auto tgt = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById)(mem<uint32_t>(p + 0x88)); valid(tgt)) {
+            const Point to = at(tgt);
+            mem<uint32_t>(p + 0x98) = uint32_t(int64_t(std::atan2(double(me.x - to.x), double(me.z - to.z)) * (4294967296. / 6.283185307179586)));
+        }
+        return true;
     }
     if (it == crews.end()) it = crews.emplace(id, Crew{}).first;
     auto& c = it->second;

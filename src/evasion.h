@@ -91,6 +91,25 @@ inline Point backTo(Point at, Point to) {
     return d <= kBackStep ? to : Point{at.x + (to.x - at.x) / d * kBackStep, at.z + (to.z - at.z) / d * kBackStep};
 }
 constexpr float kReach = 150; // how far it goes for cover
+constexpr int kAtgmHoldTicks = 2500; // ATGM carriers stay concealed instead of charging after firing or acquiring armor
+
+// Thin-skinned anti-tank missile carriers (BMP-3, BMP-2, BMP-1, BRDM-3 TD) that should hold cover rather than rush tanks.
+inline constexpr bool atgmCarrier(int unit) { return unit == 31 || unit == 32 || unit == 33 || unit == 38; }
+
+// True when any wrecked hull lies between `from` and `to` (within `radius` metres of the sightline).
+inline bool blockedByWreck(Point from, Point to, const Point* wrecks, int count, float radius = 3.2f) {
+    const float dx = to.x - from.x, dz = to.z - from.z, lenSq = dx * dx + dz * dz;
+    if (lenSq < 16.f) return false;
+    for (int i = 0; i < count; ++i) {
+        const float wx = wrecks[i].x - from.x, wz = wrecks[i].z - from.z;
+        const float t = (wx * dx + wz * dz) / lenSq;
+        if (t <= 0.02f || t >= 0.98f) continue;
+        if (apart(wrecks[i], from) < 4.f || apart(wrecks[i], to) < 4.f) continue;
+        const float px = from.x + t * dx - wrecks[i].x, pz = from.z + t * dz - wrecks[i].z;
+        if (px * px + pz * pz <= radius * radius) return true;
+    }
+    return false;
+}
 
 // The player pressed A. Holds until he drives himself, changes tank or a new battle begins.
 // Pressed again while the driver holds for a distant enemy, it means: go anyway.

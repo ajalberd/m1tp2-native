@@ -2467,6 +2467,16 @@ static void checkUnderFire() {
     assert(combat_ai::WorthFiring(.4f,false) && !combat_ai::WorthFiring(.2f,false) && combat_ai::WorthFiring(.2f,true));
     assert(combat_ai::ThermalAimError(1200,true)==0 && combat_ai::ThermalAimError(3000,true)>combat_ai::ThermalAimError(3000,false));
     assert(combat_ai::LineMeets(0,0,1000,0,500,20,35) && !combat_ai::LineMeets(0,0,1000,0,500,50,35) && !combat_ai::LineMeets(0,0,1000,0,1100,0,35));
+    // ATGM carriers hold cover instead of charging, and wrecks block LOS for cover checks.
+    assert(evasion::atgmCarrier(31) && evasion::atgmCarrier(32) && evasion::atgmCarrier(33) && evasion::atgmCarrier(38));
+    assert(!evasion::atgmCarrier(28) && !evasion::atgmCarrier(29) && !evasion::atgmCarrier(39));
+    {
+        const evasion::Point wrecks[] = {{50, 0}, {200, 30}};
+        assert(evasion::blockedByWreck({0, 0}, {80, 1}, wrecks, 2));
+        assert(!evasion::blockedByWreck({0, 0}, {80, 20}, wrecks, 2));
+        assert(!evasion::blockedByWreck({48, 0}, {80, 0}, wrecks, 2)); // too close to shooter
+        assert(!evasion::blockedByWreck({0, 0}, {48, 0}, wrecks, 2));  // too close to cover point
+    }
     // A weave always closes in on the objective.
     evasion::Point at{0,0};
     const evasion::Point goal{800,-1500};
