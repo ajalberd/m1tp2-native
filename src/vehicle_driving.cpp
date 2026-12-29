@@ -1,6 +1,7 @@
 #include "vehicle_driving.h"
 #include "crew.h"
 #include "common.h"
+#include "evasion.h"
 #include "glide_gl.h"
 #include "net_lan.h"
 #include "patch.h"
@@ -798,14 +799,19 @@ extern "C" int __cdecl Impl_MoveStep(int speed, int dt, uint32_t self, int axis)
 M1_MOVE_STEP(moveStepX, "0")
 M1_MOVE_STEP(moveStepZ, "1")
 #undef M1_MOVE_STEP
+bool manualPlayer(uint32_t self) {
+    const uint32_t id = mem<uint32_t>(self);
+    return id && id == mem<uint32_t>(addr::g_PlayerVehicleId) &&
+           mem<int>(self + 0x294) == 0x22 && !evasion::autoDriving(id);
+}
 int __cdecl driver(uint32_t self, int* yield, int* contact) {
     if (holdEmplacement(self) || strongpoint::hold(self)) {
         *yield = *contact = 0;
         return 0;
     }
     if (mem<int>(self + 0x38) == 13) faceFront(self);
-    if (installed && mem<unsigned>(self)==mem<unsigned>(addr::g_PlayerVehicleId) &&
-        mem<int>(self+0x294)==0x22) {
+    const bool manual = installed && manualPlayer(self);
+    if (manual) {
         auto td=mem<unsigned>(self+0x288);
         if (td && !(mem<int>(td+0x14)&127)) {
             auto& speed=mem<int>(self+0x70);
@@ -813,6 +819,13 @@ int __cdecl driver(uint32_t self, int* yield, int* contact) {
         }
     }
     int stock = reinterpret_cast<decltype(&driver)>(0x41B320)(self, yield, contact);
+    if (manual) {
+        // Keep physical collision (*contact) intact, but never let AI steering or yielding fight manual controls.
+        if (auto td = mem<unsigned>(self + 0x288))
+            mem<int>(td + 0x144) = mem<int>(td + 0x148) = mem<int>(td + 0x14c) = 0;
+        *yield = 0;
+        return 0;
+    }
     if (!installed || !g_cfg.betterDriving || remotePlayer(self)) return stock;
     // Keep vehicle-to-vehicle bump physics intact (*contact > 0), but allow escaping forest/wall pin (*contact <= 0)
     int turn = *contact > 0 ? stock : steer(self, stock, yield, reinterpret_cast<Blocked>(0x43F3C0));

@@ -82,6 +82,7 @@ bool bounding(unsigned p,int now) {
 // from the battle file half a circle off, so each battle began with platoons on both sides turning their rear to the enemy.
 void keepFront(unsigned p) {
     if (mem<int>(addr::g_GameTicks)>=200 || !(liveVehicle(p,0x8000) || liveVehicle(p,0x4000)) || mem<int>(p+0x38)!=1) return;
+    if (mem<unsigned>(p)==mem<unsigned>(addr::g_PlayerVehicleId) && mem<int>(p+0x294)==0x22) return;
     const int front=12+int(((mem<unsigned>(p+0x4c)+0x10000000u)>>29)&7u);
     for (unsigned order : {0x2a0u,0x3a8u}) { // the first route point, and the place to halt
         auto& heading=mem<int>(p+order+0xc);

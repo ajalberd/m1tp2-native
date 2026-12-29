@@ -108,6 +108,7 @@ std::string m1::VfsFieldworksPath() { return {}; }
 #include "../src/glide_gl.cpp"
 #include "../src/threat.h"
 namespace m1::threat { const Alarm* of(uint32_t) { return nullptr; } }
+namespace m1::evasion { bool g_testAutoDrive = false; bool autoDriving(uint32_t) { return g_testAutoDrive; } }
 namespace m1::damage { bool oneTrack(uint32_t) { return false; } bool enabled() { return false; } }
 #include "../src/vehicle_driving.cpp"
 #include "../src/forest_cover.cpp"
@@ -410,6 +411,14 @@ static void checkDriving() {
         testMem<uint32_t>(addr::g_PlayerVehicleId) = testMem<uint32_t>(self);
         testMem<int>(self + 0x294) = 0x22;
         assert(!driving::waitFor(self, 17)); // the player drives around a parked one
+        const auto keptId = testMem<uint32_t>(self);
+        testMem<uint32_t>(self) = testMem<uint32_t>(addr::g_PlayerVehicleId) = 0x01000002;
+        assert(driving::manualPlayer(self));
+        evasion::g_testAutoDrive = true;
+        assert(!driving::manualPlayer(self)); // Auto Drive keeps AI steering
+        evasion::g_testAutoDrive = false;
+        testMem<uint32_t>(self) = keptId;
+        testMem<uint32_t>(addr::g_PlayerVehicleId) = keptId;
         testMem<int>(other + 0x70) = 1000;
         assert(driving::waitFor(self, 17));
         testMem<uint32_t>(addr::g_PlayerVehicleId) = keptPlayer;

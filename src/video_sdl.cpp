@@ -572,12 +572,15 @@ void __cdecl driveCommand(unsigned p,unsigned control) {
         mem<unsigned>(mem<unsigned>(p+0x288)+0x10)=mem<unsigned>(addr::g_GameTicks)-1;
         return evasion::autoDrive(p);
     }
-    bool speed=command==19 || (command>=26 && command<=28);
+    bool speed=command==19 || command==20 || (command>=26 && command<=28);
     bool arrow=command>=41 && command<=44;
-    if (!speed && !arrow) return original(p,control);
+    bool align=command==65 || command==67; // Hull to CITV / Hull to Gun (Shift+G)
+    if (!speed && !arrow && !align) return original(p,control);
     Hands on;
     evasion::playerDrives();
     takeControls(p);
+    if (auto td=mem<unsigned>(p+0x288))
+        mem<int>(td+0x144)=mem<int>(td+0x148)=mem<int>(td+0x14c)=0;
     // Stock arrows send MANUAL (0x4b) before the speed order. Direct
     // speed/stop shortcuts omit it and can lose to the waypoint controller.
     // Use the same transition and let the stock driver do all braking.
