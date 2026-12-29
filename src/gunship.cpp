@@ -28,7 +28,7 @@ struct Crew {
     int landed = 0, tries = 0, dodges = 0, looks = 0;
     int alarms = 0, side = 1, missileAt = 0, freeAt = 0, flash = -100000;
     Point mark; // where the target was at the flash
-    bool told = false;
+    bool told = false, tanks = false;
     int sighted = 0; // when this attack got its target in view
 };
 std::unordered_map<uint32_t, Crew> crews;
@@ -417,6 +417,25 @@ uint32_t reported(uint32_t p, uint32_t td) {
     }
     return best;
 }
+// Heavy armor this crew knows about near the target: reported by its side, or in sight.
+bool armorNear(uint32_t p, uint32_t td, Point spot, float reach) {
+    const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512), t = now();
+    const Point me = at(p);
+    const float myH = height(p) + 2;
+    for (int i = 0; i < n; ++i) {
+        const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4u * unsigned(i));
+        if (!valid(o) || mem<int>(o + 0x38) != 1 || !alive(o)) continue;
+        const auto od = data(o);
+        if (!((mem<uint32_t>(od + 0x30) ^ mem<uint32_t>(td + 0x30)) & 0xc000)) continue;
+        if (!(mem<uint32_t>(od + 0x30) & 0x1000)) continue;
+        if (apart(at(o), spot) > 3000.f) continue;
+        const int seen = mem<int>(o + 0x148);
+        if ((seen > 0 && t - seen <= kReportLasts) ||
+            (apart(me, at(o)) < reach && clear(me, myH, at(o), height(o) + 2)))
+            return true;
+    }
+    return false;
+}
 void release(uint32_t p, uint32_t td, Crew& c) {
     c.prey = 0;
     c.phase = Phase::Move;
@@ -441,8 +460,8 @@ uint32_t __cdecl createCargo(int platoon, int x, int z, int heading, int side, i
     }
     return reinterpret_cast<decltype(&createCargo)>(kCreate)(platoon, x, z, heading, side, formation, a, b, c, d, e);
 }
-// Are their tanks in the fight? They have one of ours in view within gun range, or rounds come close. What our side sees of
-// them does not count, they know nothing of that. An attack without tanks goes by its other vehicles.
+// Are their ground forces in the fight? Any combat vehicle has one of ours in view within gun range, or rounds come
+// close. What our side sees of them does not count, they know nothing of that.
 bool tanksMet() {
     const int t = now();
     if (contact || (t >= contactLooked && t - contactLooked < 50)) return contact;
@@ -454,18 +473,15 @@ bool tanksMet() {
             if (valid(o) && mem<int>(o + 0x38) == 1 && alive(o) && (mem<uint32_t>(data(o) + 0x30) & 0xc000) == side) visit(o);
         }
     };
-    const auto tank = [](uint32_t o) { const int unit = mem<int>(o + 0x74); return unit >= 27 && unit <= 30; };
-    bool tanks = false;
-    each(0x4000, [&](uint32_t o) { tanks |= tank(o); });
     each(0x4000, [&](uint32_t o) {
-        if (contact || (tanks ? !tank(o) : combat_ai::IsAirDefense(mem<int>(o + 0x74)))) return;
+        if (contact || combat_ai::IsAirDefense(mem<int>(o + 0x74))) return;
         if (const auto* alarm = threat::of(mem<uint32_t>(o)); alarm && alarm->within(1000, t)) { contact = true; return; }
         each(0x8000, [&](uint32_t ours) {
             const int seen = mem<int>(ours + 0x148);
             contact |= seen > 0 && t - seen <= 1000 && apart(at(o), at(ours)) < kContact;
         });
     });
-    if (contact) LogPrintf("[GUNSHIP] t=%d Their %s are in contact, helicopters may be called\n", t, tanks ? "tanks" : "vehicles");
+    if (contact) LogPrintf("[GUNSHIP] t=%d Their ground forces are in contact, helicopters may be called\n", t);
     return contact;
 }
 // The stock commander called his helicopters in the first half minute. They came in ahead of the tanks and drew all the
@@ -801,8 +817,6 @@ void fly(uint32_t p) {
         facing(p, him);
         pivot(p, dt);
         if (t < std::max(c.until, c.freeAt) && !shotAt) break;
-        bool mateGuides = false;
-        mates(id, c.prey, [&](uint32_t, const Crew& m) { mateGuides |= m.phase == Phase::Guide || m.phase == Phase::Attack; });
         const bool armored = (mem<uint32_t>(data(prey) + 0x30) & 0x1000) != 0;
         c.alarms = 0;
         if (guess && t - c.flash > kFlashLasts && r.rockets) { // no flash to aim at
@@ -812,9 +826,13 @@ void fly(uint32_t p) {
             c.flash = t;
             c.mark = him; // nobody gives himself away, so rockets into the area it is
         }
-        const bool guns = r.rockets || r.gun, ready = r.missiles && !guess && c.missileAt <= t + 200 && (!guns || mem<int>(prey + 0x38) == 1);
-        if (runsIn(ready, guns, armored, mateGuides, roll(100))) enter(id, c, Phase::Run);
-        else if (!ready) { c.until = c.missileAt; break; } // nothing to shoot with yet
+        const bool guns = r.rockets || r.gun;
+        const bool hasMissiles = r.missiles && !guess && (!guns || mem<int>(prey + 0x38) == 1);
+        const bool ready = hasMissiles && c.missileAt <= t + 200;
+        const bool tanksAround = armored || armorNear(p, td, him, sight(p, r));
+        c.tanks = tanksAround;
+        if (runsIn(hasMissiles, ready, guns, tanksAround, roll(100))) enter(id, c, Phase::Run);
+        else if (!ready) { c.until = std::max(c.missileAt, t + 100); break; } // waits in cover for the next missile
         else if (range > ring(sight(p, r)).z + 250) { breakOff(false); break; } // it drove off
         else enter(id, c, Phase::Attack);
         c.ammo = r.total;
@@ -870,8 +888,9 @@ void fly(uint32_t p) {
         push(p, me, {aim.x + left.x * off, aim.z + left.z * off}, 48, dt);
         steer(p, td, hurry(me, {aim.x + left.x * off, aim.z + left.z * off}, 900), std::min(high, std::max(height(p) - ground(me), kLow) + 1));
         if (range < kRocket && nextShot > t + 15) nextShot = t + 15;
-        const bool drawsFire = givesWay(shotAt, bold(p), c.alarms) && range < 2300;
-        if (range < kPassEnds || apart(me, aim) < kPassEnds * .8f || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);
+        const float passEnd = c.tanks && r.rockets ? kPassArmor : kPassEnds;
+        const bool drawsFire = shotAt && range < 2500;
+        if (range < passEnd || apart(me, aim) < passEnd * .8f || drawsFire || t - c.since > kRunLimit) breakOff(drawsFire);
         break;
     }
     }

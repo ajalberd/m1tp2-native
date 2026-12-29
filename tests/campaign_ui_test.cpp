@@ -737,9 +737,9 @@ int main(int argc, char** argv) {
             scroll(1);
         }
         assert(!click(950, 625).rest);
-        iraq.economy.commandPoints = 2;         // recon is all that 2 CP buys
+        iraq.economy.commandPoints = 2;         // 2 CP buys barrage or recon, not 4-CP air cover
         render(1280, 720, "iraq_force_poor");
-        assert(!click(740, 435).support && !click(740, 474).support && click(740, 508).recon);
+        assert(click(740, 435).support == dynamic::spending::Barrage && !click(740, 474).support && click(740, 508).recon);
         board.support = 0;
         iraq.economy.commandPoints = int16_t(hadCp);
         campaign_ui::reset();

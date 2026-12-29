@@ -12,7 +12,7 @@ inline constexpr int kRepairHours = 12;
 // Support for one battle, on top of what the mission already has. Settled with the platoons.
 // The ammunition truck is called during the battle, the others before it.
 enum Support : int { Barrage = 1, AirCover = 2, Resupply = 4, Rockets = 8 };
-inline constexpr int kBarrageCp = 3, kAirCoverCp = 3, kResupplyCp = 3, kRocketsCp = 3;
+inline constexpr int kBarrageCp = 2, kAirCoverCp = 4, kResupplyCp = 3, kRocketsCp = 3;
 
 // From Medium a mission comes with its mortars and one 155 mm battery. Attack helicopters and rocket launchers cost CP.
 // Easy keeps all the fire support of the original game, and the battle that ends the war gets everything.

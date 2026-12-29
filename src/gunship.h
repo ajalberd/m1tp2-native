@@ -20,7 +20,7 @@ inline const char* name(Phase p) {
 constexpr float kThere = 90;            // metres
 constexpr float kLow = 7, kHighest = 75; // above the ground
 constexpr float kNever = 1000;          // never closer than this to a target that can shoot back
-constexpr float kGun = 1700, kRocket = 2700, kPassEnds = 1200;
+constexpr float kGun = 1700, kRocket = 2700, kPassEnds = 1200, kPassArmor = 1800;
 constexpr float kReported = 6000;       // metres at which a crew takes on a target its side has reported
 constexpr int kReportLasts = 3000;      // ticks
 constexpr float kContact = 3500;        // metres between their tanks and ours when they call their helicopters
@@ -119,12 +119,13 @@ constexpr int kMissileGap = 1600; // ticks from one launch to the next
 // takes more than a few shots from tank guns to turn them away.
 constexpr int kBoldGap = 900, kBoldNerve = 3;
 inline bool givesWay(bool shotAt, bool bold, int alarms) { return shotAt && (!bold || alarms > kBoldNerve); }
-// At night a Mi-24 has no use for a missile it cannot steer onto anything. It puts rockets on the last flash.
-inline bool runsIn(bool missile, bool guns, bool armored, bool mateGuides, int roll) {
+// With usable missiles a crew stays at standoff whenever heavy armor is known to be around, even while cooling down or
+// while a mate guides his. Rockets and gun are for soft targets without tanks nearby, or once missiles are gone.
+inline bool runsIn(bool hasMissiles, bool missileReady, bool guns, bool tanksAround, int roll) {
     if (!guns) return false;
-    if (!missile) return true;
-    if (!armored) return roll < 75;
-    return roll < (mateGuides ? 35 : 8); // four Abrams shoot back at 2.5 km
+    if (tanksAround) return !hasMissiles;
+    if (!missileReady) return true;
+    return roll < 75;
 }
 
 void fly(uint32_t p);                 // before the stock pilot

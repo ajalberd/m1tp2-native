@@ -68,6 +68,7 @@ inline void testCampaignSpending() {
     assert(pending.settle(eco, 17, 6, 2, 7));
     assert(eco.commandPoints == 1 && eco.salvage == 5);
 
+    assert(supportCost(Barrage) == 2 && supportCost(AirCover) == 4);
     assert(supportCost(Rockets | AirCover) == kRocketsCp + kAirCoverCp);
     assert(!sellsSupport(0, false) && sellsSupport(1, false) && sellsSupport(2, false) && !sellsSupport(2, true));
     // Support shares the same purse as extra platoons and is charged once, after the battle.
