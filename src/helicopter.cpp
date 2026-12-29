@@ -287,7 +287,7 @@ void __cdecl jetControls(uint32_t p) {
     const auto td = data(p);
     const auto move = reinterpret_cast<void(__cdecl*)(uint32_t)>(0x41fb00);
     Point turn;
-    if (!g_cfg.realisticCombatAI || !td || sideOf(td) != 0x8000 || !mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 ||
+    if (!g_cfg.realisticCombatAI || !td || !mem<uint8_t>(td + 0x30) || mem<int>(td + 0x24) == -1 ||
         mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff) ||
         !evade(p, turn, mem<int>(addr::g_GameTicks), true)) return move(p);
     const int x = std::exchange(mem<int>(p + 0x8c), int(turn.x * 256));
@@ -300,12 +300,18 @@ void __cdecl jetControls(uint32_t p) {
 }
 
 // Take visible air defenses on the attack axis first. A wingman with another
-// clear shot need not spend his Maverick on the leader's target.
+// clear shot need not spend his missile on the leader's target. Applies to all
+// attack jets (A-10, AV-8B Harrier II, Su-25) on either side.
 uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
     const auto stock = reinterpret_cast<uint32_t(__cdecl*)(uint32_t, uint32_t, int)>(0x41fef0)(p, order, mode);
-    if (!g_cfg.realisticCombatAI || mem<int>(p + 0x74) != 62 || !stock || !data(p) || sideOf(data(p)) != 0x8000 ||
+    const int unit = mem<int>(p + 0x74);
+    const bool attackJet = unit == 62 || unit == 63 || unit == 70;
+    const auto td = data(p);
+    if (!g_cfg.realisticCombatAI || !attackJet || !stock || !td ||
         mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return stock;
-    const auto lead = leader(p, data(p));
+    const uint32_t mySide = sideOf(td);
+    const uint32_t foeSide = (mySide == 0x8000) ? 0x4000 : 0x8000;
+    const auto lead = leader(p, td);
     const auto assigned = lead == p ? 0 : mem<uint32_t>(lead + 0x88);
     const bool duplicate = assigned == stock || inbound(stock);
     const auto original = find(stock);
@@ -313,19 +319,19 @@ uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
         (!duplicate && combat_ai::IsAirDefense(mem<int>(original + 0x74)))) return stock;
     const auto me = at(p);
     uint32_t best = stock;
-    float score = 8000;
+    float score = 9500;
     const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
     for (int i = 0; i < n; ++i) {
         const auto o = mem<uint32_t>(addr::g_ObjectSlots + 4 * i);
         if (!valid(o) || mem<int>(o + 0x38) != 1 || mem<uint32_t>(o) == stock || mem<uint32_t>(o) == assigned || !data(o) ||
-            sideOf(data(o)) != 0x4000 || !mem<uint8_t>(data(o) + 0x30)) continue;
+            sideOf(data(o)) != foeSide || !mem<uint8_t>(data(o) + 0x30)) continue;
         const bool aa = combat_ai::IsAirDefense(mem<int>(o + 0x74));
         if ((!aa && !duplicate) || !reinterpret_cast<int(__cdecl*)(uint32_t, uint32_t)>(targetValue)(o, p)) continue;
         const auto him = at(o);
         const float d = apart(me, him);
-        if (d < 1200 || d > 7500) continue;
+        if (d < 1200 || d > 9000) continue;
         const double yaw = std::atan2(me.x - him.x, me.z - him.z);
-        if (std::abs(std::remainder(yaw - mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.), 6.283185307179586)) > .22) continue;
+        if (std::abs(std::remainder(yaw - mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.), 6.283185307179586)) > .28) continue;
         const float value = d - (aa ? 2200 : 0);
         if (value < score && !inbound(mem<uint32_t>(o)) && CombatAISees(p, o)) { score = value; best = mem<uint32_t>(o); }
     }
