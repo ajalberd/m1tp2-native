@@ -2941,7 +2941,7 @@ static bool GenerateEnhancedBattleLocked(const std::string& origPath, const std:
     if (flight.pid) for (int i = 0; i < flight.flights; ++i) addRedAirSupport(flight.pid);
     const bool reconBought = hasDynMission && dynMission.intel >= dynamic::spending::kReconIntel;
     if ((hasReconIntel || reconBought) && !battle.hasBlueUav) {
-        addOffMapSupport(91, 2); // Friendly Recon UAV
+        addAirSupport(20, 2); // Friendly Recon UAV (on-map entry from friendly edge)
     }
 
     // Inject real OPFOR off-map artillery support when enemy artillery is NOT disrupted!

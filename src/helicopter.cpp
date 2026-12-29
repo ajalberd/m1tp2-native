@@ -207,7 +207,7 @@ int __cdecl launch(int pid, int x, int z, int heading, int skill, int form, int 
     using Create = decltype(&launch);
     const auto create = reinterpret_cast<Create>(0x41D630);
     const auto player = find(mem<uint32_t>(addr::g_PlayerVehicleId));
-    const bool support = pid == 17 || pid == 18 || pid == 19 || (pid >= 21 && pid <= 24) || pid == 89 || pid == 90;
+    const bool support = pid == 17 || pid == 18 || pid == 19 || pid == 20 || (pid >= 21 && pid <= 24) || pid == 89 || pid == 90 || pid == 91;
     if (!support || !valid(player) || !data(player) || sideOf(data(player)) != 0x8000)
         return create(pid, x, z, heading, skill, form, tx, tz, homeX, homeZ, slot);
     const Point centre{(mem<int>(addr::g_BattleMinX) + mem<int>(addr::g_BattleMaxX)) / 512.f,
