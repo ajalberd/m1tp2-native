@@ -864,7 +864,7 @@ static void addCatenaryWire(std::vector<WireVert>& out, Vec a, Vec b, float sag,
     // Ribbon width scales slightly with distance so powerlines stay cleanly visible without aliasing
     Vec mid = {(a.x + b.x) * .5f - eye.x, (a.y + b.y) * .5f - eye.y, (a.z + b.z) * .5f - eye.z};
     float dist = std::sqrt(mid.x * mid.x + mid.y * mid.y + mid.z * mid.z);
-    float w = std::max(halfW, std::min(0.32f, dist * 0.00028f));
+    float w = std::max(halfW, std::min(0.18f, dist * 0.00016f));
     Vec side = {-dir.z / len * w, 0.f, dir.x / len * w};
     Vec prev = a;
     for (int s = 1; s <= kSegs; ++s) {
@@ -2274,7 +2274,7 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
                         for (int cIdx = 0; cIdx < 4; ++cIdx) {
                             Vec pA = armPt(prevPos, prevYaw, armX[cIdx], armY[cIdx]);
                             Vec pB = armPt({px, py, pz}, yaw, armX[cIdx], armY[cIdx]);
-                            wtile.wires.push_back({pA, pB, sag, 0.065f, -1, -1});
+                            wtile.wires.push_back({pA, pB, sag, 0.042f, -1, -1});
                             ++infra.totalWires;
                         }
                     }
@@ -2386,7 +2386,7 @@ void WorldInfraOnWorldLoaded(bool desert, TerrainQuery terrain) {
                 for (float lx : {-1.25f, 1.25f}) {
                     Vec pA = {bestPos.x + lx * cA, bestPos.y + 9.15f, bestPos.z + lx * sA};
                     Vec pB = {px + lx * cB,        py + 9.15f,        pz + lx * sB};
-                    tile.wires.push_back({pA, pB, 0.72f, 0.032f, idxA, curIdx});
+                    tile.wires.push_back({pA, pB, 0.72f, 0.020f, idxA, curIdx});
                     ++infra.totalWires;
                 }
             }
