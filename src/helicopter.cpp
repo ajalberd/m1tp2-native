@@ -202,7 +202,7 @@ bool aircraft(uint32_t p) { return valid(p) && (mem<int>(p + 0x38) == 9 || mem<i
 
 // Only the support object's owner creates the platoon. By this call the stock 20-30 s
 // scramble timer has expired and the player has picked the target. Leave initial
-// PLATOONs (including the range), artillery, UAVs and enemy calls alone.
+// PLATOONs (including the range), artillery, and enemy calls alone.
 int __cdecl launch(int pid, int x, int z, int heading, int skill, int form, int tx, int tz, int homeX, int homeZ, int slot) {
     using Create = decltype(&launch);
     const auto create = reinterpret_cast<Create>(0x41D630);
@@ -310,10 +310,13 @@ uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
     if (!g_cfg.realisticCombatAI || !attackJet || !stock || !td ||
         mem<uint32_t>(p) >> 24 != (mem<uint32_t>(addr::g_LocalMachineId) & 0xff)) return stock;
     const uint32_t mySide = sideOf(td);
+    if (mySide != 0x4000 && mySide != 0x8000) return stock;
     const uint32_t foeSide = (mySide == 0x8000) ? 0x4000 : 0x8000;
     const auto lead = leader(p, td);
-    const auto assigned = lead == p ? 0 : mem<uint32_t>(lead + 0x88);
-    const bool duplicate = assigned == stock || inbound(stock);
+    const auto leadTd = (lead != p && valid(lead) && aircraft(lead)) ? data(lead) : 0u;
+    const bool leadAlive = leadTd && sideOf(leadTd) == mySide && mem<uint8_t>(leadTd + 0x30);
+    const auto assigned = leadAlive ? mem<uint32_t>(lead + 0x88) : 0u;
+    const bool duplicate = assigned == stock || chased(stock, mySide);
     const auto original = find(stock);
     if (!valid(original) || mem<int>(original + 0x38) != 1 ||
         (!duplicate && combat_ai::IsAirDefense(mem<int>(original + 0x74)))) return stock;
@@ -333,7 +336,7 @@ uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
         const double yaw = std::atan2(me.x - him.x, me.z - him.z);
         if (std::abs(std::remainder(yaw - mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.), 6.283185307179586)) > .28) continue;
         const float value = d - (aa ? 2200 : 0);
-        if (value < score && !inbound(mem<uint32_t>(o)) && CombatAISees(p, o)) { score = value; best = mem<uint32_t>(o); }
+        if (value < score && !chased(mem<uint32_t>(o), mySide) && CombatAISees(p, o)) { score = value; best = mem<uint32_t>(o); }
     }
     return best;
 }
@@ -525,9 +528,11 @@ void duel(uint32_t p) {
 void crashed(uint32_t p) {
     const auto td = valid(p) ? data(p) : 0;
     if (!td || mem<int>(td + 0x24) != -1 || !mem<uint8_t>(td + 0x30)) return;
-    if (mem<int>(p + 0x3c) != mem<int>(0x479A60 + 128u * mem<uint32_t>(p + 0x74))) return; // still in the air
+    const uint32_t unit = mem<uint32_t>(p + 0x74);
+    if (unit >= 128u) return;
+    if (mem<int>(p + 0x3c) != mem<int>(0x479A60 + 128u * unit)) return; // still in the air
     mem<uint32_t>(td + 0x30) &= ~0xffu;
-    LogPrintf("[AIR] t=%d jet %08X (unit %d) crashed\n", mem<int>(addr::g_GameTicks), mem<uint32_t>(p), mem<int>(p + 0x74));
+    LogPrintf("[AIR] t=%d jet %08X (unit %u) crashed\n", mem<int>(addr::g_GameTicks), mem<uint32_t>(p), unit);
 }
 void __cdecl farJet(uint32_t p) { // flown by another PC
     reinterpret_cast<void(__cdecl*)(uint32_t)>(stockFarJet)(p);

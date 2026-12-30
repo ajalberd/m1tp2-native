@@ -1131,7 +1131,10 @@ static bool SteerSam(uint32_t missile, int32_t* outYaw, int32_t* outPitch, int32
     dist = std::sqrt(dist);
     int penalty = 0;
     const auto td = mem<uint32_t>(target + 0x288);
-    if (ValidPtr(reinterpret_cast<void*>(td)) && (mem<uint32_t>(td + 0x30) & 0xc000) == 0x8000) {
+    const bool blueAircraft = ValidPtr(reinterpret_cast<void*>(td)) && (mem<uint32_t>(td + 0x30) & 0xc000) == 0x8000;
+    const bool redJet = ValidPtr(reinterpret_cast<void*>(td)) && (mem<uint32_t>(td + 0x30) & 0xc000) == 0x4000 &&
+                        mem<int>(target + 0x38) == 14;
+    if (blueAircraft || redJet) {
         // Use only the motion visible to the missile owner, even for a remote
         // aircraft. The same per-missile roll still decides the intercept.
         const double dx = to[0] - at[0], dz = to[2] - at[2];
