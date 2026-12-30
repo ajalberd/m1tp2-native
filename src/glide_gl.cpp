@@ -462,16 +462,36 @@ static void UploadExpandedTexture(TexSlot& slot) {
     size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
     if (g_texExpandScratch.size() < n) g_texExpandScratch.resize(n);
 
+    // Some stock 1998 textures (pics/vpics bush_2.pcx) mistakenly store their chromakey background
+    // as palette index 1 instead of 0 (dpics\bush_2.pcx uses 0 for the exact same 71.8% mask).
+    uint8_t keyIdx = 0;
+    if (w > 1 && h > 1 && w <= 256 && h <= 256 &&
+        slot.rawIdx[0] == 1 && slot.rawIdx[w - 1] == 1 &&
+        slot.rawIdx[size_t(h - 1) * w] == 1 && slot.rawIdx[n - 1] == 1) {
+        bool hasZero = false;
+        size_t borderOne = 0, borderTotal = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (slot.rawIdx[i] == 0) { hasZero = true; break; }
+        }
+        if (!hasZero) {
+            for (int x = 0; x < w; ++x) {
+                borderOne += (slot.rawIdx[x] == 1) + (slot.rawIdx[size_t(h - 1) * w + x] == 1);
+                borderTotal += 2;
+            }
+            if (borderOne * 10 >= borderTotal * 9) keyIdx = 1;
+        }
+    }
+
     for (size_t i = 0; i < n; ++i) {
         uint8_t idx = slot.rawIdx[i];
         uint32_t c = g_palRGBA[idx];
-        g_texExpandScratch[i] = (idx == 0) ? (c & 0x00FFFFFFu) : (c | 0xFF000000u);
+        g_texExpandScratch[i] = (idx == keyIdx) ? (c & 0x00FFFFFFu) : (c | 0xFF000000u);
     }
-    // Bleed neighbor RGB into transparent (index 0) texels so mipmaps & AF never create dark fringes
+    // Bleed neighbor RGB into transparent texels so mipmaps & AF never create dark fringes
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             size_t i = static_cast<size_t>(y) * w + x;
-            if (slot.rawIdx[i] != 0) continue;
+            if (slot.rawIdx[i] != keyIdx) continue;
             int sr = 0, sg = 0, sb = 0, cnt = 0;
             const int dx[4] = {-1, 1, 0, 0};
             const int dy[4] = { 0, 0,-1, 1};
@@ -479,7 +499,7 @@ static void UploadExpandedTexture(TexSlot& slot) {
                 int nx = x + dx[d], ny = y + dy[d];
                 if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
                     uint8_t nidx = slot.rawIdx[static_cast<size_t>(ny) * w + nx];
-                    if (nidx != 0) {
+                    if (nidx != keyIdx) {
                         uint32_t nc = g_palRGBA[nidx];
                         sr += (nc & 0xFF);
                         sg += ((nc >> 8) & 0xFF);
