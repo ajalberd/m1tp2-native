@@ -924,6 +924,37 @@ void __cdecl vehicleMessage(uint32_t self, int message, int kind, int slot, int 
     mem<int>(self + 0x3d0) = 5;
     LogPrintf("[DRIVING] %08X was halted, moves out on the battle drill\n", mem<uint32_t>(self));
 }
+
+// Issue #27: Pressing '/' (0x438895) prints "Smoke Generator ON/OFF" based on the player's td+0xB8
+// and calls 0x419630(playerId, 0x2D, x, z), which only toggles ONE waypoint slot (slot 6 when manual
+// or without waypoints, else slot 0). Wingmen following waypoints read slots 0..5 while a manual
+// player reads slot 6, so only one tank toggled. Sync td+0xB8 and all slots 0..6 across the platoon.
+void __cdecl smokeGenOrder(uint32_t playerId, int order, int x, int z) {
+    const auto find = reinterpret_cast<uint32_t(__cdecl*)(uint32_t)>(addr::FindObjectById);
+    const auto stock = reinterpret_cast<void(__cdecl*)(uint32_t, int, int, int)>(0x419630);
+    const uint32_t player = playerId ? find(playerId) : 0u;
+    const uint32_t pTd = (player >= 0x10000 && player < 0x80000000u) ? mem<uint32_t>(player + 0x288) : 0u;
+    const bool turnOn = pTd && mem<int>(pTd + 0xB8) == 0;
+    stock(playerId, order, x, z);
+    if (!pTd || order != 0x2D) return;
+    int synced = 0;
+    uint32_t curId = playerId;
+    for (int i = 0; i < 8 && curId; ++i) {
+        const uint32_t obj = find(curId);
+        if (obj < 0x10000 || obj >= 0x80000000u) break;
+        const uint32_t td = mem<uint32_t>(obj + 0x288);
+        if (td < 0x10000 || td >= 0x80000000u) break;
+        if (mem<uint8_t>(td + 0x30)) {
+            mem<int>(td + 0xB8) = turnOn ? 1 : 0;
+            for (int s = 0; s < 7; ++s) mem<int>(obj + 0x2C0 + s * 0x2C) = turnOn ? 0x18 : 0x17;
+            mem<int>(td + 0x10) = mem<int>(addr::g_GameTicks) - 1;
+            ++synced;
+        }
+        curId = mem<uint32_t>(td + 0x8C);
+        if (curId == playerId) break;
+    }
+    LogPrintf("[SMOKE-GEN] Platoon smoke generators %s (%d tank(s))\n", turnOn ? "ON" : "OFF", synced);
+}
 } // namespace driving
 
 void VehicleDrivingInstallHooks() {
@@ -948,6 +979,8 @@ void VehicleDrivingInstallHooks() {
     }
     LogPrintf("[DRIVING] Turning on one track %s\n", pivots ? "OK" : "FAILED");
     LogPrintf("[DRIVING] Smooth movement steps %s\n", smooth ? "OK" : "FAILED");
+    const bool smokeGen = InstallCallVerified(0x4388C0, 0x419630, reinterpret_cast<void*>(&driving::smokeGenOrder));
+    LogPrintf("[DRIVING] Platoon smoke generator sync %s\n", smokeGen ? "OK" : "SKIP");
     LogPrintf("[DRIVING] %d/5 movement hooks, %s\n", ok, driving::installed ? "OK" : "stock fallback");
 }
 } // namespace m1
