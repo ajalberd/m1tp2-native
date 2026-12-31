@@ -299,6 +299,23 @@ void __cdecl jetControls(uint32_t p) {
     mem<int>(p + 0x90) = y;
 }
 
+// Maximum reach (in metres) of any remaining weapon on the jet compatible with `targetTd`, or 0.
+float jetWeaponReach(uint32_t td, uint32_t targetTd) {
+    if (!td || !targetTd) return 0.f;
+    const uint32_t tFlags = mem<uint32_t>(targetTd + 0x30);
+    float best = 0.f;
+    for (int i = 0; i < 6; ++i) {
+        const int wid = mem<int>(td + 0x34 + 4 * i);
+        const int ammo = mem<int>(td + 0x4c + 4 * i);
+        if (wid < 0 || wid >= 72 || ammo <= 0) continue;
+        const uint32_t wRow = 0x46AE38u + uint32_t(wid) * 112u;
+        const uint32_t mask = mem<uint32_t>(wRow + 32u);
+        if (mask && (tFlags & mask) == 0) continue;
+        best = std::max(best, mem<int>(wRow + 8u) / 256.f);
+    }
+    return best;
+}
+
 // Take visible air defenses on the attack axis first. A wingman with another
 // clear shot need not spend his missile on the leader's target. Applies to all
 // attack jets (A-10, AV-8B Harrier II, Su-25) on either side.
@@ -321,6 +338,8 @@ uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
     if (!valid(original) || mem<int>(original + 0x38) != 1 ||
         (!duplicate && combat_ai::IsAirDefense(mem<int>(original + 0x74)))) return stock;
     const auto me = at(p);
+    const float origReach = jetWeaponReach(td, data(original));
+    const bool origInRange = origReach > 0.f && apart(me, at(original)) <= origReach;
     uint32_t best = stock;
     float score = 9500;
     const int n = std::clamp(mem<int>(addr::g_ObjectCount), 0, 512);
@@ -333,6 +352,9 @@ uint32_t __cdecl jetTarget(uint32_t p, uint32_t order, int mode) {
         const auto him = at(o);
         const float d = apart(me, him);
         if (d < 1200 || d > 9000) continue;
+        const float candReach = jetWeaponReach(td, data(o));
+        if (candReach <= 0.f) continue;
+        if (!duplicate && origInRange && d > candReach) continue;
         const double yaw = std::atan2(me.x - him.x, me.z - him.z);
         if (std::abs(std::remainder(yaw - mem<uint32_t>(p + 0x4c) * (6.283185307179586 / 4294967296.), 6.283185307179586)) > .28) continue;
         const float value = d - (aa ? 2200 : 0);
