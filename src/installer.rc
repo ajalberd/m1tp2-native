@@ -1,8 +1,8 @@
 1 24 "installer.manifest"
 
 1 VERSIONINFO
-FILEVERSION 2,1,2,0
-PRODUCTVERSION 2,1,2,0
+FILEVERSION 2,3,0,0
+PRODUCTVERSION 2,3,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "M1TP2 Native Project\0"
             VALUE "FileDescription", "M1 Tank Platoon II Native Setup\0"
-            VALUE "FileVersion", "2.1.2.0\0"
+            VALUE "FileVersion", "2.3.0.0\0"
             VALUE "InternalName", "M1TP2-Native-Setup\0"
             VALUE "LegalCopyright", "Open-source wrapper for M1 Tank Platoon II\0"
-            VALUE "OriginalFilename", "M1TP2-Native-Setup-v2.1.2.exe\0"
+            VALUE "OriginalFilename", "M1TP2-Native-Setup-v2.3.0.exe\0"
             VALUE "ProductName", "M1 Tank Platoon II Native\0"
-            VALUE "ProductVersion", "2.1.2.0\0"
+            VALUE "ProductVersion", "2.3.0.0\0"
         END
     END
     BLOCK "VarFileInfo"
